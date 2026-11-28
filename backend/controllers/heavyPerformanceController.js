@@ -20,17 +20,31 @@ function isHeavyLivePeriod(p) {
 }
 
 const TRAVEL_SQL = `
-  COALESCE(SUM(food_cost), 0)::bigint AS food_cost,
-  COALESCE(SUM(fuel_cost), 0)::bigint AS fuel_cost,
-  COALESCE(SUM(toll_cost), 0)::bigint AS toll_cost,
-  COALESCE(SUM(loading_cost), 0)::bigint AS loading_cost,
-  COALESCE(SUM(bill_of_lading_cost), 0)::bigint AS bill_of_lading_cost,
-  COALESCE(SUM(return_cargo_cost), 0)::bigint AS return_cargo_cost,
-  COALESCE(SUM(return_inter_branch_cost), 0)::bigint AS return_inter_branch_cost,
-  COALESCE(SUM(return_bill_cost), 0)::bigint AS return_bill_cost,
-  COALESCE(SUM(multi_unload_cost), 0)::bigint AS multi_unload_cost,
-  COALESCE(SUM(excess_mission_cost), 0)::bigint AS excess_mission_cost,
-  COALESCE(SUM(CASE WHEN role = 'main' THEN helper_cost ELSE 0 END), 0)::bigint AS helper_cost
+  COALESCE(SUM(t.food_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS food_cost,
+  COALESCE(SUM(t.fuel_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS fuel_cost,
+  COALESCE(SUM(t.toll_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS toll_cost,
+  COALESCE(SUM(t.loading_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS loading_cost,
+  COALESCE(SUM(t.bill_of_lading_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS bill_of_lading_cost,
+  COALESCE(SUM(t.return_cargo_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS return_cargo_cost,
+  COALESCE(SUM(t.return_inter_branch_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS return_inter_branch_cost,
+  COALESCE(SUM(t.return_bill_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS return_bill_cost,
+  COALESCE(SUM(t.multi_unload_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS multi_unload_cost,
+  COALESCE(SUM(t.excess_mission_cost) FILTER (WHERE t.role = 'main'), 0)::bigint AS excess_mission_cost,
+  COALESCE(SUM(dc.fixed_allowance) FILTER (WHERE t.role = 'main'), 0)::bigint AS fixed_allowance,
+  COALESCE(SUM(dc.helper_driver_allowance) FILTER (
+    WHERE t.role = 'main' AND NULLIF(TRIM(dc.helper_driver_employee_id), '') IS NOT NULL
+  ), 0)::bigint AS helper_allowance,
+  COALESCE(SUM(dc.helper_driver_food_cost) FILTER (
+    WHERE t.role = 'main' AND NULLIF(TRIM(dc.helper_driver_employee_id), '') IS NOT NULL
+  ), 0)::bigint AS helper_food,
+  COALESCE(SUM(dc.helper_driver_excess_mission_cost) FILTER (
+    WHERE t.role = 'main' AND NULLIF(TRIM(dc.helper_driver_employee_id), '') IS NOT NULL
+  ), 0)::bigint AS helper_excess
+`;
+
+const TRAVEL_FROM = `
+  FROM heavy_perf_tours t
+  LEFT JOIN driver_calculations dc ON dc.id::text = t.source_calculation_id::text
 `;
 
 function numRial(v) {
@@ -39,6 +53,9 @@ function numRial(v) {
 }
 
 function packTravel(r) {
+  const helperAllowance = numRial(r.helper_allowance);
+  const helperFood = numRial(r.helper_food);
+  const helperExcess = numRial(r.helper_excess);
   const b = {
     food: numRial(r.food_cost),
     fuel: numRial(r.fuel_cost),
@@ -50,9 +67,25 @@ function packTravel(r) {
     returnBill: numRial(r.return_bill_cost),
     multiUnload: numRial(r.multi_unload_cost),
     excessMission: numRial(r.excess_mission_cost),
-    helper: numRial(r.helper_cost),
+    fixedAllowance: numRial(r.fixed_allowance),
+    helperAllowance,
+    helperFood,
+    helperExcess,
+    helper: helperAllowance + helperFood + helperExcess,
   };
-  b.total = Object.values(b).reduce((s, x) => s + x, 0);
+  b.total =
+    b.food +
+    b.fuel +
+    b.toll +
+    b.loading +
+    b.billOfLading +
+    b.returnCargo +
+    b.returnInterBranch +
+    b.returnBill +
+    b.multiUnload +
+    b.excessMission +
+    b.fixedAllowance +
+    b.helper;
   return b;
 }
 
@@ -362,10 +395,10 @@ async function getDriverProfile(req, res) {
     try {
       const financeRes = await pool.query(
         `
-        SELECT period_id, ${TRAVEL_SQL}
-        FROM heavy_perf_tours
-        WHERE employee_id = $1 AND period_id = ANY($2::varchar[])
-        GROUP BY period_id
+        SELECT t.period_id, ${TRAVEL_SQL}
+        ${TRAVEL_FROM}
+        WHERE t.employee_id = $1 AND t.period_id = ANY($2::varchar[])
+        GROUP BY t.period_id
         `,
         [employeeId, periodIds]
       );
@@ -621,10 +654,10 @@ async function getFleet(req, res) {
     try {
       const { rows: missionRows } = await pool.query(
         `
-        SELECT period_id, vehicle_category, ${TRAVEL_SQL}
-        FROM heavy_perf_tours
-        WHERE period_id = ANY($1::varchar[])
-        GROUP BY period_id, vehicle_category
+        SELECT t.period_id, t.vehicle_category, ${TRAVEL_SQL}
+        ${TRAVEL_FROM}
+        WHERE t.period_id = ANY($1::varchar[])
+        GROUP BY t.period_id, t.vehicle_category
         `,
         [periodIds]
       );
@@ -788,8 +821,9 @@ async function postRebuild(req, res) {
 async function postSyncFms(req, res) {
   try {
     const ids = Array.isArray(req.body?.periodIds) ? req.body.periodIds.map(String) : [];
+    const force = Boolean(req.body?.force);
     const { syncClosedPeriods } = require('../services/heavyPerformance/syncFms');
-    const stats = await syncClosedPeriods(ids.length ? ids : null);
+    const stats = await syncClosedPeriods(ids.length ? ids : null, { force });
     res.json({ message: stats.ok ? 'همگام‌سازی ناوگان انجام شد' : stats.message, stats });
   } catch (e) {
     console.error('❌ [heavy-perf] sync-fms', e);

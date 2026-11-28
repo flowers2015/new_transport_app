@@ -47,6 +47,10 @@ type TravelBreakdown = {
     multiUnload: number;
     excessMission: number;
     helper: number;
+    helperAllowance?: number;
+    helperFood?: number;
+    helperExcess?: number;
+    fixedAllowance: number;
     total: number;
 };
 
@@ -61,7 +65,10 @@ const TRAVEL_LINES: { key: keyof TravelBreakdown; label: string }[] = [
     { key: 'returnBill', label: 'بارنامه برگشتی' },
     { key: 'multiUnload', label: 'چندجا تخلیه' },
     { key: 'excessMission', label: 'ماموریت مازاد' },
-    { key: 'helper', label: 'هزینه کمکی' },
+    { key: 'fixedAllowance', label: 'اجرت ثابت' },
+    { key: 'helperAllowance', label: 'اجرت کمکی' },
+    { key: 'helperFood', label: 'غذای کمکی' },
+    { key: 'helperExcess', label: 'ماموریت مازاد کمکی' },
 ];
 
 type FleetViews = {
@@ -450,12 +457,22 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                     setSyncMsg(data.message || 'همگام‌سازی ناموفق');
                                     return;
                                 }
-                                const parts = (data.stats?.results || [])
-                                    .filter((r: { costs?: number }) => r && r.costs != null)
-                                    .map(
-                                        (r: { costs?: number; incidents?: number; calls?: number }) =>
-                                            `تعمیر ${fa(r.costs)} · حادثه ${fa(r.incidents)} · فراخوان ${fa(r.calls)}`
-                                    );
+                                const parts = (data.stats?.results || []).map(
+                                    (r: {
+                                        periodName?: string;
+                                        costs?: number;
+                                        incidents?: number;
+                                        calls?: number;
+                                        skipped?: string;
+                                        error?: string;
+                                    }) => {
+                                        const name = r.periodName || '';
+                                        if (r.skipped === 'already') return `${name}: از قبل بود`;
+                                        if (r.skipped === 'quota') return `${name}: سقف فراخوان`;
+                                        if (r.error) return `${name}: خطا`;
+                                        return `${name}: تعمیر ${fa(r.costs)} · حادثه ${fa(r.incidents)} · فراخوان ${fa(r.calls)}`;
+                                    }
+                                );
                                 setSyncMsg(
                                     parts.length
                                         ? `${data.message || 'انجام شد'} — ${parts.join(' | ')}`
@@ -819,7 +836,8 @@ function TravelCostDialog({
                     </button>
                 </div>
                 <p className="text-[11px] text-slate-500 mb-2">
-                    اجرت و پورسانت راننده در این جمع نیست. بقیهٔ هزینه‌های سفر بایگانی همان دوره است.
+                    مالی جدا می‌پردازد: غذا، سوخت، عوارض، اجرت ثابت، اجرت کمکی و بقیهٔ سفر. پورسانت راننده اصلی با فیش
+                    حقوقی است و اینجاست نیست.
                 </p>
                 <table className="w-full text-xs text-center">
                     <thead>
@@ -829,12 +847,22 @@ function TravelCostDialog({
                         </tr>
                     </thead>
                     <tbody>
-                        {TRAVEL_LINES.map((line) => (
-                            <tr key={line.key}>
-                                <td className="p-1 border text-right">{line.label}</td>
-                                <td className="p-1 border">{fa(b?.[line.key] || 0)}</td>
-                            </tr>
-                        ))}
+                        {[...TRAVEL_LINES]
+                            .sort((a, bLine) => (b?.[bLine.key] || 0) - (b?.[a.key] || 0))
+                            .map((line) => {
+                                const amt = b?.[line.key] || 0;
+                                const pct =
+                                    b && b.total > 0 ? Math.round((amt / b.total) * 1000) / 10 : 0;
+                                return (
+                                    <tr key={line.key}>
+                                        <td className="p-1 border text-right">{line.label}</td>
+                                        <td className="p-1 border">
+                                            {fa(amt)}
+                                            <span className="text-slate-500"> ({fa(pct)}٪)</span>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
                     </tbody>
                     <tfoot>
                         <tr className="bg-slate-200 font-bold">

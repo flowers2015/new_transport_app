@@ -247,7 +247,15 @@ async function syncPeriod(period, callState) {
   };
 }
 
-async function syncClosedPeriods(periodIds) {
+function jalaliSortKey(s) {
+  const m = String(s || '')
+    .replace(/-/g, '/')
+    .match(/(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+  if (!m) return '0000/00/00';
+  return `${m[1]}/${String(m[2]).padStart(2, '0')}/${String(m[3]).padStart(2, '0')}`;
+}
+
+async function syncClosedPeriods(periodIds, { force = false } = {}) {
   if (!apiKey()) {
     return { ok: false, message: 'FMS_API_KEY در محیط سرور تنظیم نشده', results: [] };
   }
@@ -257,7 +265,7 @@ async function syncClosedPeriods(periodIds) {
     const r = await pool.query(
       `SELECT id, period_name, start_date, end_date FROM financial_periods
        WHERE id = ANY($1::varchar[]) AND status IN ('closed','archived')
-       ORDER BY start_date DESC`,
+       ORDER BY start_date ASC`,
       [periodIds]
     );
     periods = r.rows;
@@ -265,23 +273,46 @@ async function syncClosedPeriods(periodIds) {
     const r = await pool.query(
       `SELECT id, period_name, start_date, end_date FROM financial_periods
        WHERE status IN ('closed','archived')
-       ORDER BY start_date DESC
-       LIMIT 1`
+       ORDER BY start_date ASC`
     );
     periods = r.rows;
   }
+  periods = periods.filter((p) => jalaliSortKey(p.start_date) >= '1405/05/26');
 
-  const budget = { used: 0, max: Number(process.env.FMS_MAX_CALLS_PER_SYNC || 80) };
+  const existing = new Map();
+  if (periods.length) {
+    const { rows } = await pool.query(
+      `SELECT period_id, COUNT(*)::int AS n
+       FROM heavy_perf_vehicle_costs
+       WHERE period_id = ANY($1::varchar[])
+       GROUP BY period_id`,
+      [periods.map((p) => p.id)]
+    );
+    for (const r of rows) existing.set(r.period_id, r.n);
+  }
+
+  const budget = { used: 0, max: Number(process.env.FMS_MAX_CALLS_PER_SYNC || 220) };
   const results = [];
   for (const p of periods) {
+    const have = existing.get(p.id) || 0;
+    if (!force && have > 0) {
+      results.push({
+        periodId: p.id,
+        periodName: p.period_name,
+        skipped: 'already',
+        costs: have,
+      });
+      continue;
+    }
     if (budget.used >= budget.max) {
-      results.push({ periodId: p.id, skipped: 'quota' });
+      results.push({ periodId: p.id, periodName: p.period_name, skipped: 'quota' });
       continue;
     }
     try {
-      results.push(await syncPeriod(p, budget));
+      const one = await syncPeriod(p, budget);
+      results.push({ ...one, periodName: p.period_name });
     } catch (e) {
-      results.push({ periodId: p.id, error: e.message, code: e.code });
+      results.push({ periodId: p.id, periodName: p.period_name, error: e.message, code: e.code });
       if (e.code === 'RATE' || e.code === 'NO_KEY') break;
     }
   }
