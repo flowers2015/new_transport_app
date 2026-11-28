@@ -19,22 +19,29 @@ function downtimeDaysFromMinutes(minutes) {
   return Math.round((m / 1440) * 100) / 100;
 }
 
+const colCache = {};
+
+async function colsOf(table) {
+  if (!colCache[table]) {
+    const { rows } = await pool.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = $1`,
+      [table]
+    );
+    colCache[table] = new Set(rows.map((r) => r.column_name));
+  }
+  return colCache[table];
+}
+
 async function addColumn(table, spec) {
+  const name = spec.split(/\s+/)[0];
   try {
-    await pool.query(`ALTER TABLE ${table} ADD COLUMN ${spec}`);
+    await pool.query(`ALTER TABLE public.${table} ADD COLUMN ${spec}`);
+    delete colCache[table];
+    console.log(`[heavy-perf] column added: ${table}.${name}`);
   } catch (e) {
     if (e.code === '42701') return;
-    if (e.code === '42P01') {
-      const create = require('../../migrations/create_heavy_performance_tables');
-      await create();
-      try {
-        await pool.query(`ALTER TABLE ${table} ADD COLUMN ${spec}`);
-      } catch (e2) {
-        if (e2.code !== '42701') throw e2;
-      }
-      return;
-    }
-    throw e;
+    console.warn(`[heavy-perf] add ${table}.${name}:`, e.code, e.message);
   }
 }
 
@@ -45,16 +52,51 @@ async function ensureFmsColumns() {
   await addColumn('heavy_perf_vehicle_costs', 'plate_digits VARCHAR(32)');
   await addColumn('heavy_perf_incidents', 'in_period_range BOOLEAN DEFAULT TRUE');
   await addColumn('heavy_perf_incidents', 'plate_digits VARCHAR(32)');
-  await pool.query(`
-    UPDATE heavy_perf_vehicle_costs
-    SET plate_digits = regexp_replace(COALESCE(plate, ''), '[^0-9]', '', 'g')
-    WHERE plate_digits IS NULL OR plate_digits = ''
-  `);
-  await pool.query(`
-    UPDATE heavy_perf_incidents
-    SET plate_digits = regexp_replace(COALESCE(plate, ''), '[^0-9]', '', 'g')
-    WHERE plate_digits IS NULL OR plate_digits = ''
-  `);
+  try {
+    await pool.query(`
+      UPDATE public.heavy_perf_vehicle_costs
+      SET plate_digits = regexp_replace(COALESCE(plate, ''), '[^0-9]', '', 'g')
+      WHERE plate_digits IS NULL OR plate_digits = ''
+    `);
+  } catch (e) {
+    console.warn('[heavy-perf] backfill vehicle plate_digits:', e.message);
+  }
+  try {
+    await pool.query(`
+      UPDATE public.heavy_perf_incidents
+      SET plate_digits = regexp_replace(COALESCE(plate, ''), '[^0-9]', '', 'g')
+      WHERE plate_digits IS NULL OR plate_digits = ''
+    `);
+  } catch (e) {
+    console.warn('[heavy-perf] backfill incident plate_digits:', e.message);
+  }
+}
+
+async function upsertRow(table, conflictCols, data) {
+  const cols = await colsOf(table);
+  const keys = Object.keys(data).filter((k) => cols.has(k));
+  if (!keys.length) {
+    throw new Error(`جدول ${table} ستون قابل درج ندارد`);
+  }
+  const values = keys.map((k) => data[k]);
+  const placeholders = keys.map((_, i) => `$${i + 1}`);
+  const insertCols = [...keys];
+  if (cols.has('fetched_at') && !keys.includes('fetched_at')) {
+    insertCols.push('fetched_at');
+    placeholders.push('NOW()');
+  }
+  const updates = keys
+    .filter((k) => k !== 'id' && !conflictCols.includes(k))
+    .map((k) => `${k} = EXCLUDED.${k}`);
+  if (cols.has('fetched_at')) updates.push('fetched_at = NOW()');
+  await pool.query(
+    `
+    INSERT INTO public.${table} (${insertCols.join(', ')})
+    VALUES (${placeholders.join(', ')})
+    ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${updates.join(', ')}
+    `,
+    values
+  );
 }
 
 async function loadCompanyHeavyPlates() {
@@ -120,43 +162,25 @@ async function syncPeriod(period, callState) {
       empPlates.find((e) => normalizeEmp(e.employee_id) === normalizeEmp(receiver))?.employee_id ||
       empPlates.find((e) => plateDigits(e.plate) === digits)?.employee_id ||
       null;
-    await pool.query(
-      `
-      INSERT INTO heavy_perf_vehicle_costs (
-        id, period_id, plate, plate_digits, repair_center_admission_id,
-        parts_cost, activities_cost, repair_duration_minutes,
-        downtime_hours, downtime_days,
-        receiver_personnel_code, receiver_full_name, matched_employee_id, fetched_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
-      ON CONFLICT (period_id, repair_center_admission_id) DO UPDATE SET
-        plate = EXCLUDED.plate,
-        plate_digits = EXCLUDED.plate_digits,
-        parts_cost = EXCLUDED.parts_cost,
-        activities_cost = EXCLUDED.activities_cost,
-        repair_duration_minutes = EXCLUDED.repair_duration_minutes,
-        downtime_hours = EXCLUDED.downtime_hours,
-        downtime_days = EXCLUDED.downtime_days,
-        receiver_personnel_code = EXCLUDED.receiver_personnel_code,
-        receiver_full_name = EXCLUDED.receiver_full_name,
-        matched_employee_id = EXCLUDED.matched_employee_id,
-        fetched_at = NOW()
-      `,
-      [
-        crypto.randomUUID(),
-        period.id,
-        plate,
-        digits || null,
-        admissionId,
-        Number.isFinite(Number(item.totalPartsCost)) ? Math.round(Number(item.totalPartsCost)) : null,
-        Number.isFinite(Number(item.totalActivitiesCost)) ? Math.round(Number(item.totalActivitiesCost)) : null,
-        Number.isFinite(minutes) ? Math.round(minutes) : null,
-        hours,
-        days,
-        receiver || null,
-        item.receiverFullName || null,
-        matched,
-      ]
-    );
+    await upsertRow('heavy_perf_vehicle_costs', ['period_id', 'repair_center_admission_id'], {
+      id: crypto.randomUUID(),
+      period_id: period.id,
+      plate,
+      plate_digits: digits || null,
+      repair_center_admission_id: admissionId,
+      parts_cost: Number.isFinite(Number(item.totalPartsCost))
+        ? Math.round(Number(item.totalPartsCost))
+        : null,
+      activities_cost: Number.isFinite(Number(item.totalActivitiesCost))
+        ? Math.round(Number(item.totalActivitiesCost))
+        : null,
+      repair_duration_minutes: Number.isFinite(minutes) ? Math.round(minutes) : null,
+      downtime_hours: hours,
+      downtime_days: days,
+      receiver_personnel_code: receiver || null,
+      receiver_full_name: item.receiverFullName || null,
+      matched_employee_id: matched,
+    });
     costN += 1;
   }
 
@@ -166,47 +190,31 @@ async function syncPeriod(period, callState) {
     const digits = plateDigits(plate);
     const time = item.incidentTime ? new Date(item.incidentTime) : null;
     const key = `${plate}|${item.incidentTime || ''}|${item.driverPersonnelCode || ''}`;
-    await pool.query(
-      `
-      INSERT INTO heavy_perf_incidents (
-        id, period_id, plate, plate_digits, incident_key, incident_time,
-        province_name, city_name, damage_status_title,
-        incident_status_title, incident_status_code,
-        driver_full_name, driver_personnel_code, in_period_range, fetched_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE,NOW())
-      ON CONFLICT (period_id, incident_key) DO UPDATE SET
-        plate = EXCLUDED.plate,
-        plate_digits = EXCLUDED.plate_digits,
-        incident_time = EXCLUDED.incident_time,
-        province_name = EXCLUDED.province_name,
-        city_name = EXCLUDED.city_name,
-        damage_status_title = EXCLUDED.damage_status_title,
-        incident_status_title = EXCLUDED.incident_status_title,
-        incident_status_code = EXCLUDED.incident_status_code,
-        driver_full_name = EXCLUDED.driver_full_name,
-        driver_personnel_code = EXCLUDED.driver_personnel_code,
-        in_period_range = TRUE,
-        fetched_at = NOW()
-      `,
-      [
-        crypto.randomUUID(),
-        period.id,
-        plate,
-        digits || null,
-        key.slice(0, 250),
-        time && !Number.isNaN(time.getTime()) ? time.toISOString() : null,
-        item.provinceName || null,
-        item.cityName || null,
-        item.damageStatusTitle || null,
-        item.incidentStatusTitle || null,
-        item.incidentStatusCode || null,
-        item.driverFullName || null,
-        String(item.driverPersonnelCode || '').trim() || null,
-      ]
-    );
+    await upsertRow('heavy_perf_incidents', ['period_id', 'incident_key'], {
+      id: crypto.randomUUID(),
+      period_id: period.id,
+      plate,
+      plate_digits: digits || null,
+      incident_key: key.slice(0, 250),
+      incident_time: time && !Number.isNaN(time.getTime()) ? time.toISOString() : null,
+      province_name: item.provinceName || null,
+      city_name: item.cityName || null,
+      damage_status_title: item.damageStatusTitle || null,
+      incident_status_title: item.incidentStatusTitle || null,
+      incident_status_code: item.incidentStatusCode || null,
+      driver_full_name: item.driverFullName || null,
+      driver_personnel_code: String(item.driverPersonnelCode || '').trim() || null,
+      in_period_range: true,
+    });
     incN += 1;
   }
 
+  const vcCols = await colsOf('heavy_perf_vehicle_costs');
+  const incCols = await colsOf('heavy_perf_incidents');
+  const matchEmp = vcCols.has('matched_employee_id')
+    ? 'vc.matched_employee_id = d.employee_id OR'
+    : '';
+  const inRange = incCols.has('in_period_range') ? 'AND COALESCE(i.in_period_range, TRUE) IS TRUE' : '';
   await pool.query(
     `
     UPDATE heavy_perf_driver_periods dp SET
@@ -219,8 +227,8 @@ async function syncPeriod(period, callState) {
           SELECT COUNT(*)::int FROM heavy_perf_vehicle_costs vc
           WHERE vc.period_id = $1
             AND (
-              vc.matched_employee_id = d.employee_id
-              OR COALESCE(NULLIF(vc.plate_digits,''), ${DIGITS_SQL('vc.plate')}) IN (
+              ${matchEmp}
+              ${DIGITS_SQL('vc.plate')} IN (
                 SELECT DISTINCT ${DIGITS_SQL('t.vehicle_plate')} FROM heavy_perf_tours t
                 WHERE t.period_id = $1 AND t.employee_id = d.employee_id
                   AND NULLIF(${DIGITS_SQL('t.vehicle_plate')}, '') IS NOT NULL
@@ -232,8 +240,8 @@ async function syncPeriod(period, callState) {
           FROM heavy_perf_vehicle_costs vc
           WHERE vc.period_id = $1
             AND (
-              vc.matched_employee_id = d.employee_id
-              OR COALESCE(NULLIF(vc.plate_digits,''), ${DIGITS_SQL('vc.plate')}) IN (
+              ${matchEmp}
+              ${DIGITS_SQL('vc.plate')} IN (
                 SELECT DISTINCT ${DIGITS_SQL('t.vehicle_plate')} FROM heavy_perf_tours t
                 WHERE t.period_id = $1 AND t.employee_id = d.employee_id
                   AND NULLIF(${DIGITS_SQL('t.vehicle_plate')}, '') IS NOT NULL
@@ -242,11 +250,11 @@ async function syncPeriod(period, callState) {
         ) AS cost,
         (
           SELECT COUNT(*)::int FROM heavy_perf_incidents i
-          WHERE i.period_id = $1 AND i.in_period_range IS TRUE
+          WHERE i.period_id = $1 ${inRange}
             AND (
               regexp_replace(COALESCE(i.driver_personnel_code,''), '^0+', '')
                 = regexp_replace(d.employee_id, '^0+', '')
-              OR COALESCE(NULLIF(i.plate_digits,''), ${DIGITS_SQL('i.plate')}) IN (
+              OR ${DIGITS_SQL('i.plate')} IN (
                 SELECT DISTINCT ${DIGITS_SQL('t.vehicle_plate')} FROM heavy_perf_tours t
                 WHERE t.period_id = $1 AND t.employee_id = d.employee_id
                   AND NULLIF(${DIGITS_SQL('t.vehicle_plate')}, '') IS NOT NULL

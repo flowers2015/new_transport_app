@@ -266,7 +266,7 @@ async function getDriverProfile(req, res) {
         AND (
           regexp_replace(COALESCE(vc.matched_employee_id,''), '^0+', '') = $3
           OR regexp_replace(COALESCE(vc.receiver_personnel_code,''), '^0+', '') = $3
-          OR COALESCE(NULLIF(vc.plate_digits,''), regexp_replace(COALESCE(vc.plate,''), '[^0-9]', '', 'g')) IN (
+          OR regexp_replace(COALESCE(vc.plate,''), '[^0-9]', '', 'g') IN (
             SELECT DISTINCT regexp_replace(TRIM(vehicle_plate), '[^0-9]', '', 'g') FROM heavy_perf_tours
             WHERE employee_id = $2 AND period_id = ANY($1::varchar[])
               AND NULLIF(TRIM(vehicle_plate), '') IS NOT NULL
@@ -286,7 +286,7 @@ async function getDriverProfile(req, res) {
       JOIN financial_periods fp ON fp.id = i.period_id
       WHERE (
           regexp_replace(COALESCE(i.driver_personnel_code,''), '^0+', '') = $2
-          OR COALESCE(NULLIF(i.plate_digits,''), regexp_replace(COALESCE(i.plate,''), '[^0-9]', '', 'g')) IN (
+          OR regexp_replace(COALESCE(i.plate,''), '[^0-9]', '', 'g') IN (
             SELECT DISTINCT regexp_replace(TRIM(vehicle_plate), '[^0-9]', '', 'g') FROM heavy_perf_tours
             WHERE employee_id = $1
               AND NULLIF(TRIM(vehicle_plate), '') IS NOT NULL
@@ -684,7 +684,8 @@ async function getFleet(req, res) {
     try {
       const { rows: costRows } = await pool.query(
         `
-        SELECT period_id, plate, plate_digits,
+        SELECT period_id, plate,
+          regexp_replace(COALESCE(plate,''), '[^0-9]', '', 'g') AS plate_digits,
           COALESCE(parts_cost, 0)::bigint AS parts,
           COALESCE(activities_cost, 0)::bigint AS labor
         FROM heavy_perf_vehicle_costs
