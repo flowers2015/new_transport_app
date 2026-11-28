@@ -53,6 +53,15 @@ function newId() {
   return crypto.randomUUID();
 }
 
+function shortDate(v) {
+  if (v == null) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  const m = s.match(/(\d{4}[/-]\d{1,2}[/-]\d{1,2})/);
+  if (m) return m[1].replace(/-/g, '/').slice(0, 16);
+  return s.slice(0, 32);
+}
+
 async function rebuildPeriod(periodId, clientOrPool = pool) {
   const ownClient = clientOrPool === pool;
   const client = ownClient ? await pool.connect() : clientOrPool;
@@ -184,9 +193,9 @@ async function rebuildPeriod(periodId, clientOrPool = pool) {
           row.vehicle_code || null,
           row.resolved_vehicle_type || null,
           cat,
-          row.bill_of_lading_date || null,
+          shortDate(row.bill_of_lading_date),
           row.bill_of_lading_number || null,
-          row.loading_date || null,
+          shortDate(row.loading_date),
           dest,
           row.line_type || null,
           km,
@@ -233,9 +242,9 @@ async function rebuildPeriod(periodId, clientOrPool = pool) {
           row.vehicle_code || null,
           row.resolved_vehicle_type || null,
           cat,
-          row.bill_of_lading_date || null,
+          shortDate(row.bill_of_lading_date),
           row.bill_of_lading_number || null,
-          row.loading_date || null,
+          shortDate(row.loading_date),
           dest,
           row.line_type || null,
           helperKm,

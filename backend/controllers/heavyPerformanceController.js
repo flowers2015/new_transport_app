@@ -5,6 +5,61 @@ const {
 } = require('../services/heavyPerformance/rebuildHeavyPerformance');
 const { plateDigitVariants } = require('../services/heavyPerformance/fmsClient');
 
+const HEAVY_LIVE_FROM = '1405/05/26';
+
+function jalaliSortKey(s) {
+  const m = String(s || '')
+    .replace(/-/g, '/')
+    .match(/(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+  if (!m) return '0000/00/00';
+  return `${m[1]}/${String(m[2]).padStart(2, '0')}/${String(m[3]).padStart(2, '0')}`;
+}
+
+function isHeavyLivePeriod(p) {
+  return jalaliSortKey(p.startDate) >= HEAVY_LIVE_FROM;
+}
+
+const TRAVEL_SQL = `
+  COALESCE(SUM(food_cost), 0)::bigint AS food_cost,
+  COALESCE(SUM(fuel_cost), 0)::bigint AS fuel_cost,
+  COALESCE(SUM(toll_cost), 0)::bigint AS toll_cost,
+  COALESCE(SUM(loading_cost), 0)::bigint AS loading_cost,
+  COALESCE(SUM(bill_of_lading_cost), 0)::bigint AS bill_of_lading_cost,
+  COALESCE(SUM(return_cargo_cost), 0)::bigint AS return_cargo_cost,
+  COALESCE(SUM(return_inter_branch_cost), 0)::bigint AS return_inter_branch_cost,
+  COALESCE(SUM(return_bill_cost), 0)::bigint AS return_bill_cost,
+  COALESCE(SUM(multi_unload_cost), 0)::bigint AS multi_unload_cost,
+  COALESCE(SUM(excess_mission_cost), 0)::bigint AS excess_mission_cost,
+  COALESCE(SUM(CASE WHEN role = 'main' THEN helper_cost ELSE 0 END), 0)::bigint AS helper_cost
+`;
+
+function numRial(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function packTravel(r) {
+  const b = {
+    food: numRial(r.food_cost),
+    fuel: numRial(r.fuel_cost),
+    toll: numRial(r.toll_cost),
+    loading: numRial(r.loading_cost),
+    billOfLading: numRial(r.bill_of_lading_cost),
+    returnCargo: numRial(r.return_cargo_cost),
+    returnInterBranch: numRial(r.return_inter_branch_cost),
+    returnBill: numRial(r.return_bill_cost),
+    multiUnload: numRial(r.multi_unload_cost),
+    excessMission: numRial(r.excess_mission_cost),
+    helper: numRial(r.helper_cost),
+  };
+  b.total = Object.values(b).reduce((s, x) => s + x, 0);
+  return b;
+}
+
+function emptyTravel() {
+  return packTravel({});
+}
+
 function parsePeriodIds(query) {
   if (!query) return [];
   return String(query)
@@ -20,14 +75,16 @@ async function listClosedPeriods() {
      WHERE status IN ('closed', 'archived')
      ORDER BY closed_at DESC NULLS LAST, start_date DESC`
   );
-  return rows.map((p) => ({
-    id: p.id,
-    periodName: p.period_name,
-    startDate: p.start_date,
-    endDate: p.end_date,
-    status: p.status,
-    closedAt: p.closed_at,
-  }));
+  return rows
+    .map((p) => ({
+      id: p.id,
+      periodName: p.period_name,
+      startDate: p.start_date,
+      endDate: p.end_date,
+      status: p.status,
+      closedAt: p.closed_at,
+    }))
+    .filter(isHeavyLivePeriod);
 }
 
 function filterLastN(periods, ids, defaultN = 12) {
@@ -305,9 +362,7 @@ async function getDriverProfile(req, res) {
     try {
       const financeRes = await pool.query(
         `
-        SELECT period_id,
-          COALESCE(SUM(food_cost), 0)::bigint AS food_cost,
-          COALESCE(SUM(excess_mission_cost), 0)::bigint AS excess_mission_cost
+        SELECT period_id, ${TRAVEL_SQL}
         FROM heavy_perf_tours
         WHERE employee_id = $1 AND period_id = ANY($2::varchar[])
         GROUP BY period_id
@@ -321,9 +376,7 @@ async function getDriverProfile(req, res) {
 
     mapped = mapped.map((row) => {
       const ownCosts = costRows.filter((c) => c.period_id === row.periodId && c.charged_to_driver);
-      const fin = financeByPeriod[row.periodId] || {};
-      const food = Number(fin.food_cost) || 0;
-      const missionEx = Number(fin.excess_mission_cost) || 0;
+      const travel = packTravel(financeByPeriod[row.periodId] || {});
       return {
         ...row,
         fmsAdmissionCount: ownCosts.length,
@@ -331,9 +384,8 @@ async function getDriverProfile(req, res) {
           (s, c) => s + (Number(c.parts_cost) || 0) + (Number(c.activities_cost) || 0),
           0
         ),
-        foodCost: food,
-        excessMissionCost: missionEx,
-        missionCost: food + missionEx,
+        missionCost: travel.total,
+        travelBreakdown: travel,
       };
     });
     lastPeriod = mapped[0] || null;
@@ -495,7 +547,7 @@ function fleetVehicleCat(veh) {
 }
 
 function emptyFleetMoney() {
-  return { admissions: 0, parts: 0, labor: 0, mission: 0 };
+  return { admissions: 0, parts: 0, labor: 0, mission: 0, breakdown: emptyTravel() };
 }
 
 function addFleetMoney(map, periodId, cat, fields) {
@@ -505,6 +557,11 @@ function addFleetMoney(map, periodId, cat, fields) {
   if (fields.parts) b.parts += fields.parts;
   if (fields.labor) b.labor += fields.labor;
   if (fields.mission) b.mission += fields.mission;
+  if (fields.breakdown) {
+    for (const k of Object.keys(fields.breakdown)) {
+      b.breakdown[k] = (b.breakdown[k] || 0) + (fields.breakdown[k] || 0);
+    }
+  }
   map.set(key, b);
 }
 
@@ -564,9 +621,7 @@ async function getFleet(req, res) {
     try {
       const { rows: missionRows } = await pool.query(
         `
-        SELECT period_id, vehicle_category,
-          COALESCE(SUM(food_cost), 0)::bigint AS food_cost,
-          COALESCE(SUM(excess_mission_cost), 0)::bigint AS excess_mission_cost
+        SELECT period_id, vehicle_category, ${TRAVEL_SQL}
         FROM heavy_perf_tours
         WHERE period_id = ANY($1::varchar[])
         GROUP BY period_id, vehicle_category
@@ -574,10 +629,13 @@ async function getFleet(req, res) {
         [periodIds]
       );
       for (const r of missionRows) {
-        const mission = (Number(r.food_cost) || 0) + (Number(r.excess_mission_cost) || 0);
-        addFleetMoney(moneyMap, r.period_id, 'all', { mission });
+        const breakdown = packTravel(r);
+        addFleetMoney(moneyMap, r.period_id, 'all', { mission: breakdown.total, breakdown });
         if (r.vehicle_category === 'تریلی' || r.vehicle_category === 'ده چرخ') {
-          addFleetMoney(moneyMap, r.period_id, r.vehicle_category, { mission });
+          addFleetMoney(moneyMap, r.period_id, r.vehicle_category, {
+            mission: breakdown.total,
+            breakdown,
+          });
         }
       }
     } catch (e) {
@@ -648,6 +706,7 @@ async function getFleet(req, res) {
         fmsLaborCost: m.labor,
         missionCost: m.mission,
         fleetTotalCost: m.parts + m.labor + m.mission,
+        travelBreakdown: m.breakdown,
       };
     }
 

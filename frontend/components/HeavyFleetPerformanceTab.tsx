@@ -32,7 +32,37 @@ type FleetPeriodRow = {
     fmsLaborCost?: number;
     missionCost?: number;
     fleetTotalCost?: number;
+    travelBreakdown?: TravelBreakdown;
 };
+
+type TravelBreakdown = {
+    food: number;
+    fuel: number;
+    toll: number;
+    loading: number;
+    billOfLading: number;
+    returnCargo: number;
+    returnInterBranch: number;
+    returnBill: number;
+    multiUnload: number;
+    excessMission: number;
+    helper: number;
+    total: number;
+};
+
+const TRAVEL_LINES: { key: keyof TravelBreakdown; label: string }[] = [
+    { key: 'food', label: 'غذا' },
+    { key: 'fuel', label: 'سوخت' },
+    { key: 'toll', label: 'عوارض' },
+    { key: 'loading', label: 'بارگیری' },
+    { key: 'billOfLading', label: 'بارنامه' },
+    { key: 'returnCargo', label: 'بار برگشتی' },
+    { key: 'returnInterBranch', label: 'بار برگشتی بین شعب' },
+    { key: 'returnBill', label: 'بارنامه برگشتی' },
+    { key: 'multiUnload', label: 'چندجا تخلیه' },
+    { key: 'excessMission', label: 'ماموریت مازاد' },
+    { key: 'helper', label: 'هزینه کمکی' },
+];
 
 type FleetViews = {
     all: FleetPeriodRow[];
@@ -82,6 +112,7 @@ type PeriodRow = {
     foodCost?: number;
     excessMissionCost?: number;
     missionCost?: number;
+    travelBreakdown?: TravelBreakdown;
 };
 
 type Profile = {
@@ -274,6 +305,10 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         paid: number;
         row?: PeriodRow;
     } | null>(null);
+    const [travelDialog, setTravelDialog] = useState<{
+        title: string;
+        breakdown?: TravelBreakdown;
+    } | null>(null);
 
     const qs = useMemo(
         () => (selectedIds.length ? `periodIds=${encodeURIComponent(selectedIds.join(','))}` : ''),
@@ -289,10 +324,15 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                 const list: Period[] = data.periods || [];
                 setPeriods(list);
                 setDrivers(data.drivers || []);
-                if (!initialized) {
-                    setSelectedIds(list.slice(0, 12).map((p) => p.id));
-                    setInitialized(true);
-                }
+                setSelectedIds((prev) => {
+                    const allowed = new Set(list.map((p) => p.id));
+                    const kept = prev.filter((id) => allowed.has(id));
+                    if (!initialized || kept.length === 0) {
+                        return list.slice(0, 12).map((p) => p.id);
+                    }
+                    return kept;
+                });
+                if (!initialized) setInitialized(true);
             } catch {
                 setError('فهرست دوره‌ها در دسترس نیست. ابتدا جداول عملکرد سنگین باید ساخته شوند.');
             }
@@ -456,6 +496,12 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     onActive={setFleetView}
                     zoomed={fleetZoom}
                     onZoom={setFleetZoom}
+                    onTravel={(row, label) =>
+                        setTravelDialog({
+                            title: `هزینه سفر ${row.periodName} — ${label}`,
+                            breakdown: row.travelBreakdown,
+                        })
+                    }
                 />
             )}
 
@@ -599,6 +645,12 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     <PeriodTable
                         rows={profile.rows}
                         onOpen={(row) => openPeriodDialog(profile.employeeId, row)}
+                        onTravel={(row) =>
+                            setTravelDialog({
+                                title: `هزینه سفر ${row.periodName} — ${profile.driverName}`,
+                                breakdown: row.travelBreakdown,
+                            })
+                        }
                         onSummary={() =>
                             profile.lastPeriod && openPeriodDialog(profile.employeeId, profile.lastPeriod)
                         }
@@ -670,6 +722,14 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                 </div>
             )}
 
+            {travelDialog && (
+                <TravelCostDialog
+                    title={travelDialog.title}
+                    breakdown={travelDialog.breakdown}
+                    onClose={() => setTravelDialog(null)}
+                />
+            )}
+
             {dialog && (
                 <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setDialog(null)}>
                     <div
@@ -736,7 +796,67 @@ const VIEW_META: { key: 'all' | 'trailer' | 'ten'; label: string; head: string; 
     { key: 'ten', label: 'ده چرخ', head: 'bg-amber-800 text-white', body: 'bg-amber-50', edge: 'border-l-4 border-l-amber-600' },
 ];
 
-function FleetSliceTable({ rows, compact }: { rows: FleetPeriodRow[]; compact?: boolean }) {
+function TravelCostDialog({
+    title,
+    breakdown,
+    onClose,
+}: {
+    title: string;
+    breakdown?: TravelBreakdown;
+    onClose: () => void;
+}) {
+    const b = breakdown;
+    return (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
+            <div
+                className="bg-white rounded-lg max-w-md w-full max-h-[85vh] overflow-auto p-4"
+                onClick={(e) => e.stopPropagation()}
+            >
+                <div className="flex justify-between mb-2">
+                    <h3 className="font-bold text-sm">{title}</h3>
+                    <button type="button" onClick={onClose} className="text-sm">
+                        بستن
+                    </button>
+                </div>
+                <p className="text-[11px] text-slate-500 mb-2">
+                    اجرت و پورسانت راننده در این جمع نیست. بقیهٔ هزینه‌های سفر بایگانی همان دوره است.
+                </p>
+                <table className="w-full text-xs text-center">
+                    <thead>
+                        <tr className="bg-slate-100">
+                            <th className="p-1 border">شرح</th>
+                            <th className="p-1 border">مبلغ (ریال)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {TRAVEL_LINES.map((line) => (
+                            <tr key={line.key}>
+                                <td className="p-1 border text-right">{line.label}</td>
+                                <td className="p-1 border">{fa(b?.[line.key] || 0)}</td>
+                            </tr>
+                        ))}
+                    </tbody>
+                    <tfoot>
+                        <tr className="bg-slate-200 font-bold">
+                            <td className="p-1 border">جمع سفر</td>
+                            <td className="p-1 border">{fa(b?.total || 0)}</td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        </div>
+    );
+}
+
+function FleetSliceTable({
+    rows,
+    compact,
+    onTravel,
+}: {
+    rows: FleetPeriodRow[];
+    compact?: boolean;
+    onTravel?: (row: FleetPeriodRow) => void;
+}) {
     const cell = compact ? 'p-0.5 border' : 'p-1.5 border';
     return (
         <div className="overflow-auto border rounded-lg">
@@ -757,6 +877,7 @@ function FleetSliceTable({ rows, compact }: { rows: FleetPeriodRow[]; compact?: 
                         <th className={cell}>اجرت</th>
                         <th className={cell}>سفر</th>
                         <th className={cell}>جمع هزینه</th>
+                        <th className={cell}>جزئیات</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -778,6 +899,15 @@ function FleetSliceTable({ rows, compact }: { rows: FleetPeriodRow[]; compact?: 
                             <td className={cell}>{fa(r.fmsLaborCost || 0)}</td>
                             <td className={cell}>{fa(r.missionCost || 0)}</td>
                             <td className={`${cell} font-semibold`}>{fa(r.fleetTotalCost || 0)}</td>
+                            <td className={cell}>
+                                <button
+                                    type="button"
+                                    className="px-1.5 py-0.5 text-[10px] border rounded bg-white"
+                                    onClick={() => onTravel?.(r)}
+                                >
+                                    سفر
+                                </button>
+                            </td>
                         </tr>
                     ))}
                 </tbody>
@@ -821,12 +951,14 @@ function FleetBoard({
     onActive,
     zoomed,
     onZoom,
+    onTravel,
 }: {
     views: FleetViews;
     active: 'all' | 'trailer' | 'ten';
     onActive: (k: 'all' | 'trailer' | 'ten') => void;
     zoomed: boolean;
     onZoom: (v: boolean) => void;
+    onTravel: (row: FleetPeriodRow, label: string) => void;
 }) {
     const rows = views[active] || [];
     const panel = (
@@ -851,10 +983,14 @@ function FleetBoard({
                 </button>
             </div>
             <p className="text-[11px] text-slate-500">
-                ستون «۲۵٪ بالا» آستانهٔ چارک سوم پیمایش راننده‌ها در همان دوره و همان دسته است. پذیرش/قطعه/اجرت از ناوگان
-                (شامل پلاک تریلر) است؛ سفر = غذا + اضافه‌ماموریت بایگانی. جمع = قطعه + اجرت + سفر.
+                ستون «۲۵٪ بالا» آستانهٔ چارک سوم پیمایش است. پذیرش/قطعه/اجرت از تعمیرگاه ناوگان است (شامل تریلر). ستون سفر =
+                همهٔ هزینه‌های سفر بایگانی به‌جز اجرت/پورسانت. دکمهٔ «سفر» ریز همان دوره را باز می‌کند.
             </p>
-            <FleetSliceTable rows={rows} compact={zoomed} />
+            <FleetSliceTable
+                rows={rows}
+                compact={zoomed}
+                onTravel={(row) => onTravel(row, VIEW_META.find((v) => v.key === active)?.label || '')}
+            />
             <FleetSliceChart rows={rows} />
         </div>
     );
@@ -872,7 +1008,7 @@ function FleetBoard({
                                     دوره
                                 </th>
                                 {VIEW_META.map((v) => (
-                                    <th key={v.key} className={`p-1.5 border ${v.head} ${v.edge}`} colSpan={13}>
+                                    <th key={v.key} className={`p-1.5 border ${v.head} ${v.edge}`} colSpan={14}>
                                         {v.label}
                                     </th>
                                 ))}
@@ -893,6 +1029,7 @@ function FleetBoard({
                                         <th className={`p-1 border ${v.body}`}>اجرت</th>
                                         <th className={`p-1 border ${v.body}`}>سفر</th>
                                         <th className={`p-1 border ${v.body} font-semibold`}>جمع هزینه</th>
+                                        <th className={`p-1 border ${v.body}`}>جزئیات</th>
                                     </React.Fragment>
                                 ))}
                             </tr>
@@ -927,6 +1064,15 @@ function FleetBoard({
                                                     <td className={td}>{fa(r?.fmsLaborCost || 0)}</td>
                                                     <td className={td}>{fa(r?.missionCost || 0)}</td>
                                                     <td className={`${td} font-semibold`}>{fa(r?.fleetTotalCost || 0)}</td>
+                                                    <td className={td}>
+                                                        <button
+                                                            type="button"
+                                                            className="px-1 py-0.5 border rounded bg-white"
+                                                            onClick={() => r && onTravel(r, v.label)}
+                                                        >
+                                                            سفر
+                                                        </button>
+                                                    </td>
                                                 </React.Fragment>
                                             );
                                         })}
@@ -1215,11 +1361,13 @@ function Stat({ label, value }: { label: string; value: string }) {
 function PeriodTable({
     rows,
     onOpen,
+    onTravel,
     onSummary,
     bandCounts,
 }: {
     rows: PeriodRow[];
     onOpen: (row: PeriodRow) => void;
+    onTravel: (row: PeriodRow) => void;
     onSummary: () => void;
     bandCounts: Record<string, number>;
 }) {
@@ -1253,10 +1401,11 @@ function PeriodTable({
                         <th className="p-1 border" title="قطعه + اجرت همان پلاک‌های خودش">
                             هزینه تعمیر
                         </th>
-                        <th className="p-1 border" title="غذا + اضافه‌ماموریت پرداخت‌شده در بایگانی همان دوره">
-                            ماموریت (غذا+)
+                        <th className="p-1 border" title="همهٔ هزینه‌های سفر بایگانی به‌جز اجرت/پورسانت">
+                            هزینه سفر
                         </th>
                         <th className="p-1 border">حادثه</th>
+                        <th className="p-1 border">جزئیات</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -1291,6 +1440,18 @@ function PeriodTable({
                             <td className="p-1 border">{fa(r.fmsRepairCost || 0)}</td>
                             <td className="p-1 border">{fa(r.missionCost || 0)}</td>
                             <td className="p-1 border">{r.fmsIncidentCount == null ? '—' : fa(r.fmsIncidentCount)}</td>
+                            <td className="p-1 border">
+                                <button
+                                    type="button"
+                                    className="px-1.5 py-0.5 text-[10px] border rounded bg-white"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        onTravel(r);
+                                    }}
+                                >
+                                    سفر
+                                </button>
+                            </td>
                         </tr>
                     ))}
                 </tbody>
@@ -1303,6 +1464,7 @@ function PeriodTable({
                         <td className="p-1 border">{fa(admSum)}</td>
                         <td className="p-1 border">{fa(repairSum)}</td>
                         <td className="p-1 border">{fa(missionSum)}</td>
+                        <td className="p-1 border" />
                         <td className="p-1 border" />
                     </tr>
                 </tfoot>

@@ -25,9 +25,9 @@ async function createHeavyPerformanceTables() {
         vehicle_code VARCHAR(64),
         vehicle_type VARCHAR(128),
         vehicle_category VARCHAR(32),
-        bill_of_lading_date VARCHAR(16),
+        bill_of_lading_date VARCHAR(64),
         bill_of_lading_number VARCHAR(128),
-        loading_date VARCHAR(16),
+        loading_date VARCHAR(64),
         destinations TEXT,
         line_type VARCHAR(64),
         kilometers INTEGER NOT NULL DEFAULT 0,
@@ -56,6 +56,11 @@ async function createHeavyPerformanceTables() {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (period_id, source_calculation_id, role)
       )
+    `);
+    await client.query(`
+      ALTER TABLE heavy_perf_tours
+        ALTER COLUMN bill_of_lading_date TYPE VARCHAR(64),
+        ALTER COLUMN loading_date TYPE VARCHAR(64)
     `);
 
     await client.query(`
