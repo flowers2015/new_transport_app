@@ -123,16 +123,32 @@ async function createHeavyPerformanceTables() {
         id VARCHAR(64) PRIMARY KEY,
         period_id VARCHAR(255) NOT NULL,
         plate VARCHAR(64) NOT NULL,
+        plate_digits VARCHAR(32),
         repair_center_admission_id VARCHAR(64),
         parts_cost BIGINT,
         activities_cost BIGINT,
         repair_duration_minutes INTEGER,
+        downtime_hours NUMERIC(10,2),
+        downtime_days NUMERIC(10,2),
         receiver_personnel_code VARCHAR(50),
         receiver_full_name VARCHAR(255),
+        matched_employee_id VARCHAR(50),
         fetched_at TIMESTAMPTZ,
         UNIQUE (period_id, repair_center_admission_id)
       )
     `);
+    for (const spec of [
+      'plate_digits VARCHAR(32)',
+      'downtime_hours NUMERIC(10,2)',
+      'downtime_days NUMERIC(10,2)',
+      'matched_employee_id VARCHAR(50)',
+    ]) {
+      try {
+        await client.query(`ALTER TABLE heavy_perf_vehicle_costs ADD COLUMN ${spec}`);
+      } catch (e) {
+        if (e.code !== '42701') throw e;
+      }
+    }
     await client.query(`
       CREATE INDEX IF NOT EXISTS heavy_perf_vc_plate_idx
         ON heavy_perf_vehicle_costs (plate, period_id)
@@ -143,6 +159,7 @@ async function createHeavyPerformanceTables() {
         id VARCHAR(64) PRIMARY KEY,
         period_id VARCHAR(255) NOT NULL,
         plate VARCHAR(64),
+        plate_digits VARCHAR(32),
         incident_key VARCHAR(255) NOT NULL,
         incident_time TIMESTAMPTZ,
         province_name VARCHAR(128),
@@ -152,10 +169,18 @@ async function createHeavyPerformanceTables() {
         incident_status_code VARCHAR(64),
         driver_full_name VARCHAR(255),
         driver_personnel_code VARCHAR(50),
+        in_period_range BOOLEAN NOT NULL DEFAULT TRUE,
         fetched_at TIMESTAMPTZ,
         UNIQUE (period_id, incident_key)
       )
     `);
+    for (const spec of ['plate_digits VARCHAR(32)', 'in_period_range BOOLEAN DEFAULT TRUE']) {
+      try {
+        await client.query(`ALTER TABLE heavy_perf_incidents ADD COLUMN ${spec}`);
+      } catch (e) {
+        if (e.code !== '42701') throw e;
+      }
+    }
     await client.query(`
       CREATE INDEX IF NOT EXISTS heavy_perf_inc_emp_idx
         ON heavy_perf_incidents (driver_personnel_code, period_id)

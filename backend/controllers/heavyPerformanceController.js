@@ -624,6 +624,12 @@ function sliceStats(driverKmList, tours, returnTours, kilometers, helpers) {
 
 async function getFleet(req, res) {
   try {
+    try {
+      const { ensureFmsColumns } = require('../services/heavyPerformance/syncFms');
+      await ensureFmsColumns();
+    } catch (e) {
+      console.warn('⚠️ [heavy-perf] ensureFmsColumns:', e.message);
+    }
     const allPeriods = await listClosedPeriods();
     const selected = filterLastN(allPeriods, parsePeriodIds(req.query.periodIds));
     const periodIds = selected.map((p) => p.id);

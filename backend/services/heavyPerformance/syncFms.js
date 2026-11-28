@@ -19,18 +19,41 @@ function downtimeDaysFromMinutes(minutes) {
   return Math.round((m / 1440) * 100) / 100;
 }
 
+async function addColumn(table, spec) {
+  try {
+    await pool.query(`ALTER TABLE ${table} ADD COLUMN ${spec}`);
+  } catch (e) {
+    if (e.code === '42701') return;
+    if (e.code === '42P01') {
+      const create = require('../../migrations/create_heavy_performance_tables');
+      await create();
+      try {
+        await pool.query(`ALTER TABLE ${table} ADD COLUMN ${spec}`);
+      } catch (e2) {
+        if (e2.code !== '42701') throw e2;
+      }
+      return;
+    }
+    throw e;
+  }
+}
+
 async function ensureFmsColumns() {
+  await addColumn('heavy_perf_vehicle_costs', 'downtime_days NUMERIC(10,2)');
+  await addColumn('heavy_perf_vehicle_costs', 'downtime_hours NUMERIC(10,2)');
+  await addColumn('heavy_perf_vehicle_costs', 'matched_employee_id VARCHAR(50)');
+  await addColumn('heavy_perf_vehicle_costs', 'plate_digits VARCHAR(32)');
+  await addColumn('heavy_perf_incidents', 'in_period_range BOOLEAN DEFAULT TRUE');
+  await addColumn('heavy_perf_incidents', 'plate_digits VARCHAR(32)');
   await pool.query(`
-    ALTER TABLE heavy_perf_vehicle_costs
-      ADD COLUMN IF NOT EXISTS downtime_days NUMERIC(10,2),
-      ADD COLUMN IF NOT EXISTS downtime_hours NUMERIC(10,2),
-      ADD COLUMN IF NOT EXISTS matched_employee_id VARCHAR(50),
-      ADD COLUMN IF NOT EXISTS plate_digits VARCHAR(32)
+    UPDATE heavy_perf_vehicle_costs
+    SET plate_digits = regexp_replace(COALESCE(plate, ''), '[^0-9]', '', 'g')
+    WHERE plate_digits IS NULL OR plate_digits = ''
   `);
   await pool.query(`
-    ALTER TABLE heavy_perf_incidents
-      ADD COLUMN IF NOT EXISTS in_period_range BOOLEAN NOT NULL DEFAULT TRUE,
-      ADD COLUMN IF NOT EXISTS plate_digits VARCHAR(32)
+    UPDATE heavy_perf_incidents
+    SET plate_digits = regexp_replace(COALESCE(plate, ''), '[^0-9]', '', 'g')
+    WHERE plate_digits IS NULL OR plate_digits = ''
   `);
 }
 

@@ -469,7 +469,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                         const name = r.periodName || '';
                                         if (r.skipped === 'already') return `${name}: از قبل بود`;
                                         if (r.skipped === 'quota') return `${name}: سقف فراخوان`;
-                                        if (r.error) return `${name}: خطا`;
+                                        if (r.error) return `${name}: ${r.error}`;
                                         return `${name}: تعمیر ${fa(r.costs)} · حادثه ${fa(r.incidents)} · فراخوان ${fa(r.calls)}`;
                                     }
                                 );
