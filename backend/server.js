@@ -168,6 +168,7 @@ app.use('/api/v1/admin', userManagementRoutes);
 app.use('/api/v1/carriers', require('./routes/carrierRoutes'));
 app.use('/api/v1/vehicle-specs', vehicleSpecsRoutes);
 app.use('/api/v1/financial', financialPeriodRoutes);
+app.use('/api/v1/heavy-performance', require('./routes/heavyPerformanceRoutes'));
 app.use('/api/v1/finalize-permissions', finalizePermissionRoutes);
 app.use('/api/v1/freight-intake-locks', require('./routes/freightIntakeLockRoutes'));
 app.use('/api/v1/planning-manager-approval-permissions', planningManagerApprovalPermissionRoutes);

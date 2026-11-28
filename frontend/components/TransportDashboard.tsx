@@ -9,6 +9,9 @@ import WorkflowRules from './WorkflowRules';
 import { BookOpenIcon } from './icons/BookOpenIcon';
 import PerformanceIndexTab from './PerformanceIndexTab';
 import GpsLiveDashboardTab from './GpsLiveDashboardTab';
+import HeavyFleetPerformanceTab from './HeavyFleetPerformanceTab';
+
+type DashTab = 'daily' | 'lines' | 'representatives' | 'analytics' | 'performance' | 'gpsLive' | 'heavyFleet';
 
 interface StatisticsData {
     timePeriod: string;
@@ -1197,8 +1200,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     const [vehicleTypeSearch, setVehicleTypeSearch] = useState('');
     const [monthlySummaryPage, setMonthlySummaryPage] = useState(1);
     const [dailySummaryPage, setDailySummaryPage] = useState(1);
-    const [activeTab, setActiveTab] = useState<'daily' | 'lines' | 'representatives' | 'analytics' | 'performance' | 'gpsLive'>('daily');
-    const [loadedTabs, setLoadedTabs] = useState<Set<'daily' | 'lines' | 'representatives' | 'analytics' | 'performance' | 'gpsLive'>>(new Set(['daily']));
+    const [activeTab, setActiveTab] = useState<DashTab>('daily');
+    const [loadedTabs, setLoadedTabs] = useState<Set<DashTab>>(new Set(['daily']));
     const [dailyStats, setDailyStats] = useState<{
         iceCream: StatisticsData[];
         dairy: StatisticsData[];
@@ -1448,7 +1451,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     }
 
     // Handle tab change with lazy loading
-    const handleTabChange = (tab: 'daily' | 'lines' | 'representatives' | 'analytics' | 'performance' | 'gpsLive') => {
+    const handleTabChange = (tab: DashTab) => {
         setActiveTab(tab);
         setLoadedTabs(prev => new Set([...prev, tab]));
     };
@@ -1529,6 +1532,16 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         }`}
                     >
                         شاخص عملکرد
+                    </button>
+                    <button
+                        onClick={() => handleTabChange('heavyFleet')}
+                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
+                            activeTab === 'heavyFleet'
+                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        عملکرد ترابری سنگین
                     </button>
                     <button
                         onClick={() => handleTabChange('gpsLive')}
@@ -2404,6 +2417,12 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     {activeTab === 'performance' && loadedTabs.has('performance') && (
                         <div className="space-y-4">
                             <PerformanceIndexTab />
+                        </div>
+                    )}
+
+                    {activeTab === 'heavyFleet' && loadedTabs.has('heavyFleet') && (
+                        <div className="space-y-4">
+                            <HeavyFleetPerformanceTab />
                         </div>
                     )}
 

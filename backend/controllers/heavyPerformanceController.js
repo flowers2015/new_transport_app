@@ -1,0 +1,749 @@
+const pool = require('../db');
+const {
+  rebuildAllClosedPeriods,
+  rebuildPeriod,
+} = require('../services/heavyPerformance/rebuildHeavyPerformance');
+const { plateDigitVariants } = require('../services/heavyPerformance/fmsClient');
+
+function parsePeriodIds(query) {
+  if (!query) return [];
+  return String(query)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function listClosedPeriods() {
+  const { rows } = await pool.query(
+    `SELECT id, period_name, start_date, end_date, status, closed_at
+     FROM financial_periods
+     WHERE status IN ('closed', 'archived')
+     ORDER BY closed_at DESC NULLS LAST, start_date DESC`
+  );
+  return rows.map((p) => ({
+    id: p.id,
+    periodName: p.period_name,
+    startDate: p.start_date,
+    endDate: p.end_date,
+    status: p.status,
+    closedAt: p.closed_at,
+  }));
+}
+
+function filterLastN(periods, ids, defaultN = 12) {
+  if (ids.length) return periods.filter((p) => ids.includes(p.id));
+  return periods.slice(0, defaultN);
+}
+
+function bandCounts(rows) {
+  const c = { عالی: 0, خوب: 0, متوسط: 0, ضعیف: 0, بدونرتبه: 0 };
+  for (const r of rows) {
+    if (r.band && c[r.band] != null) c[r.band] += 1;
+    else c.بدونرتبه += 1;
+  }
+  return c;
+}
+
+function mapDriverPeriod(r, totals) {
+  const tourCount = Number(r.tour_count) || 0;
+  const km = Number(r.kilometers) || 0;
+  const helperTours = Number(r.helper_tour_count) || 0;
+  const returns = Number(r.return_tour_count) || 0;
+  return {
+    periodId: r.period_id,
+    periodName: r.period_name,
+    startDate: r.start_date,
+    endDate: r.end_date,
+    employeeId: r.employee_id,
+    driverName: r.driver_name,
+    dominantCategory: r.dominant_category,
+    isMixedCategory: r.is_mixed_category,
+    tourCount,
+    tourCountPercentOfRange: totals.tours > 0 ? Math.round((tourCount / totals.tours) * 1000) / 10 : 0,
+    helperTourCount: helperTours,
+    helperTourPercent: tourCount + helperTours > 0
+      ? Math.round((helperTours / (tourCount + helperTours)) * 1000) / 10
+      : 0,
+    kilometers: km,
+    kmPercentOfRange: totals.km > 0 ? Math.round((km / totals.km) * 1000) / 10 : 0,
+    helperKilometers: Number(r.helper_kilometers) || 0,
+    kmPerTour: Number(r.km_per_tour) || 0,
+    returnTourCount: returns,
+    returnTourPercent: Number(r.return_tour_percent) || 0,
+    paidToDriverRial: Number(r.paid_to_driver_rial) || 0,
+    plateCount: Number(r.plate_count) || 0,
+    plates: r.plates || '',
+    eventOverspeedCount: Number(r.event_overspeed_count) || 0,
+    eventOffrouteCount: Number(r.event_offroute_count) || 0,
+    peerCount: Number(r.peer_count) || 0,
+    percentile: r.percentile == null ? null : Number(r.percentile),
+    band: r.band || null,
+    rankEligible: Boolean(r.rank_eligible),
+    fmsAdmissionCount: r.fms_admission_count == null ? null : Number(r.fms_admission_count),
+    fmsRepairCost: r.fms_repair_cost == null ? null : Number(r.fms_repair_cost),
+    fmsIncidentCount: r.fms_incident_count == null ? null : Number(r.fms_incident_count),
+  };
+}
+
+async function getMeta(req, res) {
+  try {
+    const periods = await listClosedPeriods();
+    const { rows: drivers } = await pool.query(
+      `SELECT employee_id, MAX(driver_name) AS driver_name
+       FROM heavy_perf_driver_periods
+       GROUP BY employee_id
+       ORDER BY MAX(driver_name)`
+    );
+    res.json({
+      periods,
+      drivers: drivers.map((d) => ({
+        employeeId: d.employee_id,
+        driverName: d.driver_name,
+      })),
+    });
+  } catch (e) {
+    console.error('❌ [heavy-perf] getMeta', e);
+    res.status(500).json({ message: 'خطا در دریافت فهرست دوره‌ها' });
+  }
+}
+
+async function getDriverProfile(req, res) {
+  try {
+    try {
+      const { ensureFmsColumns } = require('../services/heavyPerformance/syncFms');
+      await ensureFmsColumns();
+    } catch (e) {
+      console.warn('⚠️ [heavy-perf] ensureFmsColumns:', e.message);
+    }
+    const employeeId = String(req.params.employeeId || '').trim();
+    if (!employeeId) return res.status(400).json({ message: 'کد پرسنلی الزامی است.' });
+    const allPeriods = await listClosedPeriods();
+    const selected = filterLastN(allPeriods, parsePeriodIds(req.query.periodIds));
+    const periodIds = selected.map((p) => p.id);
+    if (periodIds.length === 0) {
+      return res.json({ employeeId, periods: [], rows: [], lastPeriod: null, bandCounts: bandCounts([]), plates: [] });
+    }
+
+    const { rows } = await pool.query(
+      `
+      SELECT dp.*, fp.period_name, fp.start_date, fp.end_date, fp.closed_at
+      FROM heavy_perf_driver_periods dp
+      JOIN financial_periods fp ON fp.id = dp.period_id
+      WHERE dp.employee_id = $1
+        AND dp.period_id = ANY($2::varchar[])
+      ORDER BY fp.closed_at DESC NULLS LAST, fp.start_date DESC
+      `,
+      [employeeId, periodIds]
+    );
+
+    const totals = {
+      tours: rows.reduce((s, r) => s + (Number(r.tour_count) || 0), 0),
+      km: rows.reduce((s, r) => s + (Number(r.kilometers) || 0), 0),
+    };
+    let mapped = rows.map((r) => mapDriverPeriod(r, totals));
+    let lastPeriod = mapped[0] || null;
+
+    const { rows: plateRows } = await pool.query(
+      `
+      SELECT
+        t.vehicle_plate AS plate,
+        t.period_id,
+        MAX(fp.period_name) AS period_name,
+        COUNT(*) FILTER (WHERE t.role = 'main')::int AS tour_count,
+        COALESCE(SUM(t.kilometers) FILTER (WHERE t.role = 'main'), 0)::int AS kilometers
+      FROM heavy_perf_tours t
+      JOIN financial_periods fp ON fp.id = t.period_id
+      WHERE t.employee_id = $1
+        AND t.period_id = ANY($2::varchar[])
+        AND NULLIF(TRIM(t.vehicle_plate), '') IS NOT NULL
+      GROUP BY t.vehicle_plate, t.period_id
+      ORDER BY kilometers DESC
+      `,
+      [employeeId, periodIds]
+    );
+
+    const empNorm = employeeId.replace(/^0+/, '') || employeeId;
+
+    let costRows = [];
+    let incidentRows = [];
+    try {
+    const costRes = await pool.query(
+      `
+      SELECT vc.*, fp.period_name
+      FROM heavy_perf_vehicle_costs vc
+      JOIN financial_periods fp ON fp.id = vc.period_id
+      WHERE vc.period_id = ANY($1::varchar[])
+        AND (
+          regexp_replace(COALESCE(vc.matched_employee_id,''), '^0+', '') = $3
+          OR regexp_replace(COALESCE(vc.receiver_personnel_code,''), '^0+', '') = $3
+          OR COALESCE(NULLIF(vc.plate_digits,''), regexp_replace(COALESCE(vc.plate,''), '[^0-9]', '', 'g')) IN (
+            SELECT DISTINCT regexp_replace(TRIM(vehicle_plate), '[^0-9]', '', 'g') FROM heavy_perf_tours
+            WHERE employee_id = $2 AND period_id = ANY($1::varchar[])
+              AND NULLIF(TRIM(vehicle_plate), '') IS NOT NULL
+              AND NULLIF(regexp_replace(TRIM(vehicle_plate), '[^0-9]', '', 'g'), '') IS NOT NULL
+          )
+        )
+      ORDER BY NULLIF(regexp_replace(COALESCE(vc.repair_center_admission_id,''), '[^0-9]', '', 'g'), '')::bigint ASC NULLS LAST
+      `,
+      [periodIds, employeeId, empNorm]
+    );
+    costRows = costRes.rows;
+
+    const incRes = await pool.query(
+      `
+      SELECT i.*, fp.period_name, fp.start_date, fp.end_date
+      FROM heavy_perf_incidents i
+      JOIN financial_periods fp ON fp.id = i.period_id
+      WHERE (
+          regexp_replace(COALESCE(i.driver_personnel_code,''), '^0+', '') = $2
+          OR COALESCE(NULLIF(i.plate_digits,''), regexp_replace(COALESCE(i.plate,''), '[^0-9]', '', 'g')) IN (
+            SELECT DISTINCT regexp_replace(TRIM(vehicle_plate), '[^0-9]', '', 'g') FROM heavy_perf_tours
+            WHERE employee_id = $1
+              AND NULLIF(TRIM(vehicle_plate), '') IS NOT NULL
+              AND NULLIF(regexp_replace(TRIM(vehicle_plate), '[^0-9]', '', 'g'), '') IS NOT NULL
+          )
+        )
+      ORDER BY i.incident_time DESC NULLS LAST
+      `,
+      [employeeId, empNorm]
+    );
+    incidentRows = incRes.rows;
+    } catch (fmsReadErr) {
+      console.warn('⚠️ [heavy-perf] FMS tables read skipped:', fmsReadErr.message);
+    }
+
+    const digitSet = [
+      ...new Set(
+        [
+          ...costRows.flatMap((r) => plateDigitVariants(r.plate_digits || r.plate)),
+          ...plateRows.flatMap((p) => plateDigitVariants(p.plate)),
+        ].filter(Boolean)
+      ),
+    ];
+    const vehicleResources = {};
+    if (digitSet.length) {
+      try {
+        const vr = await pool.query(
+          `
+          SELECT
+            vehicle_code,
+            COALESCE(NULLIF(TRIM(current_vehicle_type), ''), NULLIF(TRIM(type), ''), NULLIF(TRIM(vehicle_tip), ''), '') AS vehicle_type,
+            vehicle_tip,
+            type,
+            usage_type,
+            vehicle_category,
+            TRIM(CONCAT(plate_part1, plate_letter, plate_part2, '-', plate_city_code)) AS plate,
+            regexp_replace(
+              CONCAT(
+                COALESCE(plate_part1::text, ''),
+                COALESCE(plate_letter::text, ''),
+                COALESCE(plate_part2::text, ''),
+                COALESCE(plate_city_code::text, '')
+              ),
+              '[^0-9]', '', 'g'
+            ) AS plate_digits
+          FROM vehicles
+          WHERE deleted_at IS NULL
+            AND regexp_replace(
+              CONCAT(
+                COALESCE(plate_part1::text, ''),
+                COALESCE(plate_letter::text, ''),
+                COALESCE(plate_part2::text, ''),
+                COALESCE(plate_city_code::text, '')
+              ),
+              '[^0-9]', '', 'g'
+            ) = ANY($1::text[])
+          `,
+          [digitSet]
+        );
+        for (const row of vr.rows) {
+          const blob = `${row.vehicle_type || ''} ${row.vehicle_tip || ''} ${row.type || ''} ${row.usage_type || ''} ${row.vehicle_category || ''}`;
+          vehicleResources[row.plate_digits] = {
+            vehicleCode: row.vehicle_code || null,
+            vehicleType: row.vehicle_type || null,
+            isReefer: /یخچال/.test(blob),
+            plate: row.plate || null,
+          };
+        }
+      } catch (vehErr) {
+        console.warn('⚠️ [heavy-perf] vehicle resources lookup skipped:', vehErr.message);
+      }
+    }
+    const metaByPlate = (plate, digits) => {
+      for (const k of plateDigitVariants(digits || plate)) {
+        if (vehicleResources[k]) return vehicleResources[k];
+      }
+      return {};
+    };
+    costRows = costRows.map((r) => {
+      const meta = metaByPlate(r.plate, r.plate_digits) || {};
+      return {
+        ...r,
+        vehicle_code: meta.vehicleCode || null,
+        vehicle_type: meta.vehicleType || null,
+        is_reefer: Boolean(meta.isReefer),
+      };
+    });
+
+    const plateOverlap = (a, b) => {
+      const setA = new Set(plateDigitVariants(a));
+      return plateDigitVariants(b).some((x) => setA.has(x));
+    };
+    const ownPlatesByPeriod = new Map();
+    for (const p of plateRows) {
+      const list = ownPlatesByPeriod.get(p.period_id) || [];
+      list.push(p.plate);
+      ownPlatesByPeriod.set(p.period_id, list);
+    }
+    const isOwnCost = (c) => {
+      const own = ownPlatesByPeriod.get(c.period_id) || [];
+      return own.some((pl) => plateOverlap(c.plate, pl) || plateOverlap(c.plate_digits, pl));
+    };
+    costRows = costRows.map((r) => ({ ...r, charged_to_driver: isOwnCost(r) }));
+
+    let financeByPeriod = {};
+    try {
+      const financeRes = await pool.query(
+        `
+        SELECT period_id,
+          COALESCE(SUM(food_cost), 0)::bigint AS food_cost,
+          COALESCE(SUM(excess_mission_cost), 0)::bigint AS excess_mission_cost
+        FROM heavy_perf_tours
+        WHERE employee_id = $1 AND period_id = ANY($2::varchar[])
+        GROUP BY period_id
+        `,
+        [employeeId, periodIds]
+      );
+      financeByPeriod = Object.fromEntries(financeRes.rows.map((r) => [r.period_id, r]));
+    } catch (e) {
+      console.warn('⚠️ [heavy-perf] tour finance skipped:', e.message);
+    }
+
+    mapped = mapped.map((row) => {
+      const ownCosts = costRows.filter((c) => c.period_id === row.periodId && c.charged_to_driver);
+      const fin = financeByPeriod[row.periodId] || {};
+      const food = Number(fin.food_cost) || 0;
+      const missionEx = Number(fin.excess_mission_cost) || 0;
+      return {
+        ...row,
+        fmsAdmissionCount: ownCosts.length,
+        fmsRepairCost: ownCosts.reduce(
+          (s, c) => s + (Number(c.parts_cost) || 0) + (Number(c.activities_cost) || 0),
+          0
+        ),
+        foodCost: food,
+        excessMissionCost: missionEx,
+        missionCost: food + missionEx,
+      };
+    });
+    lastPeriod = mapped[0] || null;
+
+    const baseline = selected[selected.length - 1] || selected[0];
+    const inSelected = incidentRows.filter((i) => periodIds.includes(i.period_id) && i.in_period_range !== false);
+    const sinceBaseline = incidentRows.filter((i) => {
+      if (!baseline) return false;
+      return String(i.start_date || '') >= String(baseline.startDate || '');
+    });
+
+    res.json({
+      employeeId,
+      driverName: mapped[0]?.driverName || rows[0]?.driver_name || '',
+      selectedPeriods: selected,
+      rows: mapped,
+      lastPeriod,
+      bandCounts: bandCounts(mapped.filter((r) => r.rankEligible)),
+      bandCountsAll: bandCounts(mapped),
+      totals: {
+        periods: mapped.length,
+        tours: totals.tours,
+        helperTours: mapped.reduce((s, r) => s + r.helperTourCount, 0),
+        kilometers: totals.km,
+        helperKilometers: mapped.reduce((s, r) => s + r.helperKilometers, 0),
+        returnTours: mapped.reduce((s, r) => s + r.returnTourCount, 0),
+        returnPercent: totals.tours > 0
+          ? Math.round((mapped.reduce((s, r) => s + r.returnTourCount, 0) / totals.tours) * 1000) / 10
+          : 0,
+        paidToDriverRial: mapped.reduce((s, r) => s + r.paidToDriverRial, 0),
+        overspeed: mapped.reduce((s, r) => s + r.eventOverspeedCount, 0),
+        offroute: mapped.reduce((s, r) => s + r.eventOffrouteCount, 0),
+      },
+      plates: plateRows.map((p) => {
+        const meta = metaByPlate(p.plate) || {};
+        return {
+          plate: p.plate,
+          periodId: p.period_id,
+          periodName: p.period_name || '',
+          tourCount: p.tour_count,
+          kilometers: p.kilometers,
+          vehicleCode: meta.vehicleCode || null,
+          vehicleType: meta.vehicleType || null,
+          isReefer: Boolean(meta.isReefer),
+        };
+      }),
+      vehicleCosts: costRows,
+      vehicleResources,
+      incidents: inSelected,
+      incidentsSinceBaseline: {
+        baselinePeriodId: baseline?.id || null,
+        baselinePeriodName: baseline?.periodName || null,
+        hasIncident: sinceBaseline.length > 0,
+        count: sinceBaseline.length,
+        items: sinceBaseline,
+      },
+      downtimeDays: costRows
+        .filter((r) => r.charged_to_driver)
+        .reduce((s, r) => s + (Number(r.downtime_days) || 0), 0),
+      missionCost: mapped.reduce((s, r) => s + (Number(r.missionCost) || 0), 0),
+      fmsRepairCostOwn: mapped.reduce((s, r) => s + (Number(r.fmsRepairCost) || 0), 0),
+    });
+  } catch (e) {
+    console.error('❌ [heavy-perf] getDriverProfile', e);
+    res.status(500).json({ message: 'خطا در پروفایل راننده' });
+  }
+}
+
+async function getDriverPeriodTours(req, res) {
+  try {
+    const employeeId = String(req.params.employeeId || '').trim();
+    const periodId = String(req.params.periodId || '').trim();
+    const { rows } = await pool.query(
+      `
+      SELECT t.*, fp.period_name
+      FROM heavy_perf_tours t
+      JOIN financial_periods fp ON fp.id = t.period_id
+      WHERE t.employee_id = $1 AND t.period_id = $2
+      ORDER BY t.bill_of_lading_date DESC NULLS LAST, t.role ASC
+      `,
+      [employeeId, periodId]
+    );
+    const paid = rows.reduce((s, r) => s + (Number(r.paid_to_driver_rial) || 0), 0);
+    res.json({
+      employeeId,
+      periodId,
+      tours: rows,
+      paidToDriverRial: paid,
+    });
+  } catch (e) {
+    console.error('❌ [heavy-perf] getDriverPeriodTours', e);
+    res.status(500).json({ message: 'خطا در ریز سفر' });
+  }
+}
+
+async function getCompare(req, res) {
+  try {
+    const a = String(req.query.a || '').trim();
+    const b = String(req.query.b || '').trim();
+    if (!a || !b) return res.status(400).json({ message: 'دو کد پرسنلی لازم است.' });
+    const allPeriods = await listClosedPeriods();
+    const selected = filterLastN(allPeriods, parsePeriodIds(req.query.periodIds));
+    const periodIds = selected.map((p) => p.id);
+    const load = async (emp) => {
+      const { rows } = await pool.query(
+        `
+        SELECT dp.*, fp.period_name, fp.start_date, fp.end_date, fp.closed_at
+        FROM heavy_perf_driver_periods dp
+        JOIN financial_periods fp ON fp.id = dp.period_id
+        WHERE dp.employee_id = $1 AND dp.period_id = ANY($2::varchar[])
+        ORDER BY fp.closed_at DESC NULLS LAST, fp.start_date DESC
+        `,
+        [emp, periodIds]
+      );
+      const totals = {
+        tours: rows.reduce((s, r) => s + (Number(r.tour_count) || 0), 0),
+        km: rows.reduce((s, r) => s + (Number(r.kilometers) || 0), 0),
+      };
+      return {
+        employeeId: emp,
+        driverName: rows[0]?.driver_name || '',
+        rows: rows.map((r) => mapDriverPeriod(r, totals)),
+        bandCounts: bandCounts(rows.map((r) => mapDriverPeriod(r, totals)).filter((x) => x.rankEligible)),
+      };
+    };
+    const [left, right] = await Promise.all([load(a), load(b)]);
+    res.json({ selectedPeriods: selected, left, right });
+  } catch (e) {
+    console.error('❌ [heavy-perf] getCompare', e);
+    res.status(500).json({ message: 'خطا در مقایسه راننده' });
+  }
+}
+
+function quartileAt(sorted, p) {
+  if (!sorted.length) return null;
+  const i = (sorted.length - 1) * p;
+  const lo = Math.floor(i);
+  const hi = Math.ceil(i);
+  if (lo === hi) return sorted[lo];
+  return Math.round(sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo));
+}
+
+function fleetVehicleCat(veh) {
+  const blob = `${veh.current_vehicle_type || ''} ${veh.type || ''} ${veh.vehicle_tip || ''} ${veh.usage_type || ''} ${veh.vehicle_category || ''}`;
+  const v = blob.toLowerCase();
+  if (v.includes('ده چرخ') || v.includes('دهچرخ') || v.includes('10 چرخ') || v.includes('ده‌چرخ')) {
+    return 'ده چرخ';
+  }
+  if (
+    v.includes('یخچال') ||
+    v.includes('تریلی') ||
+    v.includes('تریلر') ||
+    v.includes('کشنده') ||
+    v.includes('مینی')
+  ) {
+    return 'تریلی';
+  }
+  return 'نامشخص';
+}
+
+function emptyFleetMoney() {
+  return { admissions: 0, parts: 0, labor: 0, mission: 0 };
+}
+
+function addFleetMoney(map, periodId, cat, fields) {
+  const key = `${periodId}::${cat}`;
+  const b = map.get(key) || emptyFleetMoney();
+  if (fields.admissions) b.admissions += fields.admissions;
+  if (fields.parts) b.parts += fields.parts;
+  if (fields.labor) b.labor += fields.labor;
+  if (fields.mission) b.mission += fields.mission;
+  map.set(key, b);
+}
+
+function moneyOf(map, periodId, cat) {
+  return map.get(`${periodId}::${cat}`) || emptyFleetMoney();
+}
+
+function sliceStats(driverKmList, tours, returnTours, kilometers, helpers) {
+  const sorted = [...driverKmList].sort((a, b) => a - b);
+  const driverCount = driverKmList.length;
+  const t = Number(tours) || 0;
+  const ret = Number(returnTours) || 0;
+  const km = Number(kilometers) || 0;
+  return {
+    driverCount,
+    tours: t,
+    helperTours: Number(helpers) || 0,
+    returnTours: ret,
+    returnPercent: t > 0 ? Math.round((ret / t) * 1000) / 10 : 0,
+    kilometers: km,
+    kmPerTour: t > 0 ? Math.round(km / t) : 0,
+    kmQ1: quartileAt(sorted, 0.25),
+    kmMedian: quartileAt(sorted, 0.5),
+    kmQ3: quartileAt(sorted, 0.75),
+  };
+}
+
+async function getFleet(req, res) {
+  try {
+    const allPeriods = await listClosedPeriods();
+    const selected = filterLastN(allPeriods, parsePeriodIds(req.query.periodIds));
+    const periodIds = selected.map((p) => p.id);
+    if (!periodIds.length) {
+      return res.json({ selectedPeriods: [], views: { all: [], trailer: [], ten: [] } });
+    }
+
+    const { rows: driverCat } = await pool.query(
+      `
+      SELECT
+        period_id,
+        employee_id,
+        vehicle_category,
+        COUNT(*) FILTER (WHERE role = 'main')::int AS tours,
+        COUNT(*) FILTER (WHERE role = 'helper')::int AS helper_tours,
+        COUNT(*) FILTER (WHERE role = 'main' AND has_return)::int AS return_tours,
+        COALESCE(SUM(kilometers) FILTER (WHERE role = 'main'), 0)::int AS kilometers
+      FROM heavy_perf_tours
+      WHERE period_id = ANY($1::varchar[])
+      GROUP BY period_id, employee_id, vehicle_category
+      `,
+      [periodIds]
+    );
+
+    const periodMeta = new Map(selected.map((p) => [p.id, p]));
+
+    const moneyMap = new Map();
+    try {
+      const { rows: missionRows } = await pool.query(
+        `
+        SELECT period_id, vehicle_category,
+          COALESCE(SUM(food_cost), 0)::bigint AS food_cost,
+          COALESCE(SUM(excess_mission_cost), 0)::bigint AS excess_mission_cost
+        FROM heavy_perf_tours
+        WHERE period_id = ANY($1::varchar[])
+        GROUP BY period_id, vehicle_category
+        `,
+        [periodIds]
+      );
+      for (const r of missionRows) {
+        const mission = (Number(r.food_cost) || 0) + (Number(r.excess_mission_cost) || 0);
+        addFleetMoney(moneyMap, r.period_id, 'all', { mission });
+        if (r.vehicle_category === 'تریلی' || r.vehicle_category === 'ده چرخ') {
+          addFleetMoney(moneyMap, r.period_id, r.vehicle_category, { mission });
+        }
+      }
+    } catch (e) {
+      console.warn('⚠️ [heavy-perf] fleet mission skipped:', e.message);
+    }
+
+    try {
+      const { rows: costRows } = await pool.query(
+        `
+        SELECT period_id, plate, plate_digits,
+          COALESCE(parts_cost, 0)::bigint AS parts,
+          COALESCE(activities_cost, 0)::bigint AS labor
+        FROM heavy_perf_vehicle_costs
+        WHERE period_id = ANY($1::varchar[])
+        `,
+        [periodIds]
+      );
+      const { rows: vehs } = await pool.query(
+        `
+        SELECT
+          current_vehicle_type, type, vehicle_tip, usage_type, vehicle_category,
+          regexp_replace(
+            CONCAT(
+              COALESCE(plate_part1::text, ''),
+              COALESCE(plate_letter::text, ''),
+              COALESCE(plate_part2::text, ''),
+              COALESCE(plate_city_code::text, '')
+            ),
+            '[^0-9]', '', 'g'
+          ) AS plate_digits
+        FROM vehicles
+        WHERE deleted_at IS NULL
+        `
+      );
+      const vehByDigits = new Map();
+      for (const v of vehs) {
+        for (const d of plateDigitVariants(v.plate_digits)) {
+          if (d) vehByDigits.set(d, v);
+        }
+      }
+      for (const c of costRows) {
+        let veh = null;
+        for (const d of plateDigitVariants(c.plate_digits || c.plate)) {
+          if (vehByDigits.has(d)) {
+            veh = vehByDigits.get(d);
+            break;
+          }
+        }
+        const cat = veh ? fleetVehicleCat(veh) : 'نامشخص';
+        const parts = Number(c.parts) || 0;
+        const labor = Number(c.labor) || 0;
+        addFleetMoney(moneyMap, c.period_id, 'all', { admissions: 1, parts, labor });
+        if (cat === 'تریلی' || cat === 'ده چرخ') {
+          addFleetMoney(moneyMap, c.period_id, cat, { admissions: 1, parts, labor });
+        }
+      }
+    } catch (e) {
+      console.warn('⚠️ [heavy-perf] fleet FMS costs skipped:', e.message);
+    }
+
+    function withMoney(periodId, matchCat, stats) {
+      const cat = matchCat || 'all';
+      const m = moneyOf(moneyMap, periodId, cat);
+      return {
+        ...stats,
+        fmsAdmissionCount: m.admissions,
+        fmsPartsCost: m.parts,
+        fmsLaborCost: m.labor,
+        missionCost: m.mission,
+        fleetTotalCost: m.parts + m.labor + m.mission,
+      };
+    }
+
+    function buildView(matchCat) {
+      const byPeriod = new Map();
+      for (const p of selected) {
+        byPeriod.set(p.id, {
+          periodId: p.id,
+          periodName: p.periodName,
+          startDate: p.startDate,
+          endDate: p.endDate,
+          driverKm: [],
+          tours: 0,
+          helperTours: 0,
+          returnTours: 0,
+          kilometers: 0,
+        });
+      }
+      const driverAllKm = new Map();
+      for (const r of driverCat) {
+        if (matchCat && r.vehicle_category !== matchCat) continue;
+        const bucket = byPeriod.get(r.period_id);
+        if (!bucket) continue;
+        bucket.tours += Number(r.tours) || 0;
+        bucket.helperTours += Number(r.helper_tours) || 0;
+        bucket.returnTours += Number(r.return_tours) || 0;
+        bucket.kilometers += Number(r.kilometers) || 0;
+        if ((Number(r.tours) || 0) > 0) {
+          const key = `${r.period_id}::${r.employee_id}`;
+          driverAllKm.set(key, (driverAllKm.get(key) || 0) + (Number(r.kilometers) || 0));
+        }
+      }
+      for (const [key, km] of driverAllKm) {
+        const periodId = key.split('::')[0];
+        const bucket = byPeriod.get(periodId);
+        if (bucket) bucket.driverKm.push(km);
+      }
+      return selected.map((p) => {
+        const b = byPeriod.get(p.id);
+        const stats = sliceStats(b.driverKm, b.tours, b.returnTours, b.kilometers, b.helperTours);
+        return withMoney(p.id, matchCat, {
+          periodId: p.id,
+          periodName: p.periodName,
+          startDate: p.startDate,
+          endDate: p.endDate,
+          ...stats,
+        });
+      });
+    }
+
+    const views = {
+      all: buildView(null),
+      trailer: buildView('تریلی'),
+      ten: buildView('ده چرخ'),
+    };
+
+    res.json({
+      selectedPeriods: selected,
+      views,
+      periodMeta: [...periodMeta.values()],
+    });
+  } catch (e) {
+    console.error('❌ [heavy-perf] getFleet', e);
+    res.status(500).json({ message: 'خطا در آمار ناوگان' });
+  }
+}
+
+async function postRebuild(req, res) {
+  try {
+    const periodId = req.body?.periodId ? String(req.body.periodId) : null;
+    const stats = periodId ? await rebuildPeriod(periodId) : await rebuildAllClosedPeriods();
+    res.json({ message: 'بازسازی انجام شد', stats });
+  } catch (e) {
+    console.error('❌ [heavy-perf] rebuild', e);
+    res.status(500).json({ message: 'خطا در بازسازی: ' + e.message });
+  }
+}
+
+async function postSyncFms(req, res) {
+  try {
+    const ids = Array.isArray(req.body?.periodIds) ? req.body.periodIds.map(String) : [];
+    const { syncClosedPeriods } = require('../services/heavyPerformance/syncFms');
+    const stats = await syncClosedPeriods(ids.length ? ids : null);
+    res.json({ message: stats.ok ? 'همگام‌سازی ناوگان انجام شد' : stats.message, stats });
+  } catch (e) {
+    console.error('❌ [heavy-perf] sync-fms', e);
+    res.status(500).json({ message: 'خطا در همگام‌سازی FMS: ' + e.message });
+  }
+}
+
+module.exports = {
+  getMeta,
+  getDriverProfile,
+  getDriverPeriodTours,
+  getCompare,
+  getFleet,
+  postRebuild,
+  postSyncFms,
+};

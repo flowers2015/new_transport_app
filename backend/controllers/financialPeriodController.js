@@ -620,6 +620,13 @@ async function closePeriod(req, res) {
 
     console.log(`✅ [closePeriod] دوره ${periodName} بسته شد - ${recordedTours} تور`);
 
+    try {
+      const { rebuildPeriod } = require('../services/heavyPerformance/rebuildHeavyPerformance');
+      await rebuildPeriod(periodId);
+    } catch (rebuildErr) {
+      console.warn('⚠️ [closePeriod] بازسازی عملکرد سنگین ناموفق بود (دوره بسته شد):', rebuildErr.message);
+    }
+
     res.json({
       message: 'دوره با موفقیت بسته شد',
       periodId,
@@ -698,6 +705,13 @@ async function reopenPeriod(req, res) {
     );
 
     console.log(`✅ [reopenPeriod] دوره ${period.period_name} باز شد`);
+
+    try {
+      const { clearPeriod } = require('../services/heavyPerformance/rebuildHeavyPerformance');
+      await clearPeriod(periodId);
+    } catch (clearErr) {
+      console.warn('⚠️ [reopenPeriod] پاک کردن عملکرد سنگین ناموفق بود:', clearErr.message);
+    }
 
     res.json({ message: 'دوره با موفقیت باز شد' });
   } catch (error) {
