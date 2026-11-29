@@ -24,6 +24,12 @@ function isPersonal(type) {
   return t === 'personal' || t.includes('شخص');
 }
 
+function toTons(rawKg) {
+  const n = Number(rawKg) || 0;
+  if (n <= 0) return 0;
+  return n >= 100 ? n / 1000 : n;
+}
+
 function vehicleCategory(raw) {
   const t = String(raw || '').trim();
   if (!t) return 'نامشخص';
@@ -243,7 +249,7 @@ async function getFreightOpsDashboard(req, res) {
       const personal = isPersonal(r.assignment_type);
       const oneWayKm = (Number(r.round_trip_km) || 0) / 2;
       const carton = Number(r.carton_count) || 0;
-      const ton = Number(r.last_tonnage) || 0;
+      const ton = toTons(r.last_tonnage);
       const freight = Number(r.total_freight) || 0;
       const units = def?.unit === 'carton' ? carton : ton;
       const unitFare = units > 0 ? freight / units : null;
@@ -324,17 +330,36 @@ async function getFreightOpsDashboard(req, res) {
         const b = by.get(key);
         b.freight += t.freight;
         b.tkm += t.tkm;
+        if ((t.rialPerWork || 0) < (b.sample.rialPerWork || Infinity)) b.sample = t;
       }
       const rowsGrain = [...by.entries()].map(([name, b]) => ({
         name,
         rate: b.tkm > 0 ? b.freight / b.tkm : null,
+        sample: b.sample,
+        tkm: b.tkm,
+        freight: b.freight,
       }));
       const q = quartiles(rowsGrain.map((r) => r.rate).filter(Boolean));
       const sorted = rowsGrain.filter((r) => r.rate).sort((a, b) => a.rate - b.rate);
+      const packPlace = (row) => {
+        if (!row) return null;
+        const base = findExtremes([row.sample], (t) => t.rialPerWork);
+        const packed = base.min || {};
+        return {
+          ...packed,
+          city: grain === 'city' ? row.name : packed.city,
+          province: grain === 'province' ? row.name : packed.province,
+          value: Math.round(row.rate),
+          freight: Math.round(row.freight),
+          units: Math.round(row.tkm),
+          unitLabel: unit === 'carton' ? 'کارتن‌کیلومتر' : 'تن‌کیلومتر',
+        };
+      };
       return {
         stats: q,
         minName: sorted[0]?.name || null,
         maxName: sorted[sorted.length - 1]?.name || null,
+        extremes: { min: packPlace(sorted[0]), max: packPlace(sorted[sorted.length - 1]) },
       };
     }
 
@@ -362,7 +387,7 @@ async function getFreightOpsDashboard(req, res) {
       if (!catMap.has(k)) catMap.set(k, { fares: [], n: 0 });
       const b = catMap.get(k);
       b.n += 1;
-      if (t.unitFare) b.fares.push(t.unitFare);
+      if (t.freight > 0) b.fares.push(t.freight);
     }
     const vehicleCats = [];
     for (const [k, b] of catMap) {
@@ -389,8 +414,7 @@ async function getFreightOpsDashboard(req, res) {
       }
       return [...map.entries()]
         .map(([name, count]) => ({ name, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 20);
+        .sort((a, b) => b.count - a.count);
     }
 
     function sumWork(unit, grain, fleet) {
@@ -404,8 +428,7 @@ async function getFreightOpsDashboard(req, res) {
       }
       return [...map.entries()]
         .map(([name, value]) => ({ name, value: Math.round(value) }))
-        .sort((a, b) => b.value - a.value)
-        .slice(0, 20);
+        .sort((a, b) => b.value - a.value);
     }
 
     function unitFareBars(lineKey) {
@@ -422,8 +445,7 @@ async function getFreightOpsDashboard(req, res) {
           value: Math.round(vals.reduce((s, v) => s + v, 0) / vals.length),
           n: vals.length,
         }))
-        .sort((a, b) => b.value - a.value)
-        .slice(0, 15);
+        .sort((a, b) => b.value - a.value);
     }
 
     const charts = {

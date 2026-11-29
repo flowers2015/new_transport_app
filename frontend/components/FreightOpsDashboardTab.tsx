@@ -821,16 +821,16 @@ const FreightOpsDashboardTab: React.FC = () => {
 
                     <div className="grid grid-cols-2 gap-2">
                     <div className="bg-white border rounded-lg p-2 overflow-auto">
-                        <h3 className="font-medium text-xs mb-0.5 text-center">توزیع کرایه واحد</h3>
-                        <p className="text-[10px] text-slate-500 mb-1 text-center">بستنی کارتن · بقیه تن</p>
+                        <h3 className="font-medium text-xs mb-0.5 text-center">توزیع کرایه واحد (ریال)</h3>
+                        <p className="text-[10px] text-slate-500 mb-1 text-center">بستنی: ریال / کارتن · پاستوریزه و فروتلند: ریال / تن</p>
                         <table className="w-full text-[11px] text-center">
                             <thead>
                                 <tr className="bg-slate-50">
                                     <th className="p-1 border">لاین</th>
                                     <th className="p-1 border">کمینه</th>
-                                    <th className="p-1 border">چارک ۱</th>
+                                    <th className="p-1 border">۲۵٪ پایین</th>
                                     <th className="p-1 border">میانه</th>
-                                    <th className="p-1 border">چارک ۳</th>
+                                    <th className="p-1 border">۲۵٪ بالا</th>
                                     <th className="p-1 border">بیشینه</th>
                                     <th className="p-1 border"></th>
                                 </tr>
@@ -839,9 +839,9 @@ const FreightOpsDashboardTab: React.FC = () => {
                                 {(data.unitStats || []).map((u: any) => (
                                     <StatsRow
                                         key={u.lineKey}
-                                        label={`${u.lineLabel} (${u.unitLabel})`}
+                                        label={`${u.lineLabel} (ریال/${u.unitLabel})`}
                                         stats={u.stats}
-                                        unit={u.unitLabel}
+                                        unit={`ریال/${u.unitLabel}`}
                                         onEye={() =>
                                             setEye({
                                                 title: `جزئیات کرایه واحد · ${u.lineLabel}`,
@@ -856,53 +856,54 @@ const FreightOpsDashboardTab: React.FC = () => {
                     </div>
 
                     <div className="bg-white border rounded-lg p-2 overflow-auto">
-                        <h3 className="font-medium text-xs mb-1 text-center">ریال به ازای تن‌کیلومتر / کارتن‌کیلومتر</h3>
+                        <h3 className="font-medium text-xs mb-0.5 text-center">کرایه هر تن‌کیلومتر / کارتن‌کیلومتر (ریال)</h3>
+                        <p className="text-[10px] text-slate-500 mb-1 text-center">کرایه تور ÷ (تناژ به‌تن × کیلومتر یک‌طرفه) · بستنی با کارتن</p>
                         <table className="w-full text-[11px] text-center">
                             <thead>
                                 <tr className="bg-slate-50">
                                     <th className="p-1 border">دانه</th>
                                     <th className="p-1 border">کمینه</th>
-                                    <th className="p-1 border">چارک ۱</th>
+                                    <th className="p-1 border">۲۵٪ پایین</th>
                                     <th className="p-1 border">میانه</th>
-                                    <th className="p-1 border">چارک ۳</th>
+                                    <th className="p-1 border">۲۵٪ بالا</th>
                                     <th className="p-1 border">بیشینه</th>
                                     <th className="p-1 border"></th>
                                 </tr>
                             </thead>
                             <tbody>
                                 <StatsRow
-                                    label="استان تن‌کیلومتر (پاستوریزه+فروتلند)"
+                                    label="استان · ریال / تن‌کیلومتر (پاستوریزه+فروتلند)"
                                     stats={data.workKm?.tonProvince?.stats}
                                     unit="ریال"
                                     onEye={() =>
                                         setEye({
-                                            title: 'تن‌کیلومتر استان',
-                                            min: { city: data.workKm?.tonProvince?.minName, value: data.workKm?.tonProvince?.stats?.min },
-                                            max: { city: data.workKm?.tonProvince?.maxName, value: data.workKm?.tonProvince?.stats?.max },
+                                            title: `ارزان‌ترین و گران‌ترین استان · ریال در تن‌کیلومتر`,
+                                            min: data.workKm?.tonProvince?.extremes?.min,
+                                            max: data.workKm?.tonProvince?.extremes?.max,
                                         })
                                     }
                                 />
                                 <StatsRow
-                                    label="شهر تن‌کیلومتر (پاستوریزه+فروتلند)"
+                                    label="شهر · ریال / تن‌کیلومتر (پاستوریزه+فروتلند)"
                                     stats={data.workKm?.tonCity?.stats}
                                     unit="ریال"
                                     onEye={() =>
                                         setEye({
-                                            title: 'تن‌کیلومتر شهر',
-                                            min: { city: data.workKm?.tonCity?.minName, value: data.workKm?.tonCity?.stats?.min },
-                                            max: { city: data.workKm?.tonCity?.maxName, value: data.workKm?.tonCity?.stats?.max },
+                                            title: `ارزان‌ترین و گران‌ترین شهر · ریال در تن‌کیلومتر`,
+                                            min: data.workKm?.tonCity?.extremes?.min,
+                                            max: data.workKm?.tonCity?.extremes?.max,
                                         })
                                     }
                                 />
                                 <StatsRow
-                                    label="استان کارتن‌کیلومتر (بستنی)"
+                                    label="استان · ریال / کارتن‌کیلومتر (بستنی)"
                                     stats={data.workKm?.cartonProvince?.stats}
                                     unit="ریال"
                                     onEye={() =>
                                         setEye({
-                                            title: 'کارتن‌کیلومتر استان',
-                                            min: { city: data.workKm?.cartonProvince?.minName, value: data.workKm?.cartonProvince?.stats?.min },
-                                            max: { city: data.workKm?.cartonProvince?.maxName, value: data.workKm?.cartonProvince?.stats?.max },
+                                            title: `ارزان‌ترین و گران‌ترین استان · ریال در کارتن‌کیلومتر`,
+                                            min: data.workKm?.cartonProvince?.extremes?.min,
+                                            max: data.workKm?.cartonProvince?.extremes?.max,
                                         })
                                     }
                                 />
@@ -911,61 +912,33 @@ const FreightOpsDashboardTab: React.FC = () => {
                     </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                        <div className="bg-white border rounded-lg overflow-auto">
-                            <h3 className="px-2 pt-2 font-medium text-xs text-center">ترکیب ناوگان هر لاین</h3>
-                            <table className="w-full text-[11px] text-center">
-                                <thead>
-                                    <tr className="bg-slate-50">
-                                        <th className="p-1 border">لاین</th>
-                                        <th className="p-1 border">شرکتی</th>
-                                        <th className="p-1 border">شخصی</th>
-                                        <th className="p-1 border">جمع</th>
+                    <div className="bg-white border rounded-lg overflow-auto">
+                        <h3 className="px-2 pt-2 font-medium text-xs text-center">کرایه تور (ریال) بر حسب دسته خودرو</h3>
+                        <p className="text-[10px] text-slate-500 text-center mb-1">خود کرایه اعلام‌بار · بدون تقسیم بر تن یا کارتن</p>
+                        <table className="w-full text-[11px] text-center">
+                            <thead>
+                                <tr className="bg-slate-50">
+                                    <th className="p-1 border">دسته</th>
+                                    <th className="p-1 border">لاین</th>
+                                    <th className="p-1 border">کمینه (ریال)</th>
+                                    <th className="p-1 border">میانه (ریال)</th>
+                                    <th className="p-1 border">بیشینه (ریال)</th>
+                                    <th className="p-1 border">نمونه</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(data.vehicleCats || []).map((c: any, i: number) => (
+                                    <tr key={i}>
+                                        <td className="p-1 border">{c.vehicleCat}</td>
+                                        <td className="p-1 border">{c.lineLabel}</td>
+                                        <td className="p-1 border">{fa(c.stats?.min)}</td>
+                                        <td className="p-1 border">{fa(c.stats?.median)}</td>
+                                        <td className="p-1 border">{fa(c.stats?.max)}</td>
+                                        <td className="p-1 border">{fa(c.stats?.n)}</td>
                                     </tr>
-                                </thead>
-                                <tbody>
-                                    {(data.mix || []).map((m: any) => (
-                                        <tr key={m.lineKey}>
-                                            <td className="p-1 border">{m.lineLabel}</td>
-                                            <td className="p-1 border">
-                                                {fa(m.companyCount)} <span className="text-slate-400">({fa(m.companyPercent)}٪)</span>
-                                            </td>
-                                            <td className="p-1 border">
-                                                {fa(m.personalCount)} <span className="text-slate-400">({fa(m.personalPercent)}٪)</span>
-                                            </td>
-                                            <td className="p-1 border">{fa(m.total)}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                        <div className="bg-white border rounded-lg overflow-auto">
-                            <h3 className="px-2 pt-2 font-medium text-xs text-center">کرایه بر حسب دسته خودرو</h3>
-                            <table className="w-full text-xs text-center">
-                                <thead>
-                                    <tr className="bg-slate-50">
-                                        <th className="p-1 border">دسته</th>
-                                        <th className="p-1 border">لاین</th>
-                                        <th className="p-1 border">کمینه</th>
-                                        <th className="p-1 border">میانه</th>
-                                        <th className="p-1 border">بیشینه</th>
-                                        <th className="p-1 border">نمونه</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {(data.vehicleCats || []).map((c: any, i: number) => (
-                                        <tr key={i}>
-                                            <td className="p-1 border">{c.vehicleCat}</td>
-                                            <td className="p-1 border">{c.lineLabel}</td>
-                                            <td className="p-1 border">{fa(c.stats?.min)}</td>
-                                            <td className="p-1 border">{fa(c.stats?.median)}</td>
-                                            <td className="p-1 border">{fa(c.stats?.max)}</td>
-                                            <td className="p-1 border">{fa(c.stats?.n)}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
+                                ))}
+                            </tbody>
+                        </table>
                     </div>
 
                     <h3 className="font-medium">مقصد آخر · تعداد خودرو</h3>
@@ -983,9 +956,9 @@ const FreightOpsDashboardTab: React.FC = () => {
                         />
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        <BarBlock title="کرایه/تن پاستوریزه · شهر" items={data.charts?.dairyTonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه/تن پاستوریزه', items: data.charts?.dairyTonByCity || [], valueKey: 'value' })} />
-                        <BarBlock title="کرایه/تن فروتلند · شهر" items={data.charts?.ambientTonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه/تن فروتلند', items: data.charts?.ambientTonByCity || [], valueKey: 'value' })} />
-                        <BarBlock title="کرایه/کارتن بستنی · شهر" items={data.charts?.iceCartonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه/کارتن بستنی', items: data.charts?.iceCartonByCity || [], valueKey: 'value' })} />
+                        <BarBlock title="کرایه ریال/تن پاستوریزه · شهر" items={data.charts?.dairyTonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه ریال/تن پاستوریزه', items: data.charts?.dairyTonByCity || [], valueKey: 'value' })} />
+                        <BarBlock title="کرایه ریال/تن فروتلند · شهر" items={data.charts?.ambientTonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه ریال/تن فروتلند', items: data.charts?.ambientTonByCity || [], valueKey: 'value' })} />
+                        <BarBlock title="کرایه ریال/کارتن بستنی · شهر" items={data.charts?.iceCartonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه ریال/کارتن بستنی', items: data.charts?.iceCartonByCity || [], valueKey: 'value' })} />
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <BarBlock title="تن‌کیلومتر استان · پاستوریزه + فروتلند" items={pick(data.charts?.tonKmProvince)} valueKey="value" onZoom={() => setZoom({ title: 'تن‌کیلومتر استان · پاستوریزه + فروتلند', items: pick(data.charts?.tonKmProvince), valueKey: 'value' })} />
