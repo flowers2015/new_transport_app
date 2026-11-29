@@ -10,8 +10,9 @@ import { BookOpenIcon } from './icons/BookOpenIcon';
 import PerformanceIndexTab from './PerformanceIndexTab';
 import GpsLiveDashboardTab from './GpsLiveDashboardTab';
 import HeavyFleetPerformanceTab from './HeavyFleetPerformanceTab';
+import FreightOpsDashboardTab from './FreightOpsDashboardTab';
 
-type DashTab = 'daily' | 'lines' | 'representatives' | 'analytics' | 'performance' | 'gpsLive' | 'heavyFleet';
+type DashTab = 'daily' | 'lines' | 'representatives' | 'analytics' | 'freightOps' | 'performance' | 'gpsLive' | 'heavyFleet';
 
 interface StatisticsData {
     timePeriod: string;
@@ -1524,6 +1525,16 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         آنالیز کرایه
                     </button>
                     <button
+                        onClick={() => handleTabChange('freightOps')}
+                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
+                            activeTab === 'freightOps'
+                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        تخصیص و کرایه
+                    </button>
+                    <button
                         onClick={() => handleTabChange('performance')}
                         className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
                             activeTab === 'performance'
@@ -2411,6 +2422,10 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                                 />
                             )}
                         </div>
+                    )}
+
+                    {activeTab === 'freightOps' && loadedTabs.has('freightOps') && (
+                        <FreightOpsDashboardTab />
                     )}
 
                     {/* Tab 5: Performance Index */}

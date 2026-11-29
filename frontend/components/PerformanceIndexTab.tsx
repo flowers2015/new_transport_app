@@ -9,7 +9,7 @@ type DispatchLineRow = {
     totalAssignments: number;
     personalCount: number;
     companyCount: number;
-    personalToCompanyPercent: number | null;
+    personalToTotalPercent: number | null;
     personalFreightSum: number;
 };
 
@@ -18,7 +18,7 @@ type DispatchLineStatsResponse = {
     toJalali: string;
     lines: DispatchLineRow[];
     totals: Omit<DispatchLineRow, 'lineKey' | 'lineLabel'> & {
-        personalToCompanyPercent: number | null;
+        personalToTotalPercent: number | null;
     };
 };
 
@@ -153,7 +153,7 @@ const DispatchAssignmentStatsPanel: React.FC = () => {
                             <th className="px-2 py-2 border">مجموع تخصیص</th>
                             <th className="px-2 py-2 border">تعداد شخصی</th>
                             <th className="px-2 py-2 border">تعداد شرکتی</th>
-                            <th className="px-2 py-2 border">درصد شخصی به شرکتی</th>
+                            <th className="px-2 py-2 border">درصد شخصی به کل</th>
                             <th className="px-2 py-2 border">مجموع کرایه شخصی</th>
                         </tr>
                     </thead>
@@ -183,7 +183,7 @@ const DispatchAssignmentStatsPanel: React.FC = () => {
                                             {row.companyCount.toLocaleString('fa-IR')}
                                         </td>
                                         <td className="px-2 py-2 border tabular-nums">
-                                            {formatPercent(row.personalToCompanyPercent)}
+                                            {formatPercent(row.personalToTotalPercent)}
                                         </td>
                                         <td className="px-2 py-2 border tabular-nums">
                                             {row.personalFreightSum.toLocaleString('fa-IR')}
@@ -203,7 +203,7 @@ const DispatchAssignmentStatsPanel: React.FC = () => {
                                             {totals.companyCount.toLocaleString('fa-IR')}
                                         </td>
                                         <td className="px-2 py-2 border tabular-nums">
-                                            {formatPercent(totals.personalToCompanyPercent)}
+                                            {formatPercent(totals.personalToTotalPercent)}
                                         </td>
                                         <td className="px-2 py-2 border tabular-nums">
                                             {totals.personalFreightSum.toLocaleString('fa-IR')}

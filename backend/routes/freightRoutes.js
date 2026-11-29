@@ -57,6 +57,7 @@ const {
 } = require('../controllers/dairyArrangementController');
 
 const { getPerformanceIndex, getPersonalPerformanceIndex, getCompanyDriverPerformance, getDispatchLineStats } = require('../controllers/performanceIndexController');
+const { getFreightOpsDashboard } = require('../controllers/freightOpsDashboardController');
 
 const PLANNER_ROLES = [
   'planner',
@@ -98,6 +99,7 @@ router.get('/performance-index', authenticateToken, getPerformanceIndex);
 router.get('/personal-performance-index', authenticateToken, getPersonalPerformanceIndex);
 router.get('/company-driver-performance', authenticateToken, getCompanyDriverPerformance);
 router.get('/dispatch-line-stats', authenticateToken, getDispatchLineStats);
+router.get('/freight-ops-dashboard', authenticateToken, getFreightOpsDashboard);
 
 // Get representative statistics (for transport dashboard)
 router.get('/representative-statistics', authenticateToken, getRepresentativeStatistics);

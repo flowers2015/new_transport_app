@@ -1,0 +1,1165 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { getApiUrl } from '../utils/apiConfig';
+import { getDefaultJalaliCycleRange } from '../utils/jalaliCycleRange';
+
+type Fleet = 'all' | 'company' | 'personal';
+
+const SHARE_COLORS = ['#059669', '#ea580c'];
+const TIME_COLORS = ['#16a34a', '#0ea5e9', '#f59e0b', '#f97316', '#ef4444', '#991b1b'];
+const TIME_KEYS = [
+    { key: 'onTime', name: 'به‌موقع' },
+    { key: 'd1', name: 'یک روز' },
+    { key: 'd2', name: 'دو روز' },
+    { key: 'd3', name: 'سه روز' },
+    { key: 'd4', name: 'چهار روز' },
+    { key: 'd5p', name: 'پنج‌روز+' },
+] as const;
+
+function parseJalaliDate(dateStr: string) {
+    const parts = dateStr.replace(/-/g, '/').split('/');
+    return {
+        year: parseInt(parts[0], 10) || 1404,
+        month: parseInt(parts[1], 10) || 1,
+        day: parseInt(parts[2], 10) || 1,
+    };
+}
+
+function fa(n: number | null | undefined) {
+    if (n == null || Number.isNaN(n)) return '—';
+    return n.toLocaleString('fa-IR');
+}
+
+function StatsRow({ label, stats, unit, onEye }: { label: string; stats: any; unit: string; onEye: () => void }) {
+    if (!stats) {
+        return (
+            <tr>
+                <td className="px-1 py-1 border text-center">{label}</td>
+                <td colSpan={6} className="px-1 py-1 border text-center text-slate-400">
+                    داده‌ای نیست
+                </td>
+            </tr>
+        );
+    }
+    return (
+        <tr>
+            <td className="px-1 py-1 border text-center">{label}</td>
+            <td className="px-1 py-1 border text-center tabular-nums">{fa(stats.min)}</td>
+            <td className="px-1 py-1 border text-center tabular-nums">{fa(stats.q1)}</td>
+            <td className="px-1 py-1 border text-center tabular-nums">{fa(stats.median)}</td>
+            <td className="px-1 py-1 border text-center tabular-nums">{fa(stats.q3)}</td>
+            <td className="px-1 py-1 border text-center tabular-nums">{fa(stats.max)}</td>
+            <td className="px-1 py-1 border text-center">
+                <button type="button" className="text-sky-700 text-[11px]" onClick={onEye}>
+                    جزئیات
+                </button>
+                <div className="text-[9px] text-slate-400">{unit}</div>
+            </td>
+        </tr>
+    );
+}
+
+function BarBlock({
+    title,
+    items,
+    valueKey = 'count',
+    onZoom,
+}: {
+    title: string;
+    items: { name: string; count?: number; value?: number }[];
+    valueKey?: 'count' | 'value';
+    onZoom?: () => void;
+}) {
+    const rows = (items || []).map((x) => ({
+        name: x.name || '—',
+        v: Number(valueKey === 'count' ? x.count : x.value) || 0,
+    }));
+    const total = rows.reduce((s, x) => s + x.v, 0) || 1;
+    const max = Math.max(1, ...rows.map((x) => x.v));
+    return (
+        <div className="bg-white border rounded-lg p-3 min-w-0">
+            <div className="flex items-center justify-between gap-2 mb-2">
+                <h4 className="text-sm font-medium text-slate-800">{title}</h4>
+                {onZoom && (
+                    <button type="button" className="text-[11px] border rounded px-2 py-0.5" onClick={onZoom}>
+                        بزرگ‌نمایی
+                    </button>
+                )}
+            </div>
+            {rows.length === 0 ? (
+                <p className="text-xs text-slate-400">خالی</p>
+            ) : (
+                <div className="max-h-80 overflow-y-auto space-y-1.5 pl-1">
+                    {rows.map((r) => {
+                        const share = Math.round((r.v / total) * 1000) / 10;
+                        const w = Math.max(4, (r.v / max) * 100);
+                        return (
+                            <div
+                                key={r.name}
+                                className="grid grid-cols-[minmax(7rem,9rem)_minmax(0,1fr)_minmax(6.5rem,auto)] items-center gap-2"
+                                title={`${r.name}: ${fa(r.v)} (${fa(share)}٪)`}
+                            >
+                                <div className="text-[11px] text-slate-700 text-right leading-tight break-words">
+                                    {r.name}
+                                </div>
+                                <div className="h-4 rounded bg-slate-100 overflow-hidden" dir="ltr">
+                                    <div className="h-full rounded-e bg-sky-500" style={{ width: `${w}%` }} />
+                                </div>
+                                <div className="text-[11px] tabular-nums text-slate-800 whitespace-nowrap" dir="ltr">
+                                    {fa(r.v)}
+                                    <span className="text-slate-400"> ({fa(share)}٪)</span>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+}
+
+const PROVINCE_LL: Record<string, [number, number]> = {
+    تهران: [35.6892, 51.389],
+    البرز: [35.84, 50.97],
+    اصفهان: [32.6546, 51.668],
+    فارس: [29.5918, 52.5837],
+    خوزستان: [31.3183, 48.6706],
+    'آذربایجان شرقی': [38.0962, 46.2738],
+    'آذربایجان غربی': [37.5527, 45.076],
+    اردبیل: [38.2498, 48.2933],
+    گیلان: [37.2808, 49.5832],
+    مازندران: [36.5659, 53.0586],
+    گلستان: [36.8416, 54.4393],
+    خراسان: [36.2605, 59.6168],
+    'خراسان رضوی': [36.2605, 59.6168],
+    'خراسان شمالی': [37.475, 57.331],
+    'خراسان جنوبی': [32.8649, 59.2211],
+    کرمان: [30.2839, 57.0834],
+    هرمزگان: [27.1832, 56.2666],
+    سیستان: [29.4963, 60.8629],
+    'سیستان و بلوچستان': [29.4963, 60.8629],
+    یزد: [31.8974, 54.3569],
+    قم: [34.6416, 50.8746],
+    مرکزی: [34.0954, 49.7013],
+    همدان: [34.7983, 48.5146],
+    کرمانشاه: [34.3142, 47.065],
+    کردستان: [35.3113, 46.996],
+    لرستان: [33.4878, 48.3558],
+    ایلام: [33.6374, 46.4226],
+    بوشهر: [28.9234, 50.8203],
+    زنجان: [36.6769, 48.4963],
+    قزوین: [36.2797, 50.0049],
+    سمنان: [35.5729, 53.3971],
+    چهارمحال: [32.3256, 50.8646],
+    'چهارمحال و بختیاری': [32.3256, 50.8646],
+    کهگیلویه: [30.6505, 51.587],
+    'کهگیلویه و بویراحمد': [30.6505, 51.587],
+};
+
+function normName(name: string) {
+    return String(name || '')
+        .replace(/^استان\s+/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function resolveProvince(name: string): [number, number] | null {
+    const n = normName(name);
+    if (PROVINCE_LL[n]) return PROVINCE_LL[n];
+    const hit = Object.keys(PROVINCE_LL).find((k) => n.includes(k) || k.includes(n));
+    return hit ? PROVINCE_LL[hit] : null;
+}
+
+const CITY_LL: Record<string, [number, number]> = {
+    تهران: [35.6892, 51.389],
+    کرج: [35.8327, 50.9915],
+    اصفهان: [32.6546, 51.668],
+    شیراز: [29.5918, 52.5837],
+    مشهد: [36.2605, 59.6168],
+    تبریز: [38.0962, 46.2738],
+    اهواز: [31.3183, 48.6706],
+    قم: [34.6416, 50.8746],
+    کرمان: [30.2839, 57.0834],
+    ارومیه: [37.5527, 45.076],
+    رشت: [37.2808, 49.5832],
+    همدان: [34.7983, 48.5146],
+    کرمانشاه: [34.3142, 47.065],
+    یزد: [31.8974, 54.3569],
+    اردبیل: [38.2498, 48.2933],
+    زاهدان: [29.4963, 60.8629],
+    بندرعباس: [27.1832, 56.2666],
+    اراک: [34.0954, 49.7013],
+    زنجان: [36.6769, 48.4963],
+    سنندج: [35.3219, 46.9862],
+    قزوین: [36.2797, 50.0049],
+    ساری: [36.5633, 53.0601],
+    گرگان: [36.8416, 54.4393],
+    بوشهر: [28.9234, 50.8203],
+    ایلام: [33.6374, 46.4226],
+    'خرم‌آباد': [33.4878, 48.3558],
+    'خرم آباد': [33.4878, 48.3558],
+    شهرکرد: [32.3256, 50.8646],
+    یاسوج: [30.6505, 51.587],
+    سمنان: [35.5729, 53.3971],
+    بجنورد: [37.475, 57.331],
+    بیرجند: [32.8649, 59.2211],
+    خوی: [38.5503, 44.9521],
+    مراغه: [37.389, 46.237],
+    مهاباد: [36.7631, 45.7222],
+    نیشابور: [36.2133, 58.7958],
+    سبزوار: [36.2126, 57.6819],
+    کاشان: [33.985, 51.41],
+    'نجف‌آباد': [32.6344, 51.365],
+    دزفول: [32.3831, 48.4236],
+    آبادان: [30.3392, 48.3043],
+    خرمشهر: [30.4397, 48.1664],
+    بروجرد: [33.8973, 48.7516],
+    ملایر: [34.2969, 48.8236],
+    ساوه: [35.0213, 50.3566],
+    ورامین: [35.3252, 51.6472],
+    اسلامشهر: [35.5446, 51.23],
+    شهریار: [35.6596, 51.0578],
+    پاکدشت: [35.4669, 51.6803],
+    قدس: [35.7214, 51.109],
+    ملارد: [35.6656, 50.9767],
+    ری: [35.5935, 51.439],
+    پرند: [35.4667, 50.9667],
+    قشم: [26.9581, 56.2717],
+    کیش: [26.5578, 54.0194],
+    چابهار: [25.2919, 60.643],
+    ایرانشهر: [27.2024, 60.6848],
+    سیرجان: [29.4514, 55.6809],
+    رفسنجان: [30.4067, 55.9939],
+    جیرفت: [28.6781, 57.7406],
+    بم: [29.106, 58.357],
+    شاهرود: [36.4181, 54.9763],
+    دامغان: [36.1683, 54.348],
+    آمل: [36.4696, 52.3507],
+    بابل: [36.5513, 52.6789],
+    'قائم‌شهر': [36.4636, 52.86],
+    تنکابن: [36.8163, 50.8738],
+    لاهیجان: [37.2071, 50.0039],
+    انزلی: [37.4726, 49.4622],
+    'بندر انزلی': [37.4726, 49.4622],
+    خرمدره: [36.3047, 49.191],
+    ابهر: [36.1468, 49.218],
+    تاکستان: [36.0696, 49.6957],
+    بوکان: [36.521, 46.211],
+    سقز: [36.2463, 46.2665],
+    مریوان: [35.5183, 46.1828],
+    بانه: [35.9975, 45.8853],
+    پیرانشهر: [36.6944, 45.1416],
+    نقده: [36.9554, 45.388],
+    میاندوآب: [36.9694, 46.1028],
+    سلماس: [38.197, 44.7653],
+    ماکو: [39.2916, 44.4903],
+    جلفا: [38.9397, 45.6308],
+    اهر: [38.4774, 47.0699],
+    مرند: [38.4329, 45.7749],
+    بناب: [37.3404, 46.0561],
+    میانه: [37.421, 47.715],
+    خلخال: [37.6189, 48.5258],
+    'پارس‌آباد': [39.6482, 47.9174],
+    'مشگین‌شهر': [38.3989, 47.681],
+    شوشتر: [32.0497, 48.8484],
+    شوش: [32.1942, 48.2436],
+    اندیمشک: [32.46, 48.359],
+    مسجدسلیمان: [31.9364, 49.3039],
+    بهبهان: [30.5959, 50.2417],
+    ایذه: [31.821, 49.869],
+    ماهشهر: [30.5589, 49.1981],
+    'بندر ماهشهر': [30.5589, 49.1981],
+    گچساران: [30.3586, 50.7981],
+    دوگنبدان: [30.3586, 50.7981],
+    کازرون: [29.6195, 51.654],
+    جهرم: [28.5, 53.5605],
+    لار: [27.6834, 54.334],
+    فسا: [28.9383, 53.6482],
+    مرودشت: [29.8742, 52.8025],
+    داراب: [28.7519, 54.5444],
+    بندرلنگه: [26.5579, 54.8806],
+    میناب: [27.1465, 57.08],
+    نایین: [32.86, 53.0875],
+    شهرضا: [32.0113, 51.8638],
+    فولادشهر: [32.5973, 51.368],
+    'زرین‌شهر': [32.4121, 51.379],
+    گلپایگان: [33.4537, 50.2884],
+    خوانسار: [33.2205, 50.315],
+    بندرگز: [36.774, 53.948],
+    'گنبد کاووس': [37.25, 55.1672],
+    گنبدکاووس: [37.25, 55.1672],
+    'علی‌آباد': [36.9101, 54.8678],
+    قوچان: [37.106, 58.5095],
+    'تربت حیدریه': [35.274, 59.2195],
+    'تربت جام': [35.243, 60.6225],
+    تایباد: [34.74, 60.7756],
+    کاشمر: [35.2383, 58.4656],
+    قائن: [33.7265, 59.1794],
+    فردوس: [34.0186, 58.1722],
+    طبس: [33.5959, 56.9244],
+};
+
+function hashSpread(name: string): [number, number] {
+    let h = 0;
+    for (let i = 0; i < name.length; i += 1) h = (h * 33 + name.charCodeAt(i)) | 0;
+    return [((h % 19) - 9) * 0.07, ((((h / 19) | 0) % 19) - 9) * 0.09];
+}
+
+function resolvePlace(grain: 'province' | 'city', name: string, province?: string): [number, number] | null {
+    const n = normName(name);
+    if (grain === 'province') return resolveProvince(n);
+    if (CITY_LL[n]) return CITY_LL[n];
+    const hit = Object.keys(CITY_LL).find((k) => n.includes(k) || k.includes(n));
+    if (hit) return CITY_LL[hit];
+    const p = resolveProvince(province || '');
+    if (!p) return resolveProvince(n);
+    const [dlat, dlng] = hashSpread(n);
+    return [p[0] + dlat, p[1] + dlng];
+}
+
+const TRANSPARENT_TILE =
+    'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+type MapPoint = {
+    province: string;
+    city: string;
+    lineKey: string;
+    lineLabel: string;
+    vehicleCat: string;
+    kind: 'company' | 'personal';
+    count: number;
+};
+
+function FreightHeatMap({ points, fleet }: { points: MapPoint[]; fleet: Fleet }) {
+    const elRef = useRef<HTMLDivElement>(null);
+    const mapRef = useRef<L.Map | null>(null);
+    const layerRef = useRef<L.LayerGroup | null>(null);
+    const [grain, setGrain] = useState<'province' | 'city'>('province');
+    const [line, setLine] = useState('all');
+    const [cat, setCat] = useState('all');
+    const [mapReady, setMapReady] = useState(false);
+
+    const lines = useMemo(() => {
+        const m = new Map<string, string>();
+        (points || []).forEach((p) => m.set(p.lineKey, p.lineLabel));
+        return [...m.entries()];
+    }, [points]);
+    const cats = useMemo(() => [...new Set((points || []).map((p) => p.vehicleCat).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fa')), [points]);
+
+    const rows = useMemo(() => {
+        const agg = new Map<string, { name: string; province: string; v: number }>();
+        for (const p of points || []) {
+            if (fleet === 'company' && p.kind !== 'company') continue;
+            if (fleet === 'personal' && p.kind !== 'personal') continue;
+            if (line !== 'all' && p.lineKey !== line) continue;
+            if (cat !== 'all' && p.vehicleCat !== cat) continue;
+            const name = grain === 'province' ? p.province : p.city;
+            const key = `${name}::${p.province}`;
+            if (!agg.has(key)) agg.set(key, { name, province: p.province, v: 0 });
+            agg.get(key)!.v += p.count;
+        }
+        return [...agg.values()].sort((a, b) => b.v - a.v);
+    }, [points, fleet, line, cat, grain]);
+
+    const total = rows.reduce((s, r) => s + r.v, 0);
+    const sig = `${grain}|${rows.map((r) => `${r.name}:${r.v}`).join('|')}`;
+
+    useEffect(() => {
+        const el = elRef.current;
+        if (!el) return;
+        let cancelled = false;
+        const map = L.map(el, {
+            center: [32.5, 53.6],
+            zoom: 5,
+            minZoom: 4,
+            maxZoom: 12,
+            scrollWheelZoom: true,
+            attributionControl: true,
+        });
+        map.createPane('landPane');
+        map.getPane('landPane')!.style.zIndex = '350';
+        const landStyle = (f: any) =>
+            f?.properties?.name === 'Iran'
+                ? { color: '#475569', weight: 1.4, fillColor: '#f4ead3', fillOpacity: 1 }
+                : { color: '#cbd5e1', weight: 0.6, fillColor: '#e7eee3', fillOpacity: 1 };
+        let geoLayer: L.GeoJSON | null = null;
+        let tilesOk = false;
+        const hideLand = () => {
+            if (!geoLayer) return;
+            geoLayer.setStyle((f: any) =>
+                f?.properties?.name === 'Iran'
+                    ? { color: '#334155', weight: 1, fillOpacity: 0, opacity: 0.35 }
+                    : { fillOpacity: 0, opacity: 0 }
+            );
+        };
+        fetch('/maps/iran-region.geojson')
+            .then((r) => r.json())
+            .then((geo) => {
+                if (cancelled) return;
+                geoLayer = L.geoJSON(geo, { pane: 'landPane', style: landStyle }).addTo(map);
+                if (tilesOk) hideLand();
+            })
+            .catch(() => {});
+        const google = L.tileLayer('https://mt{s}.google.com/vt/lyrs=m&hl=fa&x={x}&y={y}&z={z}', {
+            subdomains: '0123',
+            maxZoom: 12,
+            errorTileUrl: TRANSPARENT_TILE,
+            attribution: 'نقشه',
+        });
+        const esri = L.tileLayer(
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+            { maxZoom: 12, errorTileUrl: TRANSPARENT_TILE, attribution: 'Esri' }
+        );
+        const markTilesOk = () => {
+            if (tilesOk) return;
+            tilesOk = true;
+            hideLand();
+        };
+        google.on('tileload', markTilesOk);
+        esri.on('tileload', markTilesOk);
+        google.addTo(map);
+        google.on('tileerror', () => {
+            if (tilesOk || map.hasLayer(esri)) return;
+            map.removeLayer(google);
+            esri.addTo(map);
+        });
+        const dropBrokenTiles = window.setTimeout(() => {
+            if (tilesOk) return;
+            if (map.hasLayer(google)) map.removeLayer(google);
+            if (map.hasLayer(esri)) map.removeLayer(esri);
+        }, 3000);
+        const markers = L.layerGroup().addTo(map);
+        map.on('zoomend', () => {
+            const z = map.getZoom();
+            if (z >= 7) setGrain((g) => (g === 'city' ? g : 'city'));
+            else setGrain((g) => (g === 'province' ? g : 'province'));
+        });
+        map.fitBounds(L.latLngBounds([[24.7, 44.0], [39.8, 63.3]]));
+        mapRef.current = map;
+        layerRef.current = markers;
+        setMapReady(true);
+        const t = window.setTimeout(() => map.invalidateSize(), 120);
+        return () => {
+            cancelled = true;
+            setMapReady(false);
+            window.clearTimeout(t);
+            window.clearTimeout(dropBrokenTiles);
+            map.remove();
+            mapRef.current = null;
+            layerRef.current = null;
+        };
+    }, []);
+
+    useEffect(() => {
+        const layer = layerRef.current;
+        if (!mapReady || !layer) return;
+        layer.clearLayers();
+        const max = Math.max(1, ...rows.map((r) => r.v));
+        rows.forEach((r) => {
+            const ll = resolvePlace(grain, r.name, r.province);
+            if (!ll) return;
+            const radius = 18 + (r.v / max) * 36;
+            L.circleMarker(ll, {
+                radius,
+                color: '#9a3412',
+                fillColor: '#ea580c',
+                fillOpacity: 0.55,
+                weight: 1.4,
+            })
+                .bindTooltip(`<div dir="rtl" style="font-size:13px">${r.name}: ${fa(r.v)}</div>`, { sticky: true })
+                .addTo(layer);
+            L.marker(ll, {
+                icon: L.divIcon({
+                    className: 'freight-heat-label',
+                    html: `<span>${fa(r.v)}</span>`,
+                    iconSize: [56, 56],
+                    iconAnchor: [28, 28],
+                }),
+                interactive: false,
+            }).addTo(layer);
+        });
+    }, [sig, grain, mapReady]);
+
+    const setGrainManual = (g: 'province' | 'city') => {
+        setGrain(g);
+        const map = mapRef.current;
+        if (!map) return;
+        if (g === 'province') map.setZoom(5);
+        else if (map.getZoom() < 7) map.setZoom(7);
+    };
+
+    return (
+        <div className="bg-white border rounded-lg p-3">
+            <div className="flex flex-wrap items-end justify-between gap-2 mb-2">
+                <div>
+                    <h4 className="text-sm font-medium">پراکندگی تعداد بار · مقصد آخر</h4>
+                    <p className="text-[11px] text-slate-500">ابتدا استان · با زوم یا دکمهٔ شهر، شهرها · دایره بزرگ‌تر = بار بیشتر</p>
+                </div>
+                <div className="flex flex-wrap gap-2 items-end">
+                    <div className="flex rounded border overflow-hidden text-[11px]">
+                        <button type="button" className={`px-2 py-1 ${grain === 'province' ? 'bg-sky-600 text-white' : ''}`} onClick={() => setGrainManual('province')}>
+                            استان
+                        </button>
+                        <button type="button" className={`px-2 py-1 ${grain === 'city' ? 'bg-sky-600 text-white' : ''}`} onClick={() => setGrainManual('city')}>
+                            شهر
+                        </button>
+                    </div>
+                    <label className="text-[11px] text-slate-500">
+                        لاین
+                        <select className="block border rounded px-2 py-1 text-xs min-w-[8rem]" value={line} onChange={(e) => setLine(e.target.value)}>
+                            <option value="all">همه لاین‌ها</option>
+                            {lines.map(([k, l]) => (
+                                <option key={k} value={k}>
+                                    {l}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    <label className="text-[11px] text-slate-500">
+                        دسته خودرو
+                        <select className="block border rounded px-2 py-1 text-xs min-w-[8rem]" value={cat} onChange={(e) => setCat(e.target.value)}>
+                            <option value="all">همه دسته‌ها</option>
+                            {cats.map((c) => (
+                                <option key={c} value={c}>
+                                    {c}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    <span className="text-[11px] text-slate-500 pb-1">جمع نمایش: {fa(total)}</span>
+                </div>
+            </div>
+            <div className="h-[460px] w-full rounded-lg overflow-hidden border" dir="ltr">
+                <div ref={elRef} className="h-full w-full z-0" />
+            </div>
+        </div>
+    );
+}
+
+function TourCard({ title, t }: { title: string; t: any }) {
+    if (!t) return <p className="text-slate-400 text-xs">ردیفی نیست</p>;
+    const rows = [
+        ['کد اعلام', t.code],
+        ['بارنامه', t.bill || '—'],
+        ['لاین', t.lineLabel],
+        ['تخصیص', t.kind],
+        ['خودرو', `${t.vehicleCat || ''} / ${t.vehicleType || ''}`],
+        ['استان', t.province],
+        ['مقصد آخر', t.city],
+        ['بارگیری', t.loadingDate],
+        ['حجم', `${fa(t.units)} ${t.unitLabel || ''}`],
+        ['کرایه تور', fa(t.freight)],
+        ['شاخص این ردیف', fa(t.value)],
+    ];
+    return (
+        <div>
+            <h5 className="font-medium text-slate-800 mb-2">{title}</h5>
+            <table className="w-full text-xs text-center">
+                <tbody>
+                    {rows.map(([k, v]) => (
+                        <tr key={k}>
+                            <td className="border p-1.5 bg-slate-50 w-28">{k}</td>
+                            <td className="border p-1.5">{v}</td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    );
+}
+
+const FreightOpsDashboardTab: React.FC = () => {
+    const defaults = useMemo(() => getDefaultJalaliCycleRange(), []);
+    const [startDate, setStartDate] = useState(defaults.fromSlash);
+    const [endDate, setEndDate] = useState(defaults.toSlash);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [data, setData] = useState<any>(null);
+    const [fleet, setFleet] = useState<Fleet>('all');
+    const [eye, setEye] = useState<{ title: string; min: any; max: any } | null>(null);
+    const [pieModal, setPieModal] = useState<{ title: string; slices: { name: string; value: number; color: string }[] } | null>(null);
+    const [zoom, setZoom] = useState<{ title: string; items: any[]; valueKey: 'count' | 'value' } | null>(null);
+    const [detailLine, setDetailLine] = useState('IceCream');
+    const [detailSearch, setDetailSearch] = useState('');
+    const [detailSort, setDetailSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'trips', dir: 'desc' });
+    const [detailPage, setDetailPage] = useState(1);
+
+    const load = async () => {
+        try {
+            setLoading(true);
+            setError(null);
+            const s = parseJalaliDate(startDate);
+            const e = parseJalaliDate(endDate);
+            const token = localStorage.getItem('token');
+            const params = new URLSearchParams({
+                startYear: String(s.year),
+                startMonth: String(s.month),
+                startDay: String(s.day),
+                endYear: String(e.year),
+                endMonth: String(e.month),
+                endDay: String(e.day),
+            });
+            const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard?${params}`), {
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(json.message || 'خطا در دریافت گزارش');
+            setData(json);
+        } catch (err: any) {
+            setError(err.message || 'خطا');
+            setData(null);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        load();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    const pick = (obj: any) => (obj ? obj[fleet] || obj.all || [] : []);
+
+    const details = useMemo(() => {
+        const rows = (data?.details || []).filter((r: any) => r.lineKey === detailLine);
+        const q = detailSearch.trim();
+        const filtered = q
+            ? rows.filter(
+                  (r: any) =>
+                      String(r.lastCity).includes(q) || String(r.vehicleType).includes(q)
+              )
+            : rows;
+        const sorted = [...filtered].sort((a: any, b: any) => {
+            const av = a[detailSort.key];
+            const bv = b[detailSort.key];
+            const cmp = typeof av === 'number' ? av - bv : String(av || '').localeCompare(String(bv || ''), 'fa');
+            return detailSort.dir === 'asc' ? cmp : -cmp;
+        });
+        return sorted;
+    }, [data, detailLine, detailSearch, detailSort]);
+
+    const pageSize = 20;
+    const pageCount = Math.max(1, Math.ceil(details.length / pageSize));
+    const pageRows = details.slice((detailPage - 1) * pageSize, detailPage * pageSize);
+
+    const sortCol = (key: string) => {
+        setDetailSort((s) => ({ key, dir: s.key === key && s.dir === 'desc' ? 'asc' : 'desc' }));
+        setDetailPage(1);
+    };
+
+    const renderPie = (title: string, slices: { name: string; value: number; color: string }[]) => {
+        const total = slices.reduce((s, x) => s + x.value, 0) || 1;
+        return (
+            <div className="flex items-center gap-2">
+                <button type="button" className="shrink-0" onClick={() => setPieModal({ title, slices })} title="بزرگ‌نمایی">
+                    <div className="w-[88px] h-[88px]">
+                        <ResponsiveContainer>
+                            <PieChart>
+                                <Pie data={slices.filter((s) => s.value > 0)} dataKey="value" nameKey="name" innerRadius={22} outerRadius={40} stroke="#fff" strokeWidth={1}>
+                                    {slices.map((s, i) => (
+                                        <Cell key={i} fill={s.color} />
+                                    ))}
+                                </Pie>
+                            </PieChart>
+                        </ResponsiveContainer>
+                    </div>
+                </button>
+                <div>
+                    <div className="text-[11px] font-medium text-slate-700 mb-1">{title}</div>
+                    {slices.map((s) => (
+                        <div key={s.name} className="text-[11px] text-slate-600 leading-5">
+                            <span className="inline-block w-2 h-2 rounded-full ml-1 align-middle" style={{ background: s.color }} />
+                            {s.name}: {fa(s.value)}
+                            <span className="text-slate-400"> ({fa(Math.round((s.value / total) * 1000) / 10)}٪)</span>
+                        </div>
+                    ))}
+                </div>
+            </div>
+        );
+    };
+
+    return (
+        <div className="space-y-4 text-sm">
+            <div className="bg-white rounded-lg border p-3 flex flex-wrap gap-2 items-end justify-between">
+                <div>
+                    <h3 className="font-semibold text-slate-800">تخصیص و کرایه</h3>
+                    <p className="text-[11px] text-slate-500">فقط تخصیص رفته · دوره روی تاریخ ثبت خودرو و راننده · کیلومتر منابع ÷ ۲</p>
+                </div>
+                <div className="flex flex-wrap gap-2 items-end">
+                    <label className="text-[11px] text-slate-500">
+                        از
+                        <input
+                            className="block border rounded px-2 py-1 w-[120px]"
+                            value={startDate}
+                            onChange={(e) => setStartDate(e.target.value.replace(/[^\d/]/g, '').slice(0, 10))}
+                            dir="ltr"
+                        />
+                    </label>
+                    <label className="text-[11px] text-slate-500">
+                        تا
+                        <input
+                            className="block border rounded px-2 py-1 w-[120px]"
+                            value={endDate}
+                            onChange={(e) => setEndDate(e.target.value.replace(/[^\d/]/g, '').slice(0, 10))}
+                            dir="ltr"
+                        />
+                    </label>
+                    <button
+                        type="button"
+                        className="px-2 py-1 border rounded"
+                        onClick={() => {
+                            const r = getDefaultJalaliCycleRange();
+                            setStartDate(r.fromSlash);
+                            setEndDate(r.toSlash);
+                        }}
+                    >
+                        دوره جاری
+                    </button>
+                    <button type="button" className="px-3 py-1 bg-sky-600 text-white rounded" onClick={load} disabled={loading}>
+                        {loading ? '...' : 'گزارش بگیر'}
+                    </button>
+                    <div className="flex gap-1">
+                        {(['all', 'company', 'personal'] as Fleet[]).map((f) => (
+                            <button
+                                key={f}
+                                type="button"
+                                className={`px-2 py-1 rounded border text-xs ${fleet === f ? 'bg-teal-50 border-teal-600 text-teal-800' : ''}`}
+                                onClick={() => setFleet(f)}
+                            >
+                                {f === 'all' ? 'همه' : f === 'company' ? 'شرکتی' : 'شخصی'}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            </div>
+
+            {error && <div className="text-rose-700 bg-rose-50 border border-rose-200 rounded px-3 py-2">{error}</div>}
+
+            {data && (
+                <>
+                    <div className="bg-white rounded-lg border overflow-auto">
+                        <h3 className="px-3 pt-3 font-medium">آمار اعزام</h3>
+                        <table className="w-full text-center text-xs">
+                            <thead className="bg-slate-50">
+                                <tr>
+                                    <th className="p-2 border">لاین</th>
+                                    <th className="p-2 border">مجموع</th>
+                                    <th className="p-2 border">شخصی</th>
+                                    <th className="p-2 border">شرکتی</th>
+                                    <th className="p-2 border">٪ شخصی به کل</th>
+                                    <th className="p-2 border">کرایه شخصی</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(data.dispatchLines || []).map((row: any) => (
+                                    <tr key={row.lineKey}>
+                                        <td className="p-2 border">{row.lineLabel}</td>
+                                        <td className="p-2 border tabular-nums">{fa(row.totalAssignments)}</td>
+                                        <td className="p-2 border tabular-nums">{fa(row.personalCount)}</td>
+                                        <td className="p-2 border tabular-nums">{fa(row.companyCount)}</td>
+                                        <td className="p-2 border tabular-nums">{fa(row.personalToTotalPercent)}٪</td>
+                                        <td className="p-2 border tabular-nums">{fa(row.personalFreightSum)}</td>
+                                    </tr>
+                                ))}
+                                {data.totals && (
+                                    <tr className="bg-sky-50 font-medium">
+                                        <td className="p-2 border">جمع</td>
+                                        <td className="p-2 border tabular-nums">{fa(data.totals.totalAssignments)}</td>
+                                        <td className="p-2 border tabular-nums">{fa(data.totals.personalCount)}</td>
+                                        <td className="p-2 border tabular-nums">{fa(data.totals.companyCount)}</td>
+                                        <td className="p-2 border tabular-nums">{fa(data.totals.personalToTotalPercent)}٪</td>
+                                        <td className="p-2 border tabular-nums">{fa(data.totals.personalFreightSum)}</td>
+                                    </tr>
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-2 items-stretch">
+                        {(data.dispatchLines || []).map((line: any) => {
+                            const share = [
+                                { name: 'شرکتی', value: line.share.company, color: SHARE_COLORS[0] },
+                                { name: 'شخصی', value: line.share.personal, color: SHARE_COLORS[1] },
+                            ];
+                            const time = TIME_KEYS.map((k, i) => ({
+                                name: k.name,
+                                value: line.response[k.key] || 0,
+                                color: TIME_COLORS[i],
+                            }));
+                            return (
+                                <div key={line.lineKey} className="bg-white border rounded-lg p-2 flex flex-col gap-2 min-w-0">
+                                    <div>
+                                        <div className="font-medium">{line.lineLabel}</div>
+                                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 mt-1">
+                                            <span>مجموع {fa(line.totalAssignments)}</span>
+                                            <span>
+                                                شرکتی {fa(line.companyCount)}
+                                                <span className="text-slate-400">
+                                                    {' '}
+                                                    ({fa(line.totalAssignments ? Math.round((line.companyCount / line.totalAssignments) * 1000) / 10 : 0)}٪)
+                                                </span>
+                                            </span>
+                                            <span>
+                                                شخصی {fa(line.personalCount)}
+                                                <span className="text-slate-400">
+                                                    {' '}
+                                                    ({fa(line.personalToTotalPercent)}٪)
+                                                </span>
+                                            </span>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2 justify-between">
+                                        {renderPie(`سهم تخصیص · ${line.lineLabel}`, share)}
+                                        {renderPie(`زمان پاسخ · ${line.lineLabel}`, time)}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                    <div className="bg-white border rounded-lg p-2 overflow-auto">
+                        <h3 className="font-medium text-xs mb-0.5 text-center">توزیع کرایه واحد</h3>
+                        <p className="text-[10px] text-slate-500 mb-1 text-center">بستنی کارتن · بقیه تن</p>
+                        <table className="w-full text-[11px] text-center">
+                            <thead>
+                                <tr className="bg-slate-50">
+                                    <th className="p-1 border">لاین</th>
+                                    <th className="p-1 border">کمینه</th>
+                                    <th className="p-1 border">چارک ۱</th>
+                                    <th className="p-1 border">میانه</th>
+                                    <th className="p-1 border">چارک ۳</th>
+                                    <th className="p-1 border">بیشینه</th>
+                                    <th className="p-1 border"></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(data.unitStats || []).map((u: any) => (
+                                    <StatsRow
+                                        key={u.lineKey}
+                                        label={`${u.lineLabel} (${u.unitLabel})`}
+                                        stats={u.stats}
+                                        unit={u.unitLabel}
+                                        onEye={() =>
+                                            setEye({
+                                                title: `جزئیات کرایه واحد · ${u.lineLabel}`,
+                                                min: u.extremes?.min,
+                                                max: u.extremes?.max,
+                                            })
+                                        }
+                                    />
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div className="bg-white border rounded-lg p-2 overflow-auto">
+                        <h3 className="font-medium text-xs mb-1 text-center">ریال به ازای تن‌کیلومتر / کارتن‌کیلومتر</h3>
+                        <table className="w-full text-[11px] text-center">
+                            <thead>
+                                <tr className="bg-slate-50">
+                                    <th className="p-1 border">دانه</th>
+                                    <th className="p-1 border">کمینه</th>
+                                    <th className="p-1 border">چارک ۱</th>
+                                    <th className="p-1 border">میانه</th>
+                                    <th className="p-1 border">چارک ۳</th>
+                                    <th className="p-1 border">بیشینه</th>
+                                    <th className="p-1 border"></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <StatsRow
+                                    label="استان تن‌کیلومتر (پاستوریزه+فروتلند)"
+                                    stats={data.workKm?.tonProvince?.stats}
+                                    unit="ریال"
+                                    onEye={() =>
+                                        setEye({
+                                            title: 'تن‌کیلومتر استان',
+                                            min: { city: data.workKm?.tonProvince?.minName, value: data.workKm?.tonProvince?.stats?.min },
+                                            max: { city: data.workKm?.tonProvince?.maxName, value: data.workKm?.tonProvince?.stats?.max },
+                                        })
+                                    }
+                                />
+                                <StatsRow
+                                    label="شهر تن‌کیلومتر (پاستوریزه+فروتلند)"
+                                    stats={data.workKm?.tonCity?.stats}
+                                    unit="ریال"
+                                    onEye={() =>
+                                        setEye({
+                                            title: 'تن‌کیلومتر شهر',
+                                            min: { city: data.workKm?.tonCity?.minName, value: data.workKm?.tonCity?.stats?.min },
+                                            max: { city: data.workKm?.tonCity?.maxName, value: data.workKm?.tonCity?.stats?.max },
+                                        })
+                                    }
+                                />
+                                <StatsRow
+                                    label="استان کارتن‌کیلومتر (بستنی)"
+                                    stats={data.workKm?.cartonProvince?.stats}
+                                    unit="ریال"
+                                    onEye={() =>
+                                        setEye({
+                                            title: 'کارتن‌کیلومتر استان',
+                                            min: { city: data.workKm?.cartonProvince?.minName, value: data.workKm?.cartonProvince?.stats?.min },
+                                            max: { city: data.workKm?.cartonProvince?.maxName, value: data.workKm?.cartonProvince?.stats?.max },
+                                        })
+                                    }
+                                />
+                            </tbody>
+                        </table>
+                    </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                        <div className="bg-white border rounded-lg overflow-auto">
+                            <h3 className="px-2 pt-2 font-medium text-xs text-center">ترکیب ناوگان هر لاین</h3>
+                            <table className="w-full text-[11px] text-center">
+                                <thead>
+                                    <tr className="bg-slate-50">
+                                        <th className="p-1 border">لاین</th>
+                                        <th className="p-1 border">شرکتی</th>
+                                        <th className="p-1 border">شخصی</th>
+                                        <th className="p-1 border">جمع</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {(data.mix || []).map((m: any) => (
+                                        <tr key={m.lineKey}>
+                                            <td className="p-1 border">{m.lineLabel}</td>
+                                            <td className="p-1 border">
+                                                {fa(m.companyCount)} <span className="text-slate-400">({fa(m.companyPercent)}٪)</span>
+                                            </td>
+                                            <td className="p-1 border">
+                                                {fa(m.personalCount)} <span className="text-slate-400">({fa(m.personalPercent)}٪)</span>
+                                            </td>
+                                            <td className="p-1 border">{fa(m.total)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                        <div className="bg-white border rounded-lg overflow-auto">
+                            <h3 className="px-2 pt-2 font-medium text-xs text-center">کرایه بر حسب دسته خودرو</h3>
+                            <table className="w-full text-xs text-center">
+                                <thead>
+                                    <tr className="bg-slate-50">
+                                        <th className="p-1 border">دسته</th>
+                                        <th className="p-1 border">لاین</th>
+                                        <th className="p-1 border">کمینه</th>
+                                        <th className="p-1 border">میانه</th>
+                                        <th className="p-1 border">بیشینه</th>
+                                        <th className="p-1 border">نمونه</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {(data.vehicleCats || []).map((c: any, i: number) => (
+                                        <tr key={i}>
+                                            <td className="p-1 border">{c.vehicleCat}</td>
+                                            <td className="p-1 border">{c.lineLabel}</td>
+                                            <td className="p-1 border">{fa(c.stats?.min)}</td>
+                                            <td className="p-1 border">{fa(c.stats?.median)}</td>
+                                            <td className="p-1 border">{fa(c.stats?.max)}</td>
+                                            <td className="p-1 border">{fa(c.stats?.n)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <h3 className="font-medium">مقصد آخر · تعداد خودرو</h3>
+                    <FreightHeatMap points={data.mapPoints || []} fleet={fleet} />
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <BarBlock
+                            title="تعداد خودرو · همه لاین‌ها · استان"
+                            items={pick(data.charts?.vehiclesProvince)}
+                            onZoom={() => setZoom({ title: 'تعداد خودرو · همه لاین‌ها · استان', items: pick(data.charts?.vehiclesProvince), valueKey: 'count' })}
+                        />
+                        <BarBlock
+                            title="تعداد خودرو · همه لاین‌ها · شهر"
+                            items={pick(data.charts?.vehiclesCity)}
+                            onZoom={() => setZoom({ title: 'تعداد خودرو · همه لاین‌ها · شهر', items: pick(data.charts?.vehiclesCity), valueKey: 'count' })}
+                        />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <BarBlock title="کرایه/تن پاستوریزه · شهر" items={data.charts?.dairyTonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه/تن پاستوریزه', items: data.charts?.dairyTonByCity || [], valueKey: 'value' })} />
+                        <BarBlock title="کرایه/تن فروتلند · شهر" items={data.charts?.ambientTonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه/تن فروتلند', items: data.charts?.ambientTonByCity || [], valueKey: 'value' })} />
+                        <BarBlock title="کرایه/کارتن بستنی · شهر" items={data.charts?.iceCartonByCity || []} valueKey="value" onZoom={() => setZoom({ title: 'کرایه/کارتن بستنی', items: data.charts?.iceCartonByCity || [], valueKey: 'value' })} />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <BarBlock title="تن‌کیلومتر استان · پاستوریزه + فروتلند" items={pick(data.charts?.tonKmProvince)} valueKey="value" onZoom={() => setZoom({ title: 'تن‌کیلومتر استان · پاستوریزه + فروتلند', items: pick(data.charts?.tonKmProvince), valueKey: 'value' })} />
+                        <BarBlock title="تن‌کیلومتر شهر · پاستوریزه + فروتلند" items={pick(data.charts?.tonKmCity)} valueKey="value" onZoom={() => setZoom({ title: 'تن‌کیلومتر شهر · پاستوریزه + فروتلند', items: pick(data.charts?.tonKmCity), valueKey: 'value' })} />
+                        <BarBlock title="کارتن‌کیلومتر استان · بستنی" items={pick(data.charts?.cartonKmProvince)} valueKey="value" onZoom={() => setZoom({ title: 'کارتن‌کیلومتر استان · بستنی', items: pick(data.charts?.cartonKmProvince), valueKey: 'value' })} />
+                        <BarBlock title="کارتن‌کیلومتر شهر · بستنی" items={pick(data.charts?.cartonKmCity)} valueKey="value" onZoom={() => setZoom({ title: 'کارتن‌کیلومتر شهر · بستنی', items: pick(data.charts?.cartonKmCity), valueKey: 'value' })} />
+                    </div>
+
+                    <div className="bg-white border rounded-lg p-3">
+                        <h3 className="font-medium mb-2">جدول جزئیات کرایه</h3>
+                        <div className="flex flex-wrap gap-2 mb-2">
+                            {[
+                                { k: 'IceCream', l: 'بستنی' },
+                                { k: 'Dairy', l: 'پاستوریزه' },
+                                { k: 'Ambient', l: 'فروتلند' },
+                            ].map((x) => (
+                                <button
+                                    key={x.k}
+                                    type="button"
+                                    className={`px-2 py-1 rounded border text-xs ${detailLine === x.k ? 'bg-sky-50 border-sky-600' : ''}`}
+                                    onClick={() => {
+                                        setDetailLine(x.k);
+                                        setDetailPage(1);
+                                    }}
+                                >
+                                    {x.l}
+                                </button>
+                            ))}
+                            <input
+                                className="border rounded px-2 py-1 text-xs"
+                                placeholder="شهر یا نوع خودرو"
+                                value={detailSearch}
+                                onChange={(e) => {
+                                    setDetailSearch(e.target.value);
+                                    setDetailPage(1);
+                                }}
+                            />
+                        </div>
+                        <div className="overflow-auto">
+                            <table className="w-full text-xs">
+                                <thead>
+                                    <tr className="bg-slate-50">
+                                        {[
+                                            ['vehicleType', 'نوع خودرو'],
+                                            ['lastCity', 'شهر مقصد نهایی'],
+                                            ['units', 'حجم'],
+                                            ['modeFare', 'مد کرایه'],
+                                            ['meanFare', 'میانگین'],
+                                            ['unitFare', 'به ازای واحد'],
+                                            ['fareToValuePct', 'کرایه/ارزش٪'],
+                                            ['totalFreight', 'جمع کرایه'],
+                                            ['trips', 'سفر'],
+                                        ].map(([k, l]) => (
+                                            <th key={k} className="p-1 border text-center">
+                                                <button type="button" onClick={() => sortCol(k)}>
+                                                    {l}
+                                                </button>
+                                            </th>
+                                        ))}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {pageRows.map((r: any, i: number) => (
+                                        <tr key={i}>
+                                            <td className="p-1 border text-center">{r.vehicleType}</td>
+                                            <td className="p-1 border text-center">{r.lastCity}</td>
+                                            <td className="p-1 border text-center">{fa(r.units)}</td>
+                                            <td className="p-1 border text-center">{fa(r.modeFare)}</td>
+                                            <td className="p-1 border text-center">{fa(r.meanFare)}</td>
+                                            <td className="p-1 border text-center">{fa(r.unitFare)}</td>
+                                            <td className="p-1 border text-center">{fa(r.fareToValuePct)}</td>
+                                            <td className="p-1 border text-center">{fa(r.totalFreight)}</td>
+                                            <td className="p-1 border text-center">{fa(r.trips)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                        <div className="flex justify-end gap-2 mt-2 text-xs">
+                            <button type="button" className="border rounded px-2" disabled={detailPage <= 1} onClick={() => setDetailPage((p) => p - 1)}>
+                                قبلی
+                            </button>
+                            <span>
+                                {fa(detailPage)} / {fa(pageCount)} · {fa(details.length)} ردیف
+                            </span>
+                            <button type="button" className="border rounded px-2" disabled={detailPage >= pageCount} onClick={() => setDetailPage((p) => p + 1)}>
+                                بعدی
+                            </button>
+                        </div>
+                    </div>
+                </>
+            )}
+
+            {eye && (
+                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setEye(null)}>
+                    <div className="bg-white rounded-lg p-4 w-full max-w-3xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex justify-between mb-3">
+                            <h4 className="font-medium">{eye.title}</h4>
+                            <button type="button" onClick={() => setEye(null)}>
+                                بستن
+                            </button>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <TourCard title="کمینه" t={eye.min} />
+                            <TourCard title="بیشینه" t={eye.max} />
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {pieModal && (
+                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setPieModal(null)}>
+                    <div className="bg-white rounded-xl p-6 w-[min(720px,94vw)] max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex justify-between items-center mb-4">
+                            <h4 className="font-medium text-base">{pieModal.title}</h4>
+                            <button type="button" className="text-sm border rounded px-2 py-0.5" onClick={() => setPieModal(null)}>
+                                بستن
+                            </button>
+                        </div>
+                        {(() => {
+                            const slices = pieModal.slices;
+                            const total = slices.reduce((s, x) => s + x.value, 0) || 1;
+                            return (
+                                <div className="flex flex-col items-center gap-4">
+                                    <div className="w-[320px] h-[320px]">
+                                        <ResponsiveContainer>
+                                            <PieChart>
+                                                <Pie
+                                                    data={slices.filter((s) => s.value > 0)}
+                                                    dataKey="value"
+                                                    nameKey="name"
+                                                    innerRadius={88}
+                                                    outerRadius={140}
+                                                    stroke="#fff"
+                                                    strokeWidth={2}
+                                                >
+                                                    {slices.map((s, i) => (
+                                                        <Cell key={i} fill={s.color} />
+                                                    ))}
+                                                </Pie>
+                                            </PieChart>
+                                        </ResponsiveContainer>
+                                    </div>
+                                    <div className="text-sm text-center space-y-1">
+                                        {slices.map((s) => (
+                                            <div key={s.name} className="text-slate-700">
+                                                <span className="inline-block w-2.5 h-2.5 rounded-full ml-1 align-middle" style={{ background: s.color }} />
+                                                {s.name}: {fa(s.value)}
+                                                <span className="text-slate-400"> ({fa(Math.round((s.value / total) * 1000) / 10)}٪)</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            );
+                        })()}
+                    </div>
+                </div>
+            )}
+
+            {zoom && (
+                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setZoom(null)}>
+                    <div className="bg-white rounded-lg p-4 w-full max-w-3xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex justify-between mb-2">
+                            <h4 className="font-medium">{zoom.title}</h4>
+                            <button type="button" onClick={() => setZoom(null)}>
+                                بستن
+                            </button>
+                        </div>
+                        <BarBlock title="" items={zoom.items} valueKey={zoom.valueKey} />
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+export default FreightOpsDashboardTab;

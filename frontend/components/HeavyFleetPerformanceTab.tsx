@@ -465,12 +465,16 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                         calls?: number;
                                         skipped?: string;
                                         error?: string;
+                                        incomplete?: boolean;
                                     }) => {
                                         const name = r.periodName || '';
-                                        if (r.skipped === 'already') return `${name}: از قبل بود`;
+                                        if (r.skipped === 'already') return `${name}: کامل بود`;
                                         if (r.skipped === 'quota') return `${name}: سقف فراخوان`;
                                         if (r.error) return `${name}: ${r.error}`;
-                                        return `${name}: تعمیر ${fa(r.costs)} · حادثه ${fa(r.incidents)} · فراخوان ${fa(r.calls)}`;
+                                        if (r.incomplete) {
+                                            return `${name}: ناقص — تعمیر ${fa(r.costs)} · حادثه ${fa(r.incidents)} · ادامه در همگام‌سازی بعد`;
+                                        }
+                                        return `${name}: کامل — تعمیر ${fa(r.costs)} · حادثه ${fa(r.incidents)} · فراخوان ${fa(r.calls)}`;
                                     }
                                 );
                                 setSyncMsg(

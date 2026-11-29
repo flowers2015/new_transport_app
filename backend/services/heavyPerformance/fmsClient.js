@@ -88,13 +88,22 @@ async function fmsGet(path, params) {
   return body;
 }
 
+function groupKey(group) {
+  return [...group].sort().join(',');
+}
+
 async function fetchAllPages(path, params, callState) {
   const items = [];
   let page = 1;
   const pageSize = Math.min(20, Number(process.env.FMS_PAGE_SIZE || 20));
   const maxCalls = callState?.max ?? Number(process.env.FMS_MAX_CALLS_PER_SYNC || 80);
   let calls = 0;
-  while ((callState ? callState.used : calls) < maxCalls) {
+  let incomplete = false;
+  while (true) {
+    if ((callState ? callState.used : calls) >= maxCalls) {
+      incomplete = true;
+      break;
+    }
     const body = await fmsGet(path, { ...params, page, pageSize });
     calls += 1;
     if (callState) callState.used += 1;
@@ -104,7 +113,7 @@ async function fetchAllPages(path, params, callState) {
     if (page >= totalPages || batch.length === 0) break;
     page += 1;
   }
-  return { items, calls };
+  return { items, calls, incomplete };
 }
 
 function chunk(arr, size) {
@@ -113,36 +122,57 @@ function chunk(arr, size) {
   return out;
 }
 
-async function fetchBatched(path, extraParams, plates, callState) {
-  if (!plates.length) return { items: [], calls: 0 };
+async function fetchBatched(path, extraParams, plates, callState, { skipKeys, onGroup } = {}) {
+  if (!plates.length) return { items: [], calls: 0, incomplete: false, groupsTotal: 0, groupsDone: 0 };
   const batchSize = Math.min(40, Number(process.env.FMS_PLATE_BATCH || 40));
   const unique = [...new Set(plates.map(toFmsPlate).filter(Boolean))];
+  const groups = chunk(unique, batchSize);
+  const skip = skipKeys instanceof Set ? skipKeys : new Set();
   const items = [];
   let calls = 0;
-  for (const group of chunk(unique, batchSize)) {
-    if (callState && callState.used >= callState.max) break;
+  let groupsDone = 0;
+  let incomplete = false;
+  for (const group of groups) {
+    const key = groupKey(group);
+    if (skip.has(key)) {
+      groupsDone += 1;
+      continue;
+    }
+    if (callState && callState.used >= callState.max) {
+      incomplete = true;
+      break;
+    }
     const part = await fetchAllPages(path, { ...extraParams, plates: group.join(',') }, callState);
     items.push(...part.items);
     calls += part.calls;
+    if (typeof onGroup === 'function') await onGroup(key, part.items);
+    groupsDone += 1;
+    if (part.incomplete) {
+      incomplete = true;
+      break;
+    }
   }
-  return { items, calls };
+  if (groupsDone < groups.length) incomplete = true;
+  return { items, calls, incomplete, groupsTotal: groups.length, groupsDone };
 }
 
-async function fetchVehicleCosts({ plates, startDate, endDate, callState }) {
+async function fetchVehicleCosts({ plates, startDate, endDate, callState, skipKeys, onGroup }) {
   return fetchBatched(
     '/external-api/v1/vehicle-costs',
     { startDate, endDate, costType: 'all' },
     plates,
-    callState
+    callState,
+    { skipKeys, onGroup }
   );
 }
 
-async function fetchIncidents({ plates, startDate, endDate, callState }) {
+async function fetchIncidents({ plates, startDate, endDate, callState, skipKeys, onGroup }) {
   return fetchBatched(
     '/external-api/v1/fleet-incidents',
     { startDate, endDate, status: 'all' },
     plates,
-    callState
+    callState,
+    { skipKeys, onGroup }
   );
 }
 
@@ -156,4 +186,6 @@ module.exports = {
   toGregorianYmd,
   fetchVehicleCosts,
   fetchIncidents,
+  groupKey,
+  chunk,
 };

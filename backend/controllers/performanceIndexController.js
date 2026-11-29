@@ -924,30 +924,16 @@ async function getDispatchLineStats(req, res) {
       WHERE fa.status = 'Finalized'
         AND COALESCE(fa.finance_disposition, '') <> 'rejected'
         AND fa.assignment_type IS NOT NULL
+        AND fa.assignment_finalized_at IS NOT NULL
         AND (
-          (
-            fa.assignment_finalized_at IS NOT NULL
-            AND fa.assignment_finalized_at >= $1
-            AND fa.assignment_finalized_at <= $2
-          )
-          OR (
-            fa.assignment_finalized_at IS NULL
-            AND (
-              (CAST(fa.loading_date AS TEXT) >= $3 AND CAST(fa.loading_date AS TEXT) <= $4)
-              OR (CAST(fa.loading_date AS TEXT) >= $5 AND CAST(fa.loading_date AS TEXT) <= $6)
-            )
-          )
-        )
+          SELECT MIN(da.created_at)
+          FROM dispatch_assignments da
+          WHERE da.freight_announcement_id = fa.id
+            AND (da.is_cancelled IS NULL OR da.is_cancelled = FALSE)
+        ) BETWEEN $1 AND $2
       GROUP BY fa.line_type, fa.assignment_type
       `,
-      [
-        startDate.toISOString(),
-        endDate.toISOString(),
-        startJalali,
-        endJalali,
-        startJalali.replace(/\//g, '-'),
-        endJalali.replace(/\//g, '-'),
-      ]
+      [startDate.toISOString(), endDate.toISOString()]
     );
 
     const bucket = {};
@@ -979,19 +965,17 @@ async function getDispatchLineStats(req, res) {
     const lines = DISPATCH_LINE_DEFS.map((def) => {
       const row = bucket[def.key];
       const totalAssignments = row.companyCount + row.personalCount;
-      const personalToCompanyPercent =
-        row.companyCount > 0
-          ? Math.round((row.personalCount / row.companyCount) * 1000) / 10
-          : row.personalCount > 0
-            ? null
-            : 0;
+      const personalToTotalPercent =
+        totalAssignments > 0
+          ? Math.round((row.personalCount / totalAssignments) * 1000) / 10
+          : 0;
       return {
         lineKey: row.lineKey,
         lineLabel: row.lineLabel,
         totalAssignments,
         personalCount: row.personalCount,
         companyCount: row.companyCount,
-        personalToCompanyPercent,
+        personalToTotalPercent,
         personalFreightSum: Math.round(row.personalFreightSum),
       };
     });
@@ -1006,12 +990,10 @@ async function getDispatchLineStats(req, res) {
       },
       { totalAssignments: 0, personalCount: 0, companyCount: 0, personalFreightSum: 0 }
     );
-    totals.personalToCompanyPercent =
-      totals.companyCount > 0
-        ? Math.round((totals.personalCount / totals.companyCount) * 1000) / 10
-        : totals.personalCount > 0
-          ? null
-          : 0;
+    totals.personalToTotalPercent =
+      totals.totalAssignments > 0
+        ? Math.round((totals.personalCount / totals.totalAssignments) * 1000) / 10
+        : 0;
 
     res.json({
       fromJalali: startJalali,

@@ -7968,17 +7968,39 @@ async function getRepresentativeStatistics(req, res) {
       .filter(Boolean);
 
     let availableProvinces = [];
+    const cityToProvince = new Map();
     try {
       const provinceRows = await pool.query(`
-        SELECT DISTINCT TRIM(province) AS province
+        SELECT TRIM(city) AS city, TRIM(province) AS province
         FROM dispatch_routes
-        WHERE province IS NOT NULL AND TRIM(province) <> ''
-        ORDER BY 1
+        WHERE city IS NOT NULL AND TRIM(city) <> ''
+          AND province IS NOT NULL AND TRIM(province) <> ''
       `);
-      availableProvinces = provinceRows.rows.map((r) => r.province).filter(Boolean);
+      for (const r of provinceRows.rows) {
+        if (!cityToProvince.has(r.city)) cityToProvince.set(r.city, r.province);
+      }
+      availableProvinces = [...new Set(provinceRows.rows.map((r) => r.province).filter(Boolean))];
     } catch (e) {
       console.warn('⚠️ [RepresentativeStatistics] Could not load provinces:', e?.message);
     }
+    const provinceCache = new Map();
+    const provinceOf = (city) => {
+      const c = String(city || '').trim();
+      if (!c) return 'نامشخص';
+      if (provinceCache.has(c)) return provinceCache.get(c);
+      let found = cityToProvince.get(c) || null;
+      if (!found) {
+        for (const [k, p] of cityToProvince) {
+          if (c.startsWith(k) || k.startsWith(c)) {
+            found = p;
+            break;
+          }
+        }
+      }
+      const out = found || 'نامشخص';
+      provinceCache.set(c, out);
+      return out;
+    };
 
     let availableVehicleTypes = [];
     try {
@@ -8007,18 +8029,7 @@ async function getRepresentativeStatistics(req, res) {
         COALESCE(fd.freight_cost, 0)::float AS destination_freight_cost,
         COALESCE(fd.sort_order, 999999) AS sort_order,
         fd.created_at AS dest_created_at,
-        LOWER(COALESCE(NULLIF(TRIM(fd.representative_type), ''), NULLIF(TRIM(fa.representative_type), ''), 'agent')) AS representative_type,
-        (
-          SELECT dr.province
-          FROM dispatch_routes dr
-          WHERE TRIM(dr.city) = TRIM(fd.city)
-             OR TRIM(fd.city) ILIKE TRIM(dr.city) || '%'
-             OR TRIM(dr.city) ILIKE TRIM(fd.city) || '%'
-          ORDER BY
-            CASE WHEN TRIM(dr.city) = TRIM(fd.city) THEN 0 ELSE 1 END,
-            dr.id ASC
-          LIMIT 1
-        ) AS province
+        LOWER(COALESCE(NULLIF(TRIM(fd.representative_type), ''), NULLIF(TRIM(fa.representative_type), ''), 'agent')) AS representative_type
       FROM freight_announcements fa
       INNER JOIN freight_destinations fd ON fd.freight_announcement_id = fa.id
       WHERE fa.status = 'Finalized'
@@ -8026,9 +8037,26 @@ async function getRepresentativeStatistics(req, res) {
         AND fa.assignment_type IS NOT NULL
         AND fd.city IS NOT NULL
         AND TRIM(fd.city) <> ''
+        AND (
+          (
+            fa.assignment_finalized_at IS NOT NULL
+            AND fa.assignment_finalized_at >= $1::timestamptz
+            AND fa.assignment_finalized_at <= $2::timestamptz
+          )
+          OR (
+            fa.assignment_finalized_at IS NULL
+            AND LEFT(REPLACE(CAST(fa.loading_date AS TEXT), '-', '/'), 10) >= $3
+            AND LEFT(REPLACE(CAST(fa.loading_date AS TEXT), '-', '/'), 10) <= $4
+          )
+        )
     `;
 
-    const { rows } = await pool.query(query);
+    const { rows } = await pool.query(query, [
+      rangeStart.toISOString(),
+      rangeEnd.toISOString(),
+      startJalali,
+      endJalali,
+    ]);
 
     const normalizeLineKey = (lt) => {
       const s = String(lt || '');
@@ -8116,7 +8144,7 @@ async function getRepresentativeStatistics(req, res) {
         sort_order: Number(row.sort_order) || 999999,
         dest_created_at: row.dest_created_at ? new Date(row.dest_created_at).getTime() : 0,
         representative_type: row.representative_type,
-        province: row.province || 'نامشخص',
+        province: provinceOf(row.city),
       });
     }
 
