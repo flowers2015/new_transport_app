@@ -402,11 +402,17 @@ function cityMatchKey(s) {
   return toEnDigits(s)
     .replace(/ي/g, 'ی')
     .replace(/ك/g, 'ک')
+    .replace(/آ|أ|إ|ٱ/g, 'ا')
     .replace(/[()،,]/g, ' ')
+    .replace(/شهرستان/g, ' ')
     .replace(/‌/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+}
+
+function cityCompactKey(s) {
+  return cityMatchKey(s).replace(/\s+/g, '');
 }
 
 function citiesLooselyMatch(a, b) {
@@ -414,10 +420,34 @@ function citiesLooselyMatch(a, b) {
   const y = cityMatchKey(b);
   if (!x || !y) return false;
   if (x === y) return true;
+  const xc = cityCompactKey(a);
+  const yc = cityCompactKey(b);
+  if (xc && yc && xc === yc) return true;
+  if (xc.length >= 3 && yc.length >= 3 && (xc.includes(yc) || yc.includes(xc))) return true;
   if (x.includes(y) || y.includes(x)) return true;
   const xt = x.split(' ').filter((t) => t.length >= 2);
   const yt = y.split(' ').filter((t) => t.length >= 2);
   return xt.some((t) => yt.includes(t));
+}
+
+function pickBestCityRoute(routeRows, city) {
+  let best = null;
+  for (const rt of routeRows) {
+    if (!citiesLooselyMatch(rt.city, city)) continue;
+    const raw =
+      rt.expected_days != null && String(rt.expected_days).trim() !== ''
+        ? String(rt.expected_days).trim()
+        : null;
+    const days = parseMissionDays(raw);
+    const km = Number(rt.round_trip_km) || 0;
+    const active = rt.is_active !== false;
+    const score =
+      (days != null ? 8 : raw ? 4 : 0) + (active ? 2 : 0) + (km > 0 ? 1 : 0);
+    if (!best || score > best.score || (score === best.score && km > best.km)) {
+      best = { days, raw, km, score, city: rt.city };
+    }
+  }
+  return best;
 }
 
 function tourStartIsoForItem(it) {
@@ -756,34 +786,17 @@ async function attachDestinationsAndMissionDays(items) {
   try {
     const rr = await pool.query(
       `
-      SELECT city, expected_days, round_trip_km, is_active
+      SELECT city, expected_days::TEXT AS expected_days, round_trip_km, is_active
       FROM dispatch_routes
-      WHERE expected_days IS NOT NULL
-        AND TRIM(expected_days::text) <> ''
       `
     );
     routeRows = rr.rows;
-  } catch (_) {
+  } catch (e) {
+    console.error('❌ [open-freight-tours] خواندن جدول مدیریت شهرها (dispatch_routes):', e.message);
     routeRows = [];
   }
 
-  const missionMap = new Map();
-  for (const it of items) {
-    if (String(it.announcementId).startsWith('gps:')) continue;
-    const id = String(it.announcementId);
-    const dests = destMap.get(id) || [];
-    const lastDest = dests.length ? dests[dests.length - 1] : null;
-    if (!lastDest?.city) continue;
-    for (const rt of routeRows) {
-      if (!citiesLooselyMatch(rt.city, lastDest.city)) continue;
-      const days = parseMissionDays(rt.expected_days);
-      if (days == null) continue;
-      if (rt.is_active === false) continue;
-      missionMap.set(id, days);
-      break;
-    }
-  }
-
+  let missionFilled = 0;
   for (const it of items) {
     if (String(it.announcementId).startsWith('gps:')) continue;
     const dests = destMap.get(String(it.announcementId)) || [];
@@ -798,8 +811,32 @@ async function attachDestinationsAndMissionDays(items) {
         })
         .filter(Boolean)
         .join(' · ') || '—';
-    it.approvedMissionDays = missionMap.get(String(it.announcementId)) ?? null;
+
+    const lastDest = dests.length ? dests[dests.length - 1] : null;
+    it.lastDestinationCity = lastDest?.city || null;
+
+    let found = lastDest?.city ? pickBestCityRoute(routeRows, lastDest.city) : null;
+    if (!found) {
+      let farthest = null;
+      for (const d of dests) {
+        if (!d.city) continue;
+        const hit = pickBestCityRoute(routeRows, d.city);
+        if (hit && (!farthest || hit.km > farthest.km)) farthest = hit;
+      }
+      found = farthest;
+    }
+
+    it.approvedMissionDays = found?.days ?? null;
+    it.approvedMissionDaysLabel = found?.raw || null;
+    it.approvedMissionRouteCity = found?.city || null;
+    if (it.approvedMissionDays != null || it.approvedMissionDaysLabel) missionFilled += 1;
   }
+
+  console.log('📊 [open-freight-tours] مدت مصوب از مدیریت شهرها', {
+    routes: routeRows.length,
+    announcements: ids.length,
+    filled: missionFilled,
+  });
 }
 
 async function fetchGpsOnlyOpenRows(vehicleCodesWithAnn) {
@@ -1492,7 +1529,7 @@ async function getOpenFreightTours(req, res) {
         'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج بارگیری. پایان = برگشت ستاد بعد از مقصد — سفر بعدی قاطی نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
-        'روز مصوب: فقط expected_days مسیر dispatch_routes برای آخرین مقصد اعلام‌بار (بدون مالی/محاسبه راننده).',
+        'روز مصوب: همان ستون روزهای مورد انتظار در مدیریت شهرها (جدول dispatch_routes) برای آخرین مقصد؛ اگر آن شهر نبود دورترین مقصد هم‌نام.',
         'پیمایش از شروع تور: اختلاف کیلومتر CAN لحظه‌ای و odo_start تور (در صورت نبود CAN — خط تیره).',
         'نوبت اعلام‌بار: فقط خواندن dispatch_queue_entries — ثبت نوبت دست نخورده.',
       ],

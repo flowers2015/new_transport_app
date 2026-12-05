@@ -24,6 +24,9 @@ type OpenTourRow = {
   vehiclePlate?: string | null;
   daysOpen?: number | null;
   approvedMissionDays?: number | null;
+  approvedMissionDaysLabel?: string | null;
+  lastDestinationCity?: string | null;
+  approvedMissionRouteCity?: string | null;
   daysOverApproved?: number | null;
   tourElapsedDays?: number | null;
   tourElapsedHours?: number | null;
@@ -619,7 +622,21 @@ const OpenFreightToursTab: React.FC = () => {
                   )}
                 </td>
                 <td className="p-2 border-l tabular-nums min-w-[88px]">
-                  <div>مصوب {fmtEn(r.approvedMissionDays, 1)} d</div>
+                  <div>
+                    مصوب{' '}
+                    {r.approvedMissionDays != null
+                      ? `${fmtEn(r.approvedMissionDays, 1)} d`
+                      : r.approvedMissionDaysLabel || '—'}
+                  </div>
+                  {r.lastDestinationCity ? (
+                    <div className="text-[10px] text-slate-500">
+                      آخرین مقصد: {r.lastDestinationCity}
+                      {r.approvedMissionRouteCity &&
+                      r.approvedMissionRouteCity !== r.lastDestinationCity
+                        ? ` ← ${r.approvedMissionRouteCity}`
+                        : ''}
+                    </div>
+                  ) : null}
                   <div>از تور {fmtEn(r.tourElapsedDays, 1)} d</div>
                   {r.missionDaysDelta != null ? (
                     <div
