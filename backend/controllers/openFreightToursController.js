@@ -11,6 +11,10 @@ const {
 } = require('../services/kingGpsClient');
 const { parseZoneEvents } = require('../services/gpsTourAnalyzer');
 const { extractOdometerReading, extractEngineRpm } = require('../services/gpsTelemetryProfile');
+const {
+  normalizeFreightAnnouncementStatus,
+  statusMatchesAny,
+} = require('../utils/freightEnums');
 
 const DRIVER_NAME_JOINS = `
   LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
@@ -21,8 +25,25 @@ const RESOLVED_DRIVER_NAME_SQL = `NULLIF(TRIM(COALESCE(
   fa.assigned_driver_name, d.name, pd.name
 )), '')`;
 
-const LIVE_STATUSES = ['Assigned', 'تخصیص یافته', 'InTransit', 'در حال حمل'];
-const ARCHIVE_STATUSES = ['Finalized', 'نهایی شده', 'InTransit', 'در حال حمل'];
+/** همان وضعیت‌های قابل‌نمایش پیگیری اعلام‌بار زنده (پیش از اتمام تخصیص) */
+const TRANSPORT_LIVE_BOARD_STATUSES = [
+  'PendingCompanyAssignment',
+  'PendingPersonalAssignment',
+  'Assigned',
+  'InTransit',
+];
+
+const TRANSPORT_LIVE_EXCLUDED_NORM = new Set([
+  'ChangeRequested',
+  'Finalized',
+  'Cancelled',
+  'Archived',
+  'Leftover',
+  'ReturnedToCreator',
+  'Draft',
+  'Rejected',
+  'ReAnnounced',
+]);
 
 function toTehranDisplay(input) {
   if (!input) return { jalali: null, time: null };
@@ -558,12 +579,47 @@ function tourClosedAtBase(item) {
   return false;
 }
 
-function isLiveBoardStatus(status) {
+/** منطق TransportLiveContainer + وضعیت‌های فارسی دیتابیس */
+function isOnTransportLiveBoard(status, assignmentFinalizedAt) {
+  if (assignmentFinalizedAt != null) return false;
+  const norm = normalizeFreightAnnouncementStatus(status);
+  if (TRANSPORT_LIVE_EXCLUDED_NORM.has(norm)) return false;
+  if (statusMatchesAny(status, TRANSPORT_LIVE_BOARD_STATUSES)) return true;
   const s = String(status || '');
-  if (LIVE_STATUSES.includes(s)) return true;
-  return /Assigned|InTransit|تخصیص یافته|در حال حمل|PendingCompanyAssignment|PendingPersonalAssignment/i.test(
-    s
-  );
+  return /انتظار.*تخصیص|تخصیص یافته|در حال حمل/i.test(s);
+}
+
+function isArchiveOpenCandidate(row) {
+  if (row.assignment_finalized_at == null) return false;
+  const norm = normalizeFreightAnnouncementStatus(row.status);
+  if (TRANSPORT_LIVE_EXCLUDED_NORM.has(norm)) return false;
+  return true;
+}
+
+function isPersonalAssignmentType(assignmentType) {
+  return /person|شخص/i.test(String(assignmentType || ''));
+}
+
+/** شرکتی: یک ردیف به ازای کد خودرو — جدیدترین تخصیص */
+function dedupeByVehicleCodeLatest(items) {
+  const byCode = new Map();
+  const noCode = [];
+  for (const it of items) {
+    const code = it.vehicleCode ? String(it.vehicleCode).trim() : '';
+    if (!code) {
+      noCode.push(it);
+      continue;
+    }
+    const prev = byCode.get(code);
+    if (!prev) {
+      byCode.set(code, it);
+      continue;
+    }
+    const ta = prev.sortAt ? new Date(prev.sortAt).getTime() : 0;
+    const tb = it.sortAt ? new Date(it.sortAt).getTime() : 0;
+    if (tb >= ta) byCode.set(code, it);
+  }
+  return [...byCode.values(), ...noCode];
 }
 
 /** تابلو زنده همیشه نمایش؛ آرشیو فقط اگر GPS هنوز به ستاد ختم نشده */
@@ -663,7 +719,8 @@ async function attachDestinationsAndMissionDays(items) {
   const destRes = await pool.query(
     `SELECT freight_announcement_id, city, representative_name, delivery_date, tonnage
      FROM freight_destinations
-     WHERE freight_announcement_id = ANY($1::varchar[])`,
+     WHERE freight_announcement_id = ANY($1::varchar[])
+     ORDER BY freight_announcement_id, id ASC`,
     [ids]
   );
   const destMap = new Map();
@@ -678,21 +735,6 @@ async function attachDestinationsAndMissionDays(items) {
     destMap.set(k, list);
   }
 
-  const missionRes = await pool.query(
-    `
-    SELECT fa.id, dc.approved_mission_days AS calc_mission_days
-    FROM freight_announcements fa
-    LEFT JOIN LATERAL (
-      SELECT approved_mission_days
-      FROM driver_calculations
-      WHERE announcement_id = fa.id
-      ORDER BY created_at DESC NULLS LAST
-      LIMIT 1
-    ) dc ON TRUE
-    WHERE fa.id = ANY($1::varchar[])
-    `,
-    [ids]
-  );
   let routeRows = [];
   try {
     const rr = await pool.query(
@@ -709,35 +751,20 @@ async function attachDestinationsAndMissionDays(items) {
   }
 
   const missionMap = new Map();
-  for (const r of missionRes.rows) {
-    missionMap.set(String(r.id), parseMissionDays(r.calc_mission_days));
-  }
   for (const it of items) {
     if (String(it.announcementId).startsWith('gps:')) continue;
     const id = String(it.announcementId);
-    if (missionMap.get(id) != null) continue;
     const dests = destMap.get(id) || [];
-    let bestDays = null;
-    let bestKm = -1;
-    let bestActive = false;
-    for (const d of dests) {
-      for (const rt of routeRows) {
-        if (!citiesLooselyMatch(rt.city, d.city)) continue;
-        const days = parseMissionDays(rt.expected_days);
-        if (days == null) continue;
-        const km = Number(rt.round_trip_km) || 0;
-        const active = rt.is_active !== false;
-        if (active && !bestActive) {
-          bestDays = days;
-          bestKm = km;
-          bestActive = true;
-        } else if (active === bestActive && km >= bestKm) {
-          bestDays = days;
-          bestKm = km;
-        }
-      }
+    const lastDest = dests.length ? dests[dests.length - 1] : null;
+    if (!lastDest?.city) continue;
+    for (const rt of routeRows) {
+      if (!citiesLooselyMatch(rt.city, lastDest.city)) continue;
+      const days = parseMissionDays(rt.expected_days);
+      if (days == null) continue;
+      if (rt.is_active === false) continue;
+      missionMap.set(id, days);
+      break;
     }
-    if (bestDays != null) missionMap.set(id, bestDays);
   }
 
   for (const it of items) {
@@ -1095,8 +1122,7 @@ async function getOpenFreightTours(req, res) {
         ORDER BY snap.created_at DESC
         LIMIT 1
       ) gs ON TRUE
-      WHERE fa.assigned_driver_id IS NOT NULL
-        AND fa.assigned_vehicle_id IS NOT NULL
+      WHERE fa.assigned_vehicle_id IS NOT NULL
         AND fa.status NOT IN (
           'Cancelled', 'لغو شده',
           'Archived', 'بایگانی شده',
@@ -1106,47 +1132,64 @@ async function getOpenFreightTours(req, res) {
           'Draft', 'پیش‌نویس',
           'Rejected', 'رد شده'
         )
+        AND (
+          (
+            fa.assignment_finalized_at IS NULL
+            AND fa.status NOT IN (
+              'Finalized', 'نهایی شده', 'تکمیل شده',
+              'ChangeRequested', 'درخواست تغییر'
+            )
+          )
+          OR fa.assignment_finalized_at IS NOT NULL
+        )
         ${lineClause}
       ORDER BY COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC
-      LIMIT 250
+      LIMIT 1200
       `,
       params
     );
 
     const now = Date.now();
     const items = [];
+    let skippedFleetScope = 0;
+    let skippedNoRowKind = 0;
+    let liveBoardRows = 0;
+    let archiveRows = 0;
 
     for (const row of rows) {
       const status = String(row.status || '');
-      const onLiveBoard = isLiveBoardStatus(status);
-      const finalized = row.assignment_finalized_at != null;
+      const onLiveBoard = isOnTransportLiveBoard(status, row.assignment_finalized_at);
       const hasGpsTour = row.tour_start != null;
 
       let rowKind = null;
       let openReason = '';
 
-      const personalAnn =
-        /person|شخص/i.test(String(row.assignment_type || ''));
-      if (fleetScope === 'company' && personalAnn) continue;
-      if (fleetScope === 'personal' && !personalAnn) continue;
+      const personalAnn = isPersonalAssignmentType(row.assignment_type);
+      if (fleetScope === 'company' && personalAnn) {
+        skippedFleetScope += 1;
+        continue;
+      }
+      if (fleetScope === 'personal' && !personalAnn) {
+        skippedFleetScope += 1;
+        continue;
+      }
 
       if (onLiveBoard) {
         rowKind = 'live_board';
+        liveBoardRows += 1;
         openReason =
-          'در پیگیری اعلام‌بار زنده (بار تخصیص شده؛ ممکن است شهری کم‌بار هم روی تابلو بماند)';
-      } else if (
-        fleetScope === 'company' &&
-        finalized &&
-        ARCHIVE_STATUSES.includes(status) &&
-        hasGpsTour &&
-        !isStaffComplex(row.end_hub)
-      ) {
+          'در پیگیری اعلام‌بار زنده (همان فیلتر تابلو: بدون اتمام تخصیص؛ وضعیت فارسی/انگلیسی)';
+      } else if (fleetScope !== 'personal' && isArchiveOpenCandidate(row)) {
         rowKind = 'archive_gps';
+        archiveRows += 1;
         openReason =
-          'اتمام تخصیص/آرشیو اعلام‌بار؛ تور GPS هنوز به مجتمع/انبار ستاد ختم نشده (بر اساس end_hub)';
+          'اتمام تخصیص — هنوز روی تابلو زنده نیست؛ اگر GPS به ستاد ختم نشده در مسیر/باز مانده';
       }
 
-      if (!rowKind) continue;
+      if (!rowKind) {
+        skippedNoRowKind += 1;
+        continue;
+      }
 
       const refDate =
         rowKind === 'archive_gps'
@@ -1249,6 +1292,14 @@ async function getOpenFreightTours(req, res) {
         liveGps: null,
       });
     }
+
+    const itemsBeforeDedupe = items.length;
+    let dedupedItems = items;
+    if (fleetScope === 'company') {
+      dedupedItems = dedupeByVehicleCodeLatest(items);
+    }
+    items.length = 0;
+    items.push(...dedupedItems);
 
     const vehicleCodesWithAnn = new Set(
       items.map((i) => i.vehicleCode).filter(Boolean).map(String)
@@ -1367,15 +1418,28 @@ async function getOpenFreightTours(req, res) {
       queueSummary,
       enRouteByLoading,
       kingEvents: kingEventsMeta,
+      boardMeta: {
+        sqlRows: rows.length,
+        builtRows: itemsBeforeDedupe,
+        afterVehicleDedupe: dedupedItems.length,
+        liveBoardCandidates: liveBoardRows,
+        archiveCandidates: archiveRows,
+        skippedFleetScope,
+        skippedNoRowKind,
+        operationalReturned: operationalItems.length,
+      },
       items: operationalItems,
       allItems: items,
       notes: [
-        `جدول (${fleetScope}): مبنای لیست = همان تابلو پیگیری اعلام‌بار زنده (تخصیص‌یافته/در حال حمل). آرشیو فقط اگر GPS هنوز به ستاد نرسیده.`,
+        `جدول (${fleetScope}): تابلو زنده = بدون assignment_finalized_at و وضعیت‌های انتظار تخصیص/تخصیص‌یافته/در حال حمل (فارسی و انگلیسی). آرشیو = اتمام تخصیص ولی تور هنوز به ستاد ختم نشده.`,
+        fleetScope === 'company'
+          ? 'شرکتی: برای هر کد خودرو فقط جدیدترین تخصیص بین لاین‌ها نمایش داده می‌شود.'
+          : 'شخصی: فقط assignment_type شخصی.',
         'نویز حصار: فقط انبار شخصی (امین‌زاده) شب — ورود/خروج زیر ۳ دقیقه حذف می‌شود؛ شیفت شب ستاد دست نخورده.',
         'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج بارگیری. پایان = برگشت ستاد بعد از مقصد — سفر بعدی قاطی نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
-        'روز مصوب: محاسبه راننده یا مسیر dispatch_routes؛ بیش‌مصوب = مدت از شروع تور (GPS) منهای مصوب.',
+        'روز مصوب: فقط expected_days مسیر dispatch_routes برای آخرین مقصد اعلام‌بار (بدون مالی/محاسبه راننده).',
         'پیمایش از شروع تور: اختلاف کیلومتر CAN لحظه‌ای و odo_start تور (در صورت نبود CAN — خط تیره).',
         'نوبت اعلام‌بار: فقط خواندن dispatch_queue_entries — ثبت نوبت دست نخورده.',
       ],
