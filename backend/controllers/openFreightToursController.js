@@ -341,10 +341,10 @@ function inferTourWindows(markers, ctx = {}) {
   );
 
   let loadStay =
-    matchPlace.sort((a, b) => b.dur - a.dur)[0] ||
-    plantLong.sort((a, b) => b.dur - a.dur)[0] ||
-    typicalLong.sort((a, b) => b.dur - a.dur)[0] ||
-    typicalAny.sort((a, b) => b.dur - a.dur)[0] ||
+    matchPlace.sort((a, b) => a.inMs - b.inMs)[0] ||
+    plantLong.sort((a, b) => a.inMs - b.inMs)[0] ||
+    typicalLong.sort((a, b) => a.inMs - b.inMs)[0] ||
+    typicalAny.sort((a, b) => a.inMs - b.inMs)[0] ||
     lateLong.sort((a, b) => a.inMs - b.inMs)[0] ||
     null;
 
@@ -493,10 +493,13 @@ function citiesLooselyMatch(a, b) {
   return xt.some((t) => yt.includes(t));
 }
 
-function pickBestCityRoute(routeRows, city) {
+/** مثل ادمین/مالی: نام شهر جدول مسیرها باید با مقصد یکی باشد (نه شامل بودن) */
+function pickExactCityRoute(routeRows, city) {
+  const key = cityCompactKey(city);
+  if (!key) return null;
   let best = null;
   for (const rt of routeRows) {
-    if (!citiesLooselyMatch(rt.city, city)) continue;
+    if (cityCompactKey(rt.city) !== key) continue;
     const raw =
       rt.expected_days != null && String(rt.expected_days).trim() !== ''
         ? String(rt.expected_days).trim()
@@ -504,13 +507,38 @@ function pickBestCityRoute(routeRows, city) {
     const days = parseMissionDays(raw);
     const km = Number(rt.round_trip_km) || 0;
     const active = rt.is_active !== false;
-    const score =
-      (days != null ? 8 : raw ? 4 : 0) + (active ? 2 : 0) + (km > 0 ? 1 : 0);
+    const score = (days != null ? 8 : 0) + (active ? 2 : 0) + (km > 0 ? 1 : 0);
     if (!best || score > best.score || (score === best.score && km > best.km)) {
       best = { days, raw, km, score, city: rt.city };
     }
   }
   return best;
+}
+
+const LOCAL_STAFF_CITIES = [
+  'البرز',
+  'ورامین',
+  'کرج',
+  'فردیس',
+  'نظرآباد',
+  'گرمدره',
+  'ماهدشت',
+  'پاکدشت',
+  'پیشوا',
+  'شهرنوشیدنی',
+  'شهر نوشیدنی',
+];
+
+function isLocalStaffCity(city) {
+  const key = cityCompactKey(city);
+  if (!key) return false;
+  return LOCAL_STAFF_CITIES.some((c) => cityCompactKey(c) === key);
+}
+
+function isLocalStaffOnlyDests(dests) {
+  const list = (dests || []).filter((d) => (d.city || '').trim());
+  if (!list.length) return false;
+  return list.every((d) => isLocalStaffCity(d.city));
 }
 
 function tourStartIsoForItem(it) {
@@ -660,7 +688,8 @@ async function loadActiveGpsResources(codes) {
 }
 
 function tourClosedAtBase(item) {
-  const moving = item.liveGps?.moving || (item.liveGps?.speed != null && item.liveGps.speed > 5);
+  const speed = item.liveGps?.speed;
+  const moving = speed != null && speed > 15;
   if (item.liveGps?.atStaffDepot && !moving) return true;
   const endHub = item.gpsTour?.endHub || item.warehouseGps?.tourEnd?.zone;
   if (item.gpsTour?.endedAtStaff) return true;
@@ -725,11 +754,30 @@ function isOperationalOpenTour(item) {
   const st = String(item.status || '');
   if (st.includes('Delivered') || st.includes('تحویل شده')) return false;
   if (tourClosedAtBase(item)) return false;
+  if (isLocalStaffOnlyDests(item.destinations)) return false;
   const loading = item.warehouseLoading?.status === 'in_progress';
-  if (item.liveGps?.atStaffDepot && !item.liveGps?.moving && !loading) return false;
+  const speed = item.liveGps?.speed;
+  const creeping = speed == null || speed <= 15;
+  if (item.liveGps?.atStaffDepot && creeping && !loading) return false;
   if (item.rowKind === 'live_board') return true;
   if (item.rowKind === 'gps_only' || item.rowKind === 'archive_gps') return true;
   return false;
+}
+
+function assessLoadTimeGap(item) {
+  const entryIso = item.warehouseGps?.entry?.iso;
+  const exitIso = item.warehouseGps?.exit?.iso || item.gpsTour?.tourStart;
+  if (!entryIso || !exitIso) return null;
+  const a = new Date(entryIso).getTime();
+  const b = new Date(exitIso).getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  const days = Math.abs(b - a) / 86400000;
+  if (days <= 2) return null;
+  return {
+    code: 'load_exit_gap',
+    days: Math.round(days * 10) / 10,
+    message: `ورود محل بارگیری تا خروج/شروع تور ${Math.round(days * 10) / 10} روز فاصله دارد — کاندید بررسی (معمولاً حصار غلط)`,
+  };
 }
 
 /** تخصیص شده ولی در ستاد بدون بارگیری/حرکت — باید راه بیفتد */
@@ -875,12 +923,12 @@ async function attachDestinationsAndMissionDays(items) {
     const lastDest = dests.length ? dests[dests.length - 1] : null;
     it.lastDestinationCity = lastDest?.city || null;
 
-    let found = lastDest?.city ? pickBestCityRoute(routeRows, lastDest.city) : null;
+    let found = lastDest?.city ? pickExactCityRoute(routeRows, lastDest.city) : null;
     if (found?.days == null) {
       let farthest = null;
       for (const d of dests) {
         if (!d.city) continue;
-        const hit = pickBestCityRoute(routeRows, d.city);
+        const hit = pickExactCityRoute(routeRows, d.city);
         if (hit?.days != null && (!farthest || hit.km > farthest.km)) farthest = hit;
       }
       if (farthest) found = farthest;
@@ -892,7 +940,7 @@ async function attachDestinationsAndMissionDays(items) {
     if (it.approvedMissionDays != null) missionFilled += 1;
   }
 
-  console.log('📊 [open-freight-tours] مدت مصوب از مدیریت شهرها', {
+  console.log('📊 [open-freight-tours] مدت مصوب = روزهای مورد انتظار مدیریت شهرها', {
     routes: routeRows.length,
     announcements: ids.length,
     filled: missionFilled,
@@ -1027,7 +1075,7 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
         atStaffDepot: isHqReturnOrWorkshop(zone),
         speed,
         statusLabel,
-        moving: speed > 5,
+        moving: speed > 15,
         lat,
         lng,
         temp1,
@@ -1256,7 +1304,7 @@ async function getOpenFreightTours(req, res) {
           'ChangeRequested', 'درخواست تغییر'
         )`;
 
-    const companyLatestSql = `
+    const companyLiveSql = `
       SELECT DISTINCT ON (TRIM(v.vehicle_code::text))
         ${selectCols}
       FROM freight_announcements fa
@@ -1266,10 +1314,12 @@ async function getOpenFreightTours(req, res) {
        AND TRIM(COALESCE(v.vehicle_code::text, '')) <> ''
       ${gpsSnapJoin}
       WHERE ${deadStatusSql}
+        AND fa.assignment_finalized_at IS NULL
+        AND fa.status NOT IN ('Finalized', 'نهایی شده', 'تکمیل شده')
         ${lineClause}
       ORDER BY
         TRIM(v.vehicle_code::text),
-        COALESCE(${assignedAtSql}, fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC NULLS LAST
+        COALESCE(${assignedAtSql}, fa.updated_at, fa.created_at) DESC NULLS LAST
     `;
 
     const personalLiveSql = `
@@ -1293,7 +1343,7 @@ async function getOpenFreightTours(req, res) {
     `;
 
     const { rows } = await pool.query(
-      fleetScope === 'personal' ? personalLiveSql : companyLatestSql,
+      fleetScope === 'personal' ? personalLiveSql : companyLiveSql,
       params
     );
 
@@ -1327,17 +1377,12 @@ async function getOpenFreightTours(req, res) {
         liveBoardRows += 1;
         openReason =
           'در پیگیری اعلام‌بار زنده (همان فیلتر تابلو: بدون اتمام تخصیص؛ وضعیت فارسی/انگلیسی)';
-      } else if (fleetScope !== 'personal' && isArchiveOpenCandidate(row)) {
-        rowKind = 'archive_gps';
-        archiveRows += 1;
-        openReason =
-          'اتمام تخصیص — هنوز روی تابلو زنده نیست؛ اگر GPS به ستاد ختم نشده در مسیر/باز مانده';
-      }
-
-      if (!rowKind) {
+      } else {
         skippedNoRowKind += 1;
         continue;
       }
+
+      if (!rowKind) continue;
 
       const refDate =
         rowKind === 'archive_gps'
@@ -1515,6 +1560,7 @@ async function getOpenFreightTours(req, res) {
     attachTourMetrics(items, now);
 
     for (const it of items) {
+      it.dataReview = assessLoadTimeGap(it);
       it.operationalOpen = isOperationalOpenTour(it);
       it.enRoute = it.operationalOpen;
       it.departureAlert = assessDepartureAlert(it);
@@ -1547,6 +1593,7 @@ async function getOpenFreightTours(req, res) {
       ).length,
       tempDrop: operationalItems.filter((i) => i.liveGps?.fridgeAlert).length,
       queueTotal: queueSummary.total,
+      needsReview: operationalItems.filter((i) => i.dataReview).length,
     };
 
     const enRouteByLoading = [
@@ -1589,15 +1636,16 @@ async function getOpenFreightTours(req, res) {
       items: operationalItems,
       allItems: items,
       notes: [
-        `جدول (${fleetScope}): خواندن جدا از کارتابل — خودروهای ناوگان شرکتی با آخرین تخصیص روی تابلو زنده یا آرشیو باز.`,
+        `جدول (${fleetScope}): قطعیت لیست = پیگیری اعلام‌بار زنده (بدون اتمام تخصیص). هر کد خودرو یک ردیف = آخرین تخصیص روی همان تابلو.`,
         fleetScope === 'company'
-          ? 'شرکتی: نوع تخصیص شخصی/شرکتی فیلتر نمی‌شود؛ ملاک کد خودرو در جدول ناوگان شرکتی است. هر کد یک ردیف (آخرین تخصیص بین لاین‌ها). آرشیو نهایی‌شده فقط اگر تور به ستاد نرسیده.'
+          ? 'شرکتی: ناوگان با کد خودرو روی تابلو زنده. مقصد فقط‌ستادی (البرز/ورامین/…) و توقف در انبار/تعمیرگاه ستاد نمی‌آید.'
           : 'شخصی: فقط assignment_type شخصی روی تابلو زنده.',
         'نویز حصار: فقط انبار شخصی (امین‌زاده) شب — ورود/خروج زیر ۳ دقیقه حذف می‌شود؛ شیفت شب ستاد دست نخورده.',
         'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج بارگیری. پایان = برگشت ستاد بعد از مقصد — سفر بعدی قاطی نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
-        'روز مصوب: عدد روزهای مورد انتظار مدیریت شهرها برای آخرین مقصد؛ مقایسه با مدت واقعی از شروع تور (خروج محل بارگیری). متن بدون عدد (مثل مصوب ترابری نیست) استفاده نمی‌شود.',
+        'مدت مصوب = ستون روزهای مورد انتظار همان ردیف شهر در مدیریت مسیرها (خواندن از دیتابیس، تطبیق دقیق نام شهر آخرین مقصد).',
+        'اگر ورود محل بارگیری تا خروج/شروع تور بیش از ۲ روز فاصله داشته باشد ردیف کاندید بررسی است.',
         'ساعت حصار King به‌صورت UTC خوانده و به تهران (UTC+03:30) تبدیل می‌شود.',
         'اتمام تور: توقف در انبار مرکزی/پخش تهران/تعمیرگاه ستاد — این ردیف‌ها در جدول در مسیر نمی‌آیند.',
         'پیمایش از شروع تور: اختلاف کیلومتر CAN لحظه‌ای و odo_start تور (در صورت نبود CAN — خط تیره).',

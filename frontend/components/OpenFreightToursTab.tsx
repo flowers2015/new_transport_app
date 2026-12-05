@@ -40,6 +40,7 @@ type OpenTourRow = {
     message?: string;
     hoursAssignedOpen?: number | null;
   } | null;
+  dataReview?: { code?: string; days?: number; message?: string } | null;
   destinationsLabel?: string;
   rowKind?: string | null;
   warehouseLoading?: {
@@ -552,7 +553,9 @@ const OpenFreightToursTab: React.FC = () => {
                 className={`border-t align-top ${
                   r.departureAlert?.level === 'critical'
                     ? 'bg-red-50 hover:bg-red-100/80 ring-1 ring-inset ring-red-300'
-                    : 'hover:bg-slate-50/80'
+                    : r.dataReview
+                      ? 'bg-amber-50 hover:bg-amber-100/70'
+                      : 'hover:bg-slate-50/80'
                 }`}
               >
                 <td className="p-2 border-l font-medium">{lineLabel(r.lineType)}</td>
@@ -588,7 +591,14 @@ const OpenFreightToursTab: React.FC = () => {
                 <td className="p-2 border-l">
                   <TimeCell stack={r.warehouseLoading?.endedDisplay} />
                 </td>
-                <td className="p-2 border-l">{tourExitCell(r)}</td>
+                <td className="p-2 border-l">
+                  {tourExitCell(r)}
+                  {r.dataReview?.message ? (
+                    <div className="mt-1 text-[10px] font-medium text-amber-900 leading-snug">
+                      بررسی: {r.dataReview.message}
+                    </div>
+                  ) : null}
+                </td>
                 <td className="p-2 border-l tabular-nums">
                   {r.kmSinceTourStart != null ? (
                     <div>
