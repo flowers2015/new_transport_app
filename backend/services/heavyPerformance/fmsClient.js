@@ -176,6 +176,50 @@ async function fetchIncidents({ plates, startDate, endDate, callState, skipKeys,
   );
 }
 
+function unclearedPath() {
+  return (
+    String(process.env.FMS_UNCLEARED_ADMISSIONS_PATH || '').trim() ||
+    '/external-api/v1/repair-center-uncleared-admissions'
+  );
+}
+
+function defaultUnclearedDateRange() {
+  const end = new Date();
+  const start = new Date(end);
+  const days = Math.min(366, Math.max(30, Number(process.env.FMS_UNCLEARED_LOOKBACK_DAYS || 120)));
+  start.setUTCDate(start.getUTCDate() - days);
+  const fmt = (d) => d.toISOString().slice(0, 10);
+  return { startDate: fmt(start), endDate: fmt(end) };
+}
+
+/**
+ * پذیرش باز (ورود بدون ترخیص) — مسیر از env؛ پارامترها مثل vehicle-costs (plates + بازه)
+ */
+async function fetchUnclearedAdmissionsBatched(plates, callState) {
+  const path = unclearedPath();
+  const range = defaultUnclearedDateRange();
+  const extra = { ...range };
+  const statusParam = String(process.env.FMS_UNCLEARED_STATUS_PARAM || '').trim();
+  if (statusParam) extra.status = statusParam;
+
+  try {
+    const result = await fetchBatched(path, extra, plates, callState);
+    return { ...result, endpointPath: path, endpointMissing: false };
+  } catch (e) {
+    if (e.status === 404 || /یافت نشد/.test(String(e.message || ''))) {
+      return {
+        items: [],
+        calls: 0,
+        incomplete: false,
+        endpointMissing: true,
+        endpointError: e.message,
+        endpointPath: path,
+      };
+    }
+    throw e;
+  }
+}
+
 module.exports = {
   apiKey,
   normalizePlate,
@@ -186,6 +230,8 @@ module.exports = {
   toGregorianYmd,
   fetchVehicleCosts,
   fetchIncidents,
+  fetchUnclearedAdmissionsBatched,
+  unclearedPath,
   groupKey,
   chunk,
 };

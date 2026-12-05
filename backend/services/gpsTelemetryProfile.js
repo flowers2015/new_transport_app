@@ -1,0 +1,213 @@
+/**
+ * پروفایل تله‌متری بر اساس مدل GPS (بدون برند خودرو)
+ * BCE → can_odo | Teltonika 640/641 → io192 | Teltonika 920 → io16
+ */
+const MAX_ODO_KM = 3_000_000;
+
+function safeFloat(value, defaultValue = null) {
+  if (value === null || value === undefined || value === '') return defaultValue;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : defaultValue;
+}
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
+}
+
+/** مسافت تجمعی IO تلتونیکا: متر + overflow امضادار */
+function normalizeIoDistanceKm(raw) {
+  let n = safeFloat(raw);
+  if (n == null) return null;
+  if (n < 0) n = n >>> 0;
+  if (n <= 0) return null;
+  let km = n > 10_000 ? n / 1000 : n;
+  if (km <= 0 || km > MAX_ODO_KM) return null;
+  return round1(km);
+}
+
+function normalizeCanOdoKm(raw) {
+  const n = safeFloat(raw);
+  if (n == null || n <= 0 || n > MAX_ODO_KM) return null;
+  return round1(n);
+}
+
+function resolveGpsDeviceKind(gpsModelName) {
+  const n = String(gpsModelName || '').toLowerCase();
+  if (/bce|fm\s*blue/.test(n)) return 'bce';
+  if (/fmb\s*920|fmb920/.test(n)) return 'teltonika920';
+  if (/fmb\s*64[01]|fmb640|fmb641|teltonika/.test(n)) return 'teltonika640';
+  if (/fmb|fma/.test(n)) return 'teltonika640';
+  return 'unknown';
+}
+
+function realMileageLabelForKind(kind) {
+  if (kind === 'bce') return 'مسافت واقعی (CAN)';
+  if (kind === 'teltonika920') return 'مسافت واقعی (IO16)';
+  if (kind === 'teltonika640') return 'مسافت واقعی (IO192)';
+  return 'مسافت واقعی';
+}
+
+function odometerSourceLabel(source) {
+  if (!source) return 'ندارد';
+  if (source === 'can_odo') return 'CAN';
+  if (source === 'io192') return 'IO192';
+  if (source === 'io16') return 'IO16';
+  if (source === 'odo' || source === 'odor') return 'ODO';
+  if (source === 'io12') return 'IO12';
+  return String(source).toUpperCase();
+}
+
+function tryKey(params, key) {
+  if (!params) return null;
+  const raw = params[key];
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (key === 'can_odo') {
+    const km = normalizeCanOdoKm(raw);
+    return km != null ? { value: km, source: key } : null;
+  }
+  if (key === 'io192' || key === 'io16') {
+    const km = normalizeIoDistanceKm(raw);
+    return km != null ? { value: km, source: key } : null;
+  }
+  if (key === 'odo' || key === 'odor') {
+    const km = normalizeCanOdoKm(raw) ?? normalizeIoDistanceKm(raw);
+    return km != null ? { value: km, source: key } : null;
+  }
+  return null;
+}
+
+function extractOdometerReading(params, gpsModelName) {
+  if (!params || typeof params !== 'object') return { value: null, source: null };
+  const kind = resolveGpsDeviceKind(gpsModelName);
+  const order =
+    kind === 'bce'
+      ? ['can_odo', 'odo', 'odor']
+      : kind === 'teltonika920'
+        ? ['io16', 'io192', 'odo']
+        : kind === 'teltonika640'
+          ? ['io192', 'odo', 'odor']
+          : ['can_odo', 'io192', 'io16', 'odo', 'odor'];
+
+  for (const key of order) {
+    const hit = tryKey(params, key);
+    if (hit) return hit;
+  }
+  return { value: null, source: null };
+}
+
+function extractOdometerCan(params) {
+  if (!params || typeof params !== 'object') return null;
+  return normalizeCanOdoKm(params.can_odo);
+}
+
+function suggestTourMileageSelection(gpsModelName, tour) {
+  const kind = resolveGpsDeviceKind(gpsModelName);
+  const label = realMileageLabelForKind(kind);
+  if (kind === 'bce') {
+    if (tour?.mileageCan != null && Number(tour.mileageCan) > 0) {
+      return { source: 'can', mileage: Number(tour.mileageCan), labelFa: label };
+    }
+  } else if (kind === 'teltonika640' || kind === 'teltonika920') {
+    if (tour?.mileageGps != null && Number(tour.mileageGps) > 0) {
+      return { source: 'gps', mileage: Number(tour.mileageGps), labelFa: label };
+    }
+  }
+  if (tour?.mileageGps != null && Number(tour.mileageGps) > 0) {
+    return {
+      source: 'gps',
+      mileage: Number(tour.mileageGps),
+      labelFa: odometerSourceLabel(tour.odometerGpsSource) !== 'ندارد'
+        ? `مسافت واقعی (${odometerSourceLabel(tour.odometerGpsSource)})`
+        : label,
+    };
+  }
+  if (tour?.mileageCan != null && Number(tour.mileageCan) > 0) {
+    return { source: 'can', mileage: Number(tour.mileageCan), labelFa: 'مسافت واقعی (CAN)' };
+  }
+  const track = tour?.mileageGpsTrack ?? tour?.detailSummary?.mileageGpsTrack;
+  if (track != null && Number(track) > 0) {
+    return { source: 'track', mileage: Number(track), labelFa: 'مسافت مسیر' };
+  }
+  return { source: null, mileage: null, labelFa: null };
+}
+
+function extractLiveSpeed(params, locSpeed, gpsModelName) {
+  const kind = resolveGpsDeviceKind(gpsModelName);
+  const king = safeFloat(locSpeed, 0) || 0;
+  if (kind === 'bce') {
+    const ws = safeFloat(params?.wheel_speed);
+    if (ws != null && ws >= 0) return { value: ws, source: 'wheel_speed' };
+  }
+  if (kind === 'teltonika640' || kind === 'teltonika920') {
+    const io80 = safeFloat(params?.io80);
+    if (io80 != null && io80 >= 0) return { value: io80, source: 'io80' };
+  }
+  return { value: king, source: 'king_speed' };
+}
+
+function extractEngineRpm(params, gpsModelName) {
+  const kind = resolveGpsDeviceKind(gpsModelName);
+  if (kind === 'bce') return safeFloat(params?.can_taho);
+  if (kind === 'teltonika640' || kind === 'teltonika920') return safeFloat(params?.io88);
+  return safeFloat(params?.can_taho) ?? safeFloat(params?.io88);
+}
+
+function extractFuelTotal(params, gpsModelName) {
+  if (!params || typeof params !== 'object') return null;
+  const kind = resolveGpsDeviceKind(gpsModelName);
+  const keys =
+    kind === 'bce'
+      ? ['total_fuel', 'can_total_fuel', 'fuel_total']
+      : ['io86', 'total_fuel', 'can_total_fuel', 'fuel_total'];
+  for (const key of keys) {
+    const v = safeFloat(params[key]);
+    if (v != null && v >= 0) return round1(v);
+  }
+  return null;
+}
+
+function extractTankLevel(params, gpsModelName) {
+  if (!params || typeof params !== 'object') return null;
+  const kind = resolveGpsDeviceKind(gpsModelName);
+  const keys =
+    kind === 'bce' ? ['can_fls', 'fls', 'fuel_level'] : ['io87', 'can_fls', 'fls', 'fuel_level'];
+  for (const key of keys) {
+    const v = safeFloat(params[key]);
+    if (v != null && v >= 0 && v <= 100) return round1(v);
+  }
+  return null;
+}
+
+function modelCapabilities(gpsModelName) {
+  const kind = resolveGpsDeviceKind(gpsModelName);
+  const realLabel = realMileageLabelForKind(kind);
+  let hint = null;
+  if (kind === 'bce') hint = 'کیلومتر واقعی از CAN (can_odo).';
+  else if (kind === 'teltonika920') hint = 'کیلومتر واقعی از IO16 (نه CAN).';
+  else if (kind === 'teltonika640') hint = 'کیلومتر واقعی از IO192؛ اعداد منفی در King نرمال می‌شوند.';
+  return {
+    deviceKind: kind,
+    realMileageLabelFa: realLabel,
+    hasCanOdo: kind === 'bce',
+    hasIo192: kind === 'teltonika640',
+    hasIo16Odo: kind === 'teltonika920',
+    hint,
+  };
+}
+
+module.exports = {
+  MAX_ODO_KM,
+  resolveGpsDeviceKind,
+  realMileageLabelForKind,
+  odometerSourceLabel,
+  normalizeIoDistanceKm,
+  normalizeCanOdoKm,
+  extractOdometerReading,
+  extractOdometerCan,
+  suggestTourMileageSelection,
+  extractLiveSpeed,
+  extractEngineRpm,
+  extractFuelTotal,
+  extractTankLevel,
+  modelCapabilities,
+};

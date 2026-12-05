@@ -11,6 +11,14 @@ const {
   safeFloat,
   parseTime,
 } = require('../services/gpsTourAnalyzer');
+const {
+  modelCapabilities: gpsProfileCapabilities,
+  extractLiveSpeed,
+  extractEngineRpm,
+  realMileageLabelForKind,
+  resolveGpsDeviceKind,
+} = require('../services/gpsTelemetryProfile');
+const { queryUnclearedRepairs } = require('../services/fmsUnclearedAdmissions');
 
 function isGpsLiveEnabled() {
   const v = String(process.env.GPS_LIVE_ENABLED ?? process.env.GPS_FINANCE_ENABLED ?? 'true')
@@ -115,40 +123,61 @@ const DRIVER_NAME_JOINS = `
     LEFT JOIN personal_drivers pd ON pd.id::text = fa.assigned_driver_id::text`;
 
 function modelCapabilities(modelName) {
-  const n = String(modelName || '').toLowerCase();
-  const isFmb640 = /fmb\s*640/.test(n) && !/641/.test(n);
-  const isIoOdo = /fmb\s*920|fmb\s*202|fmb\s*641|fma202/.test(n);
-  const isBce = /bce|fm blue/.test(n);
+  const p = gpsProfileCapabilities(modelName);
   return {
     modelName: modelName || null,
-    hasCanLikely: isBce,
-    hasIoOdoLikely: isIoOdo || isBce,
-    hasNoOdoLikely: isFmb640,
-    hint: isFmb640
-      ? 'این دستگاه معمولاً شمارنده کیلومتر/سوخت CAN ندارد؛ کیلومتر از مسافت مسیر یا مصوب.'
-      : isIoOdo
-        ? 'کیلومتر اغلب از IO16؛ سوخت/موتور معمولاً ندارد.'
-        : isBce
-          ? 'با CAN معمولاً کیلومتر و سوخت/موتور کامل است.'
-          : null,
+    deviceKind: p.deviceKind,
+    realMileageLabelFa: p.realMileageLabelFa,
+    hasCanLikely: p.hasCanOdo,
+    hasIoOdoLikely: p.deviceKind !== 'bce',
+    hasNoOdoLikely: false,
+    hint: p.hint,
   };
 }
 
 function mapLiveLocation(imei, loc, resource) {
   const params = loc?.params && typeof loc.params === 'object' ? loc.params : {};
-  const speed = safeFloat(loc?.speed, 0) || 0;
-  const odo = extractOdometer(params);
-  const eng = extractEngineTemp(params);
-  const air = extractAirTemp(params);
+  const gpsModel = resource?.gps_model_name || null;
+  const kingSpeed = safeFloat(loc?.speed, 0) || 0;
+  const speedPick = extractLiveSpeed(params, kingSpeed, gpsModel);
+  const speed = speedPick.value ?? kingSpeed;
+  const odo = extractOdometer(params, gpsModel);
+  const eng = extractEngineTemp(params, gpsModel);
+  const air = extractAirTemp(params, gpsModel);
+  const rpm = extractEngineRpm(params, gpsModel);
+  const kind = resolveGpsDeviceKind(gpsModel);
+  const ignition =
+    kind === 'bce'
+      ? safeFloat(params.di5 ?? params.di7)
+      : safeFloat(params.io1 ?? params.io239);
   const groupName = loc?.group_name || loc?.group || null;
   const name = loc?.name || resource?.vehicle_code || null;
   const noSignal =
     /no\s*signal/i.test(String(groupName || '')) ||
     /حذف|حذف شده|deleted/i.test(String(name || ''));
 
+  const ignitionOn = ignition === 1 || ignition === true;
+  const engineHours =
+    kind === 'teltonika640' || kind === 'teltonika920'
+      ? safeFloat(params.io104 ?? params.engh)
+      : safeFloat(params.engh);
+  let statusLabel = 'توقف';
+  if (noSignal) statusLabel = 'آفلاین/بدون سیگنال';
+  else if (speed > 5) statusLabel = 'در حرکت';
+  else if (ignitionOn && rpm != null && rpm >= 350) statusLabel = 'توقف · موتور روشن';
+  else if (ignitionOn) statusLabel = 'توقف · سوییچ روشن';
+  else if (rpm != null && rpm >= 350) statusLabel = 'توقف · دور موتور';
+
   const alerts = [];
   if (speed > 105) alerts.push({ type: 'overspeed', label: 'سرعت غیرمجاز', value: speed });
   if (noSignal) alerts.push({ type: 'no_signal', label: 'بدون سیگنال / حذف', value: groupName || name });
+  if (speed <= 5 && rpm != null && rpm >= 350) {
+    alerts.push({
+      type: 'engine_idle',
+      label: 'توقف با موتور در حال کار',
+      value: `${Math.round(rpm)} rpm`,
+    });
+  }
   const lastEvent = String(loc?.last_event_desc || loc?.last_event || '').trim();
   if (/overspeed|سرعت|توقف|ورود|خروج/i.test(lastEvent)) {
     alerts.push({ type: 'event', label: 'آخرین رویداد', value: lastEvent });
@@ -159,7 +188,8 @@ function mapLiveLocation(imei, loc, resource) {
     name: name || 'ندارد',
     groupName: groupName || 'ندارد',
     moving: speed > 5,
-    statusLabel: noSignal ? 'آفلاین/بدون سیگنال' : speed > 5 ? 'در حرکت' : 'توقف',
+    statusLabel,
+    ignitionOn,
     lastEventDesc: lastEvent || 'ندارد',
     lastEventTime: loc?.dt_server || loc?.dt_tracker || loc?.time || null,
     lastEventDisplay: toTehranDisplay(loc?.dt_server || loc?.dt_tracker || loc?.time),
@@ -176,24 +206,27 @@ function mapLiveLocation(imei, loc, resource) {
     angle: safeFloat(loc?.angle ?? loc?.course),
     altitude: safeFloat(loc?.altitude),
     speed,
-    wheelSpeed: safeFloat(params.wheel_speed),
+    speedSource: speedPick.source,
+    wheelSpeed: kind === 'bce' ? safeFloat(params.wheel_speed) : safeFloat(params.io80),
+    engineRpm: rpm,
     gpslev: safeFloat(params.gpslev ?? loc?.gpslev),
     hdop: safeFloat(params.hdop ?? loc?.hdop),
     gsmlev: safeFloat(params.gsmlev ?? loc?.gsmlev),
     odometer: odo.value,
     odometerSource: odo.source,
     odometerSourceLabel: odometerSourceLabel(odo.source),
-    tankLevel: extractTankLevel(params),
-    fuelTotal: extractFuelTotal(params),
+    tankLevel: extractTankLevel(params, gpsModel),
+    fuelTotal: extractFuelTotal(params, gpsModel),
     fuelRate: safeFloat(params.fuel_rate),
     fuelLvl2: safeFloat(params.fuel_lvl2),
     engineTemp: eng.value,
-    engineHours: safeFloat(params.engh),
+    engineHours,
     engineLoad: safeFloat(params.eng_load),
-    canTaho: safeFloat(params.can_taho),
+    canTaho: rpm,
+    realMileageLabelFa: realMileageLabelForKind(kind),
     accPedal: safeFloat(params.acc_pedal),
     axleWeight: safeFloat(params.axle_wgt),
-    ignitionApprox: safeFloat(params.di1 ?? params.io239),
+    ignitionApprox: ignition ?? safeFloat(params.di1 ?? params.io239),
     airTemp: air.value,
     temp1: safeFloat(params.temp1),
     alerts,
@@ -1579,6 +1612,118 @@ async function lookupDriver(req, res) {
   }
 }
 
+function classifyFleetBucket(live) {
+  if (!live) return 'no_signal';
+  const speed = Number(live.speed) || 0;
+  const rpm = live.engineRpm != null ? Number(live.engineRpm) : Number(live.canTaho) || 0;
+  const noSig =
+    /no\s*signal|آفلاین|بدون سیگنال/i.test(String(live.statusLabel || '')) ||
+    /no\s*signal/i.test(String(live.groupName || ''));
+  if (noSig || live.lat == null || live.lng == null) return 'no_signal';
+  if (speed > 5) return 'moving';
+  if (live.ignitionOn || rpm >= 350) return 'idle_engine';
+  return 'stopped';
+}
+
+async function getFleetSnapshot(req, res) {
+  const t0 = Date.now();
+  try {
+    const { rows } = await pool.query(`
+      SELECT
+        r.vehicle_code,
+        r.plate_number,
+        r.imei,
+        r.asset_kind,
+        m.name AS gps_model_name,
+        v.brand,
+        COALESCE(v.current_vehicle_type, v.type) AS vehicle_type,
+        v.vehicle_tip
+      FROM gps_resources r
+      LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
+      LEFT JOIN vehicles v ON TRIM(v.vehicle_code::text) = TRIM(r.vehicle_code::text)
+      WHERE r.is_active = TRUE
+        AND r.imei IS NOT NULL
+        AND TRIM(r.imei) <> ''
+      ORDER BY r.vehicle_code, r.id
+    `);
+
+  const seenVehicleCodes = new Set();
+  const uniqueRows = [];
+  for (const row of rows) {
+    const codeKey = String(row.vehicle_code ?? '').trim();
+    if (codeKey) {
+      if (seenVehicleCodes.has(codeKey)) continue;
+      seenVehicleCodes.add(codeKey);
+    }
+    uniqueRows.push(row);
+  }
+
+    const vehicles = [];
+    const counts = { moving: 0, stopped: 0, idle_engine: 0, no_signal: 0, total: uniqueRows.length };
+
+    for (const row of uniqueRows) {
+      const imei = String(row.imei).trim();
+      let live = null;
+      try {
+        const locMap = await getLocations(imei);
+        if (locMap && !locMap.error && !locMap.plainText) {
+          const loc = locMap[imei] || locMap[String(imei)] || null;
+          if (loc) {
+            live = mapLiveLocation(imei, loc, row);
+          }
+        }
+      } catch (_) {
+        live = null;
+      }
+      const bucket = classifyFleetBucket(live);
+      counts[bucket] = (counts[bucket] || 0) + 1;
+      vehicles.push({
+        vehicleCode: row.vehicle_code,
+        plateNumber: row.plate_number,
+        imei,
+        assetKind: row.asset_kind,
+        gpsModelName: row.gps_model_name,
+        brand: row.brand || null,
+        vehicleType: row.vehicle_type || null,
+        vehicleTip: row.vehicle_tip || null,
+        statusBucket: bucket,
+        statusLabel: live?.statusLabel || 'بدون داده',
+        lat: live?.lat ?? null,
+        lng: live?.lng ?? null,
+        speed: live?.speed ?? null,
+        engineRpm: live?.engineRpm ?? live?.canTaho ?? null,
+        odometer: live?.odometer ?? null,
+        odometerSourceLabel: live?.odometerSourceLabel || null,
+        nearestZoneName: live?.nearestZoneName || null,
+        lastEventDesc: live?.lastEventDesc || null,
+        ignitionOn: live?.ignitionOn ?? null,
+      });
+    }
+
+    return res.json({
+      enabled: true,
+      fetchedAt: new Date().toISOString(),
+      fetchMs: Date.now() - t0,
+      counts,
+      vehicles,
+    });
+  } catch (err) {
+    console.error('❌ [gps-live] fleet-snapshot', err);
+    return res.status(500).json({ message: err?.message || 'خطا در دریافت ناوگان' });
+  }
+}
+
+async function getFmsUnclearedRepairs(req, res) {
+  try {
+    const force = ['1', 'true', 'yes'].includes(String(req.query.refresh || '').toLowerCase());
+    const data = await queryUnclearedRepairs({ forceRefresh: force });
+    return res.json(data);
+  } catch (err) {
+    console.error('❌ [gps-live] fms-uncleared', err);
+    return res.status(500).json({ message: err?.message || 'خطا در استعلام FMS' });
+  }
+}
+
 module.exports = {
   isGpsLiveEnabled,
   requireGpsLive,
@@ -1586,4 +1731,6 @@ module.exports = {
   searchDrivers,
   lookupVehicle,
   lookupDriver,
+  getFleetSnapshot,
+  getFmsUnclearedRepairs,
 };

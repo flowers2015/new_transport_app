@@ -147,19 +147,46 @@ function modeOf(nums) {
   return best;
 }
 
-async function getFreightOpsDashboard(req, res) {
-  try {
-    const range = parseRange(req.query);
-    if (range.error) return res.status(400).json({ message: range.error });
-    const { startDate, endDate, startJalali, endJalali } = range;
+function rangeFromPeriodDates(startJalali, endJalali) {
+  const [sy, sm, sd] = String(startJalali || '').replace(/-/g, '/').split('/');
+  const [ey, em, ed] = String(endJalali || '').replace(/-/g, '/').split('/');
+  return parseRange({
+    startYear: sy,
+    startMonth: sm,
+    startDay: sd,
+    endYear: ey,
+    endMonth: em,
+    endDay: ed,
+  });
+}
 
-    const client = await pool.connect();
-    let rows;
-    try {
-      await client.query('BEGIN');
-      await client.query(`SET LOCAL statement_timeout = '60000'`);
-      const q = await client.query(
-      `
+function isPersonalAssignment(type) {
+  const t = String(type || '').toLowerCase();
+  return t === 'personal' || t.includes('شخص');
+}
+
+async function fetchAnnouncementRows(client, startDate, endDate, archivePeriodId) {
+  const params = [startDate.toISOString(), endDate.toISOString()];
+  let dateSql = `AND assign.assigned_at >= $1 AND assign.assigned_at <= $2`;
+  if (archivePeriodId) {
+    params.push(archivePeriodId);
+    dateSql = `
+        AND (
+          (
+            assign.assigned_at >= $1 AND assign.assigned_at <= $2
+            AND (
+              LOWER(COALESCE(fa.assignment_type, '')) LIKE '%شخص%'
+              OR LOWER(COALESCE(fa.assignment_type, '')) = 'personal'
+            )
+          )
+          OR EXISTS (
+            SELECT 1 FROM driver_calculations dc
+            WHERE dc.announcement_id = fa.id AND dc.period_id = $3
+          )
+        )`;
+  }
+  const q = await client.query(
+    `
       SELECT
         fa.id,
         fa.announcement_code AS code,
@@ -171,6 +198,11 @@ async function getFreightOpsDashboard(req, res) {
           'نامشخص'
         ) AS vehicle_type,
         COALESCE(fa.total_freight_cost, 0)::float AS total_freight,
+        ${
+          archivePeriodId
+            ? `fin.total_cost::float AS archive_cost, fin.tour_cost::float AS archive_commission,`
+            : `NULL::float AS archive_cost, NULL::float AS archive_commission,`
+        }
         COALESCE(fa.carton_count, 0)::float AS carton_count,
         COALESCE(fa.cargo_value, 0)::float AS cargo_value,
         CAST(fa.loading_date AS TEXT) AS loading_date,
@@ -183,6 +215,17 @@ async function getFreightOpsDashboard(req, res) {
         COALESCE(dr.round_trip_km, 0)::float AS round_trip_km
       FROM freight_announcements fa
       LEFT JOIN vehicles v ON v.id = fa.assigned_vehicle_id
+      ${
+        archivePeriodId
+          ? `LEFT JOIN LATERAL (
+        SELECT dc.total_cost, dc.tour_cost
+        FROM driver_calculations dc
+        WHERE dc.announcement_id = fa.id AND dc.period_id = $3
+        ORDER BY dc.updated_at DESC NULLS LAST
+        LIMIT 1
+      ) fin ON TRUE`
+          : ''
+      }
       INNER JOIN LATERAL (
         SELECT MIN(src.ts) AS assigned_at
         FROM (
@@ -216,13 +259,56 @@ async function getFreightOpsDashboard(req, res) {
         AND fa.assignment_finalized_at IS NOT NULL
         AND COALESCE(fa.finance_disposition, '') <> 'rejected'
         AND fa.assignment_type IS NOT NULL
-        AND assign.assigned_at >= $1
-        AND assign.assigned_at <= $2
-      `,
-        [startDate.toISOString(), endDate.toISOString()]
+        ${dateSql}
+    `,
+    params
+  );
+  return q.rows;
+}
+
+async function getFreightOpsDashboard(req, res) {
+  try {
+    let range = parseRange(req.query);
+    let archivePeriodId = null;
+    let periodMeta = null;
+    if (req.query.periodId) {
+      const { rows: per } = await pool.query(
+        `SELECT id, period_name, start_date, end_date, status FROM financial_periods WHERE id = $1`,
+        [req.query.periodId]
       );
+      if (!per[0]) return res.status(404).json({ message: 'دوره مالی پیدا نشد' });
+      periodMeta = per[0];
+      range = rangeFromPeriodDates(per[0].start_date, per[0].end_date);
+      if (range.error) return res.status(400).json({ message: range.error });
+      if (per[0].status === 'closed' || per[0].status === 'archived') {
+        archivePeriodId = per[0].id;
+      }
+    } else if (!range.error) {
+      const { rows: per } = await pool.query(
+        `SELECT id, period_name, start_date, end_date, status
+         FROM financial_periods
+         WHERE REPLACE(start_date, '-', '/') = $1
+           AND REPLACE(end_date, '-', '/') = $2
+         LIMIT 1`,
+        [range.startJalali, range.endJalali]
+      );
+      if (per[0]) {
+        periodMeta = per[0];
+        if (per[0].status === 'closed' || per[0].status === 'archived') {
+          archivePeriodId = per[0].id;
+        }
+      }
+    }
+    if (range.error) return res.status(400).json({ message: range.error });
+    const { startDate, endDate, startJalali, endJalali } = range;
+
+    const client = await pool.connect();
+    let rows;
+    try {
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL statement_timeout = '60000'`);
+      rows = await fetchAnnouncementRows(client, startDate, endDate, archivePeriodId);
       await client.query('COMMIT');
-      rows = q.rows;
     } catch (e) {
       try {
         await client.query('ROLLBACK');
@@ -250,7 +336,11 @@ async function getFreightOpsDashboard(req, res) {
       const oneWayKm = (Number(r.round_trip_km) || 0) / 2;
       const carton = Number(r.carton_count) || 0;
       const ton = toTons(r.last_tonnage);
-      const freight = Number(r.total_freight) || 0;
+      let freight = Number(r.total_freight) || 0;
+      if (!personal && archivePeriodId) {
+        const paid = Math.max(0, (Number(r.archive_cost) || 0) - (Number(r.archive_commission) || 0));
+        if (paid > 0) freight = paid;
+      }
       const units = def?.unit === 'carton' ? carton : ton;
       const unitFare = units > 0 ? freight / units : null;
       const tkm = def?.unit === 'carton' ? carton * oneWayKm : ton * oneWayKm;
@@ -384,22 +474,22 @@ async function getFreightOpsDashboard(req, res) {
     for (const t of tours) {
       if (!t.lineKey) continue;
       const k = `${t.vehicleCat}::${t.lineKey}`;
-      if (!catMap.has(k)) catMap.set(k, { fares: [], n: 0 });
-      const b = catMap.get(k);
-      b.n += 1;
-      if (t.freight > 0) b.fares.push(t.freight);
+      if (!catMap.has(k)) catMap.set(k, { tours: [] });
+      catMap.get(k).tours.push(t);
     }
     const vehicleCats = [];
     for (const [k, b] of catMap) {
       const [vehicleCat, lineKey] = k.split('::');
       const def = LINE_DEFS.find((d) => d.key === lineKey);
-      const q = quartiles(b.fares);
+      const fares = b.tours.map((t) => t.freight).filter((n) => n > 0);
+      const q = quartiles(fares);
       vehicleCats.push({
         vehicleCat,
         lineKey,
         lineLabel: def?.label || lineKey,
         unitLabel: def?.unitLabel,
-        stats: q ? { ...q, n: b.n } : { min: null, median: null, max: null, n: b.n },
+        stats: q ? { ...q, n: b.tours.length } : { min: null, median: null, max: null, n: b.tours.length },
+        extremes: findExtremes(b.tours, (t) => t.freight),
       });
     }
     vehicleCats.sort((a, b) => a.vehicleCat.localeCompare(b.vehicleCat, 'fa') || a.lineLabel.localeCompare(b.lineLabel, 'fa'));
@@ -487,12 +577,13 @@ async function getFreightOpsDashboard(req, res) {
     const detailMap = new Map();
     for (const t of tours) {
       if (!t.lineKey) continue;
-      const k = `${t.lineKey}::${t.vehicleType}::${t.lastCity}`;
+      const k = `${t.lineKey}::${t.vehicleType}::${t.province}::${t.lastCity}`;
       if (!detailMap.has(k)) {
         detailMap.set(k, {
           lineKey: t.lineKey,
           lineLabel: t.lineLabel,
           vehicleType: t.vehicleType,
+          province: t.province,
           lastCity: t.lastCity,
           unitLabel: t.unitLabel,
           fares: [],
@@ -518,6 +609,7 @@ async function getFreightOpsDashboard(req, res) {
         lineKey: d.lineKey,
         lineLabel: d.lineLabel,
         vehicleType: d.vehicleType,
+        province: d.province,
         lastCity: d.lastCity,
         unitLabel: d.unitLabel,
         units: Math.round(d.units * 100) / 100,
@@ -567,6 +659,16 @@ async function getFreightOpsDashboard(req, res) {
       toJalali: endJalali,
       basis: 'assigned_at',
       gate: 'assignment_finalized_at',
+      companySource: archivePeriodId ? 'archive' : 'live',
+      period: periodMeta
+        ? {
+            id: periodMeta.id,
+            periodName: periodMeta.period_name,
+            status: periodMeta.status,
+            startDate: periodMeta.start_date,
+            endDate: periodMeta.end_date,
+          }
+        : null,
       dispatchLines,
       totals,
       unitStats,
@@ -584,4 +686,124 @@ async function getFreightOpsDashboard(req, res) {
   }
 }
 
-module.exports = { getFreightOpsDashboard };
+async function listOpsPeriods(req, res) {
+  try {
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+    const limit = Math.min(20, Math.max(1, parseInt(req.query.limit, 10) || 10));
+    const { rows } = await pool.query(
+      `SELECT id, period_name, start_date, end_date, status, closed_at
+       FROM financial_periods
+       ORDER BY start_date DESC
+       OFFSET $1 LIMIT $2`,
+      [offset, limit]
+    );
+    const { rows: cnt } = await pool.query(`SELECT COUNT(*)::int AS n FROM financial_periods`);
+    res.json({
+      total: cnt[0]?.n || 0,
+      offset,
+      limit,
+      periods: rows.map((p) => ({
+        id: p.id,
+        periodName: p.period_name,
+        startDate: p.start_date,
+        endDate: p.end_date,
+        status: p.status,
+        closedAt: p.closed_at,
+        isOpen: p.status === 'open',
+      })),
+    });
+  } catch (error) {
+    console.error('❌ [FreightOpsDashboard periods]', error);
+    res.status(500).json({ message: 'خطا در دریافت دوره‌ها' });
+  }
+}
+
+async function compareOpsPeriods(req, res) {
+  try {
+    const ids = String(req.query.ids || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    if (!ids.length) return res.status(400).json({ message: 'حداقل یک دوره انتخاب کنید' });
+    const { rows: periods } = await pool.query(
+      `SELECT id, period_name, start_date, end_date, status
+       FROM financial_periods WHERE id = ANY($1::varchar[])
+       ORDER BY start_date ASC`,
+      [ids]
+    );
+    const client = await pool.connect();
+    const items = [];
+    try {
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL statement_timeout = '120000'`);
+      for (const p of periods) {
+        const range = rangeFromPeriodDates(p.start_date, p.end_date);
+        if (range.error) continue;
+        const archivePeriodId = p.status === 'closed' || p.status === 'archived' ? p.id : null;
+        const rows = await fetchAnnouncementRows(client, range.startDate, range.endDate, archivePeriodId);
+        const tours = rows.map((r) => ({
+          lineKey: normalizeLineKey(r.line_type),
+          personal: isPersonal(r.assignment_type),
+          freight: Number(r.total_freight) || 0,
+        }));
+        const lines = LINE_DEFS.map((def) => {
+          const list = tours.filter((t) => t.lineKey === def.key);
+          const personalCount = list.filter((t) => t.personal).length;
+          const companyCount = list.length - personalCount;
+          const personalFreightSum = list.filter((t) => t.personal).reduce((s, t) => s + t.freight, 0);
+          return {
+            lineKey: def.key,
+            lineLabel: def.label,
+            totalAssignments: list.length,
+            personalCount,
+            companyCount,
+            personalToTotalPercent: list.length ? Math.round((personalCount / list.length) * 1000) / 10 : 0,
+            personalFreightSum: Math.round(personalFreightSum),
+            companyFreightSum: Math.round(list.filter((t) => !t.personal).reduce((s, t) => s + t.freight, 0)),
+          };
+        });
+        const totals = lines.reduce(
+          (a, l) => {
+            a.totalAssignments += l.totalAssignments;
+            a.personalCount += l.personalCount;
+            a.companyCount += l.companyCount;
+            a.personalFreightSum += l.personalFreightSum;
+            a.companyFreightSum += l.companyFreightSum;
+            return a;
+          },
+          { totalAssignments: 0, personalCount: 0, companyCount: 0, personalFreightSum: 0, companyFreightSum: 0 }
+        );
+        totals.personalToTotalPercent = totals.totalAssignments
+          ? Math.round((totals.personalCount / totals.totalAssignments) * 1000) / 10
+          : 0;
+        items.push({
+          id: p.id,
+          periodName: p.period_name,
+          startDate: p.start_date,
+          endDate: p.end_date,
+          status: p.status,
+          companySource: archivePeriodId ? 'archive' : 'live',
+          lines,
+          totals,
+        });
+      }
+      await client.query('COMMIT');
+    } catch (e) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        /* ignore */
+      }
+      throw e;
+    } finally {
+      client.release();
+    }
+    res.json({ items });
+  } catch (error) {
+    console.error('❌ [FreightOpsDashboard compare]', error);
+    res.status(500).json({ message: 'خطا در مقایسه دوره‌ها', error: error.message });
+  }
+}
+
+module.exports = { getFreightOpsDashboard, listOpsPeriods, compareOpsPeriods };

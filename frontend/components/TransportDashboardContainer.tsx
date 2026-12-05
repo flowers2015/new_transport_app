@@ -4,6 +4,9 @@ import TransportDashboard from './TransportDashboard';
 import { getApiUrl } from '../utils/apiConfig';
 import { gregorianToJalali, jalaliToGregorian } from '../utils/jalali';
 
+/** هم‌تراز با TransportDashboard.tsx — مخفی‌کردن تب‌های آمار قدیمی (فقط UI) */
+const SHOW_LEGACY_STAT_TABS = false;
+
 interface TransportDashboardContainerProps {
     currentUser: User;
 }
@@ -201,7 +204,7 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
     const [iceCreamStats, setIceCreamStats] = useState<StatisticsData[]>([]);
     const [dairyStats, setDairyStats] = useState<StatisticsData[]>([]);
     const [ambientStats, setAmbientStats] = useState<StatisticsData[]>([]);
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(SHOW_LEGACY_STAT_TABS);
     const [error, setError] = useState<string | null>(null);
     
     // Representative statistics
@@ -646,6 +649,7 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
 
 
     useEffect(() => {
+        if (!SHOW_LEGACY_STAT_TABS) return;
         fetchStatistics();
     }, [selectedYear, selectedMonth, selectedDay, timeRange]);
 

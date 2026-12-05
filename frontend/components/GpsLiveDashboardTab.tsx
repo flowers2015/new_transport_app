@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
 import { getApiUrl } from '../utils/apiConfig';
+import GpsFleetLiveMap, { FleetMapVehicle } from './GpsFleetLiveMap';
 
 type LiveData = {
   imei: string;
@@ -126,12 +128,62 @@ const sourceLabelFa = (src?: string | null) => {
   return src || '—';
 };
 
-const fmtHoursDays = (hours: number | null | undefined) => {
-  if (hours == null || !Number.isFinite(hours)) return '—';
+/** اعداد لاتین در جداول خلاصه/تخصیص */
+const fmtEn = (n: number | null | undefined, digits = 2) => {
+  if (n == null || !Number.isFinite(n)) return '—';
+  return Number(n).toLocaleString('en-US', {
+    maximumFractionDigits: digits,
+    minimumFractionDigits: 0,
+  });
+};
+
+const HoursDaysCell: React.FC<{ hours: number | null | undefined }> = ({ hours }) => {
+  if (hours == null || !Number.isFinite(hours)) return <>—</>;
   const h = Math.round(hours * 100) / 100;
   const d = Math.round((hours / 24) * 100) / 100;
-  return `${h.toLocaleString('fa-IR')} س / ${d.toLocaleString('fa-IR')} روز`;
+  return (
+    <div className="tabular-nums leading-tight">
+      <div>{fmtEn(h)} h</div>
+      <div className="text-[10px] text-slate-500">{fmtEn(d)} d</div>
+    </div>
+  );
 };
+
+const JalaliTimeStack: React.FC<{
+  jalali?: string | null;
+  time?: string | null;
+  hub?: string | null;
+}> = ({ jalali, time, hub }) => (
+  <div className="tabular-nums leading-tight">
+    <div>{jalali || '—'}</div>
+    <div className="text-[10px] text-slate-500">{time || ''}</div>
+    {hub ? <div className="text-[10px] text-slate-600 mt-0.5">{hub}</div> : null}
+  </div>
+);
+
+/** حصار/مجتمع ستاد — همان کلیدواژه‌های تحلیل تور GPS */
+const HQ_HUB_KEYWORDS = [
+  'شهر نوشیدنی',
+  'فروتلند',
+  'شهرلبنیات',
+  'شهر لبنیات',
+  'امین زاده',
+  'کارخانه میهن',
+  'گلفام',
+  'انبار مرکزی',
+  'پخش تهران',
+  'پاندا',
+  'کارخانه پاندا',
+];
+
+function isHqHubZone(name: string | null | undefined): boolean {
+  const n = String(name || '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .toLowerCase();
+  if (!n.trim()) return false;
+  return HQ_HUB_KEYWORDS.some((h) => n.includes(h.toLowerCase()));
+}
 
 const pickTourMileage = (a: AssignmentRow): { km: number | null; source: string } => {
   const t = a.gpsTour;
@@ -183,7 +235,63 @@ const normalizeStops = (t: NonNullable<AssignmentRow['gpsTour']>) => {
   return { stopTotal, stopEnRoute, stopLegal, stopLegalOutside, stopUnload, stopInsideFence };
 };
 
-const GpsLiveDashboardTab: React.FC = () => {
+type FleetVehicleRow = FleetMapVehicle & {
+  imei?: string;
+  assetKind?: string | null;
+  brand?: string | null;
+  vehicleType?: string | null;
+  vehicleTip?: string | null;
+  gpsModelName?: string | null;
+  odometer?: number | null;
+  odometerSourceLabel?: string | null;
+  nearestZoneName?: string | null;
+  lastEventDesc?: string | null;
+  engineRpm?: number | null;
+};
+
+function fleetVehicleTypeLabel(v: FleetVehicleRow): string {
+  if (v.vehicleType) return String(v.vehicleType);
+  if (v.assetKind === 'tractor') return 'کشنده';
+  if (v.assetKind === 'semi_trailer') return 'نیمه‌یدک';
+  return 'سایر';
+}
+
+function odometerStatsFromVehicles(items: FleetVehicleRow[]) {
+  const values = items
+    .map((v) => Number(v.odometer))
+    .filter((x) => Number.isFinite(x)) as number[];
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return {
+    min: sorted[0],
+    max: sorted[sorted.length - 1],
+    median: sorted[Math.floor(sorted.length / 2)],
+    count: sorted.length,
+    items,
+  };
+}
+
+const FLEET_BUCKET_FA: Record<string, string> = {
+  moving: 'در حال حرکت',
+  stopped: 'متوقف (خاموش)',
+  idle_engine: 'توقف · موتور روشن',
+  no_signal: 'بدون سیگنال / موقعیت',
+  location_hq: 'انبار/مجتمع ستاد',
+  location_en_route: 'در مسیر',
+  location_other: 'متوقف — خارج حصار ستاد',
+};
+
+const FLEET_PIE_COLORS = ['#16a34a', '#64748b', '#f59e0b', '#ef4444'];
+
+type GpsLiveDashboardTabProps = {
+  initialVehicleCode?: string | null;
+  onInitialVehicleConsumed?: () => void;
+};
+
+const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
+  initialVehicleCode,
+  onInitialVehicleConsumed,
+}) => {
   const [mode, setMode] = useState<'vehicle' | 'driver'>('vehicle');
   const [query, setQuery] = useState('');
   const [selectedDriver, setSelectedDriver] = useState<DriverOption | null>(null);
@@ -202,6 +310,233 @@ const GpsLiveDashboardTab: React.FC = () => {
   const [showExtras, setShowExtras] = useState(false);
   const [suggestError, setSuggestError] = useState<string | null>(null);
   const suggestTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeqRef = useRef(0);
+
+  const [fleetLoading, setFleetLoading] = useState(false);
+  const [fleetError, setFleetError] = useState<string | null>(null);
+  const [fleetVehicles, setFleetVehicles] = useState<FleetVehicleRow[]>([]);
+  const [fleetCounts, setFleetCounts] = useState<Record<string, number>>({});
+  const [fleetFetchedAt, setFleetFetchedAt] = useState<string | null>(null);
+  const [fleetDialogBucket, setFleetDialogBucket] = useState<string | null>(null);
+  const [odometerDialogOpen, setOdometerDialogOpen] = useState(false);
+  const [odometerTypeKey, setOdometerTypeKey] = useState<string | null>(null);
+  const [odometerSearch, setOdometerSearch] = useState('');
+  const [focusVehicleCode, setFocusVehicleCode] = useState<string | null>(null);
+
+  type FmsUnclearedRow = {
+    vehicleCode?: string | null;
+    plate?: string | null;
+    admissionId?: string | null;
+    admissionDisplay?: { jalali?: string | null; time?: string | null };
+    hoursOpen?: number | null;
+    daysOpen?: number | null;
+    receiverName?: string | null;
+    statusLabel?: string | null;
+    repairCenterName?: string | null;
+  };
+  const [fmsLoading, setFmsLoading] = useState(false);
+  const [fmsUncleared, setFmsUncleared] = useState<FmsUnclearedRow[]>([]);
+  const [fmsMeta, setFmsMeta] = useState<{
+    vehicleCount?: number;
+    admissionCount?: number;
+    message?: string | null;
+    code?: string;
+    ok?: boolean;
+  } | null>(null);
+  const [fmsDialogOpen, setFmsDialogOpen] = useState(false);
+
+  const loadFmsUncleared = async (refresh = false) => {
+    setFmsLoading(true);
+    try {
+      const q = refresh ? '?refresh=1' : '';
+      const res = await fetch(getApiUrl(`gps-live/fms-uncleared-repairs${q}`), {
+        headers: authHeaders(),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.message || 'خطا در استعلام FMS');
+      setFmsUncleared(Array.isArray(body.items) ? body.items : []);
+      setFmsMeta({
+        vehicleCount: body.vehicleCount,
+        admissionCount: body.admissionCount,
+        message: body.message,
+        code: body.code,
+        ok: body.ok,
+      });
+    } catch {
+      setFmsUncleared([]);
+      setFmsMeta({ message: 'استعلام FMS ناموفق بود', code: 'ERROR', ok: false });
+    } finally {
+      setFmsLoading(false);
+    }
+  };
+
+  const loadFleet = async () => {
+    setFleetLoading(true);
+    setFleetError(null);
+    try {
+      const res = await fetch(getApiUrl('gps-live/fleet-snapshot'), { headers: authHeaders() });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.message || 'خطا در دریافت ناوگان');
+      setFleetVehicles(Array.isArray(body.vehicles) ? body.vehicles : []);
+      setFleetCounts(body.counts && typeof body.counts === 'object' ? body.counts : {});
+      setFleetFetchedAt(body.fetchedAt || null);
+    } catch (e: any) {
+      setFleetError(e?.message || 'خطا');
+    } finally {
+      setFleetLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadFleet();
+    loadFmsUncleared(false);
+  }, []);
+
+  useEffect(() => {
+    const code = initialVehicleCode?.trim();
+    if (!code) return;
+    setMode('vehicle');
+    setQuery(code);
+    setFocusVehicleCode(code);
+    runSearch({ query: code });
+    onInitialVehicleConsumed?.();
+  }, [initialVehicleCode]);
+
+  const fleetPieData = useMemo(() => {
+    const keys = ['moving', 'stopped', 'idle_engine', 'no_signal'] as const;
+    return keys
+      .map((k) => ({ name: FLEET_BUCKET_FA[k] || k, key: k, value: Number(fleetCounts[k]) || 0 }))
+      .filter((x) => x.value > 0);
+  }, [fleetCounts]);
+
+  const fleetTotal = Number(fleetCounts.total) || fleetVehicles.length || 0;
+  const fleetPct = (n: number) => {
+    if (!fleetTotal) return 0;
+    return Math.round((n / fleetTotal) * 1000) / 10;
+  };
+
+  const fleetLocationCounts = useMemo(() => {
+    let hq = 0;
+    let enRoute = 0;
+    let other = 0;
+    for (const v of fleetVehicles) {
+      if (v.statusBucket === 'moving') enRoute += 1;
+      else if (isHqHubZone(v.nearestZoneName) || isHqHubZone(v.lastEventDesc)) hq += 1;
+      else other += 1;
+    }
+    return { hq, enRoute, other };
+  }, [fleetVehicles]);
+
+  const fleetDialogList = useMemo(() => {
+    if (!fleetDialogBucket) return [];
+    if (fleetDialogBucket === 'location_hq') {
+      return fleetVehicles.filter(
+        (v) =>
+          v.statusBucket !== 'moving' &&
+          (isHqHubZone(v.nearestZoneName) || isHqHubZone(v.lastEventDesc))
+      );
+    }
+    if (fleetDialogBucket === 'location_en_route') {
+      return fleetVehicles.filter((v) => v.statusBucket === 'moving');
+    }
+    if (fleetDialogBucket === 'location_other') {
+      return fleetVehicles.filter(
+        (v) =>
+          v.statusBucket !== 'moving' &&
+          !isHqHubZone(v.nearestZoneName) &&
+          !isHqHubZone(v.lastEventDesc)
+      );
+    }
+    return fleetVehicles.filter((v) => v.statusBucket === fleetDialogBucket);
+  }, [fleetDialogBucket, fleetVehicles]);
+
+  const odometerFleetSummary = useMemo(
+    () => odometerStatsFromVehicles(fleetVehicles.filter((v) => v.odometer != null)),
+    [fleetVehicles]
+  );
+
+  const odometerByVehicleType = useMemo(() => {
+    const map = new Map<string, FleetVehicleRow[]>();
+    for (const v of fleetVehicles) {
+      if (v.odometer == null || !Number.isFinite(v.odometer)) continue;
+      const label = fleetVehicleTypeLabel(v);
+      const list = map.get(label) || [];
+      list.push(v);
+      map.set(label, list);
+    }
+    return [...map.entries()]
+      .map(([label, items]) => {
+        const st = odometerStatsFromVehicles(items);
+        return st ? { label, ...st } : null;
+      })
+      .filter(Boolean) as Array<{
+      label: string;
+      min: number;
+      max: number;
+      median: number;
+      count: number;
+      items: FleetVehicleRow[];
+    }>;
+  }, [fleetVehicles]);
+
+  const odometerBrandInType = useMemo(() => {
+    if (!odometerTypeKey) return [];
+    const inType = fleetVehicles.filter(
+      (v) =>
+        v.odometer != null &&
+        Number.isFinite(v.odometer) &&
+        fleetVehicleTypeLabel(v) === odometerTypeKey
+    );
+    const map = new Map<string, FleetVehicleRow[]>();
+    for (const v of inType) {
+      const brandLabel = [v.brand, v.vehicleTip].filter(Boolean).join(' · ') || 'نامشخص';
+      const list = map.get(brandLabel) || [];
+      list.push(v);
+      map.set(brandLabel, list);
+    }
+    return [...map.entries()]
+      .map(([label, items]) => {
+        const st = odometerStatsFromVehicles(items);
+        return st ? { label, ...st } : null;
+      })
+      .filter(Boolean) as Array<{
+      label: string;
+      min: number;
+      max: number;
+      median: number;
+      count: number;
+      items: FleetVehicleRow[];
+    }>;
+  }, [fleetVehicles, odometerTypeKey]);
+
+  const odometerVehicleList = useMemo(() => {
+    const q = odometerSearch.trim().toLowerCase();
+    return fleetVehicles
+      .filter((v) => v.odometer != null && Number.isFinite(v.odometer))
+      .filter((v) => {
+        if (!q) return true;
+        const code = String(v.vehicleCode || '').toLowerCase();
+        const plate = String(v.plateNumber || '').toLowerCase();
+        return code.includes(q) || plate.includes(q);
+      })
+      .sort((a, b) => Number(a.odometer) - Number(b.odometer));
+  }, [fleetVehicles, odometerSearch]);
+
+  const mapVehicles: FleetMapVehicle[] = useMemo(
+    () =>
+      fleetVehicles
+        .filter((v) => v.lat != null && v.lng != null)
+        .map((v) => ({
+          vehicleCode: v.vehicleCode,
+          plateNumber: v.plateNumber,
+          lat: Number(v.lat),
+          lng: Number(v.lng),
+          statusBucket: v.statusBucket,
+          statusLabel: v.statusLabel,
+          speed: v.speed,
+        })),
+    [fleetVehicles]
+  );
 
   const lastEventLabel = useMemo(() => {
     if (!live?.lastEventDesc || live.lastEventDesc === 'ندارد') return 'ندارد';
@@ -210,7 +545,8 @@ const GpsLiveDashboardTab: React.FC = () => {
 
   const odometerLabel = useMemo(() => {
     if (live?.odometer == null) return 'بدون کیلومترشمار';
-    return `${Number(live.odometer).toLocaleString('fa-IR')} (${live.odometerSourceLabel || '—'})`;
+    const tag = (live as any)?.realMileageLabelFa || live.odometerSourceLabel || '—';
+    return `${Number(live.odometer).toLocaleString('fa-IR')} (${tag})`;
   }, [live]);
 
   const roundNum = (n: number | null | undefined, digits = 1) => {
@@ -219,9 +555,24 @@ const GpsLiveDashboardTab: React.FC = () => {
     return Math.round(n * p) / p;
   };
 
+  const visibleAssignments = useMemo(() => {
+    if (!assignments.length) return [];
+    if (mode === 'vehicle' && resource?.vehicleCode) {
+      const code = String(resource.vehicleCode);
+      return assignments.filter(
+        (a) => !a.vehicleCode || String(a.vehicleCode) === code
+      );
+    }
+    if (mode === 'driver' && latestAssignment?.driverName) {
+      const name = String(latestAssignment.driverName).trim();
+      return assignments.filter((a) => !a.driverName || String(a.driverName).trim() === name);
+    }
+    return assignments;
+  }, [assignments, mode, resource?.vehicleCode, latestAssignment?.driverName]);
+
   const periodSummary = useMemo(() => {
     // تورمحور: ردیف‌هایی که gpsTour دارند؛ تکراری‌ها با tourStart+tourEnd حذف می‌شوند
-    const withTour = assignments.filter((a) => a.gpsTour);
+    const withTour = visibleAssignments.filter((a) => a.gpsTour);
     const seen = new Set<string>();
     const tours: AssignmentRow[] = [];
     for (const a of withTour) {
@@ -382,16 +733,22 @@ const GpsLiveDashboardTab: React.FC = () => {
         : null;
 
     let avgFuelL100: number | null = null;
+    let fuelMethod: 'weighted' | 'per_tour_avg' | null = null;
     if (fuelUsedSum > 0 && fuelKmSum > 0) {
       avgFuelL100 = Math.round((fuelUsedSum / fuelKmSum) * 100 * 100) / 100;
+      fuelMethod = 'weighted';
     } else {
       const rates = tours
         .map((a) => a.gpsTour?.fuelLPer100Km)
         .filter((x): x is number => x != null && Number.isFinite(x));
       if (rates.length) {
         avgFuelL100 = Math.round((rates.reduce((s, x) => s + x, 0) / rates.length) * 100) / 100;
+        fuelMethod = 'per_tour_avg';
       }
     }
+    const fuelTourCount = tours.filter(
+      (a) => a.gpsTour?.fuelUsedTotal != null && Number.isFinite(a.gpsTour.fuelUsedTotal)
+    ).length;
 
     // فاصله پایان تور تا شروع تور بعدی (مرتب‌سازی صعودی)
     const ordered = [...tours].sort((a, b) => {
@@ -400,8 +757,10 @@ const GpsLiveDashboardTab: React.FC = () => {
       return sa - sb;
     });
     const gaps: Array<{
-      fromLabel: string;
-      toLabel: string;
+      fromJalali: string;
+      fromTime: string;
+      toJalali: string;
+      toTime: string;
       hours: number;
       fromHub?: string | null;
       toHub?: string | null;
@@ -414,8 +773,10 @@ const GpsLiveDashboardTab: React.FC = () => {
       if (!Number.isFinite(end) || !Number.isFinite(start) || start < end) continue;
       const gapH = Math.round(((start - end) / 3600000) * 100) / 100;
       gaps.push({
-        fromLabel: `${cur.endDisplay?.jalali || '—'} ${cur.endDisplay?.time || ''}`.trim(),
-        toLabel: `${next.startDisplay?.jalali || '—'} ${next.startDisplay?.time || ''}`.trim(),
+        fromJalali: cur.endDisplay?.jalali || '—',
+        fromTime: cur.endDisplay?.time || '',
+        toJalali: next.startDisplay?.jalali || '—',
+        toTime: next.startDisplay?.time || '',
         hours: gapH,
         fromHub: cur.endHub,
         toHub: next.startHub,
@@ -447,12 +808,14 @@ const GpsLiveDashboardTab: React.FC = () => {
       stopInsideFence: stopInsideFenceCount ? Math.round(stopInsideFence * 100) / 100 : null,
       stopBranch: stopBranchCount ? Math.round(stopBranch * 100) / 100 : null,
       avgFuelL100,
+      fuelMethod,
+      fuelTourCount,
       fuelUsedSum: fuelUsedCount ? Math.round(fuelUsedSum * 10) / 10 : null,
       gaps,
       gapAvg,
       branchBreakdown,
     };
-  }, [assignments, storedTours]);
+  }, [visibleAssignments, storedTours]);
 
   useEffect(() => {
     if (mode !== 'driver') {
@@ -502,11 +865,19 @@ const GpsLiveDashboardTab: React.FC = () => {
       setError(mode === 'vehicle' ? 'کد خودرو یا پلاک را وارد کنید.' : 'نام راننده را وارد کنید.');
       return;
     }
+    const seq = ++searchSeqRef.current;
     setLoading(true);
     setError(null);
     setOptions([]);
     setDriverSuggestions([]);
     setShowExtras(false);
+    setResource(null);
+    setLive(null);
+    setAssignments([]);
+    setStoredTours([]);
+    setLatestAssignment(null);
+    setCapabilities(null);
+    setFocusVehicleCode(null);
     try {
       const endpoint = mode === 'vehicle' ? 'gps-live/lookup-vehicle' : 'gps-live/lookup-driver';
       const res = await fetch(getApiUrl(endpoint), {
@@ -521,19 +892,16 @@ const GpsLiveDashboardTab: React.FC = () => {
       });
       const body = await res.json().catch(() => ({}));
 
+      if (seq !== searchSeqRef.current) return;
+
       if (res.status === 409 && Array.isArray(body.drivers)) {
         setDriverSuggestions(body.drivers);
         setError(body.message || 'چند راننده پیدا شد؛ یکی را از لیست انتخاب کنید.');
-        setLive(null);
-        setAssignments([]);
-        setStoredTours([]);
         return;
       }
       if (res.status === 409 && Array.isArray(body.options)) {
         setOptions(body.options);
         setError(body.message || 'چند نتیجه پیدا شد.');
-        setLive(null);
-        setAssignments([]);
         return;
       }
       if (!res.ok) throw new Error(body.message || 'خطا در دریافت اطلاعات لحظه‌ای');
@@ -544,20 +912,469 @@ const GpsLiveDashboardTab: React.FC = () => {
       setAssignments(Array.isArray(body.assignments) ? body.assignments : []);
       setStoredTours(Array.isArray(body.storedTours) ? body.storedTours : []);
       setLatestAssignment(body.latestAssignment || null);
+      if (body.resource?.vehicleCode) setFocusVehicleCode(body.resource.vehicleCode);
       if (body.message) setError(body.message);
     } catch (e: any) {
+      if (seq !== searchSeqRef.current) return;
       setError(e?.message || 'خطا');
-      setLive(null);
-      setAssignments([]);
-      setStoredTours([]);
-      setResource(null);
     } finally {
-      setLoading(false);
+      if (seq === searchSeqRef.current) setLoading(false);
     }
+  };
+
+  const pickFleetVehicleOnMap = (code: string) => {
+    setMode('vehicle');
+    setQuery(code);
+    setFocusVehicleCode(code);
+    runSearch({ query: code });
   };
 
   return (
     <div className="space-y-4">
+      <div className="border rounded-lg bg-white p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-slate-800">ناوگان لحظه‌ای (GPS)</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              وضعیت همهٔ خودروهای ثبت‌شده در منابع GPS — با ورود به این تب یک‌بار بروز می‌شود؛ برای تازه‌سازی دکمهٔ بروزرسانی را بزنید
+              {fleetFetchedAt ? ` · آخرین: ${new Date(fleetFetchedAt).toLocaleTimeString('fa-IR')}` : ''}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setOdometerTypeKey(null);
+                setOdometerSearch('');
+                setOdometerDialogOpen(true);
+              }}
+              className="px-3 py-1.5 text-xs border rounded-md bg-white hover:bg-slate-50"
+            >
+              کیلومتر واقعی ناوگان
+            </button>
+            <button
+              type="button"
+              disabled={fleetLoading || fmsLoading}
+              onClick={() => {
+                loadFleet();
+                loadFmsUncleared(true);
+              }}
+              className="px-3 py-1.5 text-xs rounded-md bg-sky-600 text-white disabled:opacity-50"
+            >
+              {fleetLoading || fmsLoading ? 'در حال دریافت…' : 'بروزرسانی ناوگان'}
+            </button>
+          </div>
+        </div>
+        {fleetError && (
+          <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+            {fleetError}
+          </div>
+        )}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {(['moving', 'idle_engine', 'stopped', 'no_signal'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setFleetDialogBucket(k)}
+              className="text-right rounded-lg border p-3 hover:bg-slate-50 transition"
+            >
+              <div className="text-xs text-slate-500">{FLEET_BUCKET_FA[k]}</div>
+              <div className="text-2xl font-bold text-slate-900 tabular-nums">
+                {fmtEn(fleetCounts[k] ?? 0, 0)}{' '}
+                <span className="text-sm font-semibold text-slate-500">
+                  ({fmtEn(fleetPct(fleetCounts[k] ?? 0), 1)}%)
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+        <p className="text-[10px] text-slate-500 -mt-1">
+          ردیف بالا: وضعیت حرکت (موتور/سرعت). ردیف پایین: تقسیم موقعیت — هر خودرو دقیقاً یکی از در
+          مسیر / ستاد / خارج ستاد (جمع = {fmtEn(fleetTotal, 0)}). کارت FMS جدا از King است.
+        </p>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <button
+            type="button"
+            onClick={() => setFmsDialogOpen(true)}
+            className="text-right rounded-lg border border-amber-300 bg-amber-50/80 p-3 hover:bg-amber-100 transition"
+          >
+            <div className="text-xs text-amber-950 font-medium">تعمیرگاه FMS — ترخیص‌نشده</div>
+            <div className="text-2xl font-bold text-amber-950 tabular-nums">
+              {fmtEn(fmsMeta?.vehicleCount ?? 0, 0)}{' '}
+              <span className="text-sm font-semibold text-amber-800">
+                خودرو · {fmtEn(fmsMeta?.admissionCount ?? 0, 0)} پذیرش
+              </span>
+            </div>
+            <div className="text-[10px] text-amber-900/80 mt-1">
+              استعلام جدا از سامانه ناوگان میهن (نه King)
+              {fmsMeta?.code === 'NO_ENDPOINT'
+                ? ' — تا مسیر API را در سرور نگذارید، عدد اینجا صفر می‌ماند'
+                : ''}
+            </div>
+          </button>
+          {(
+            [
+              ['location_en_route', fleetLocationCounts.enRoute],
+              ['location_hq', fleetLocationCounts.hq],
+              ['location_other', fleetLocationCounts.other],
+            ] as const
+          ).map(([k, n]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setFleetDialogBucket(k)}
+              className="text-right rounded-lg border border-sky-200 bg-sky-50/40 p-3 hover:bg-sky-50 transition"
+            >
+              <div className="text-xs text-sky-900">{FLEET_BUCKET_FA[k]}</div>
+              <div className="text-xl font-bold text-slate-900 tabular-nums">
+                {fmtEn(n, 0)}{' '}
+                <span className="text-sm font-semibold text-slate-500">
+                  ({fmtEn(fleetPct(n), 1)}%)
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-1">
+                {k === 'location_hq'
+                  ? 'متوقف یا موتور روشن داخل حصار ستاد/انبار'
+                  : k === 'location_en_route'
+                    ? 'همان «در حال حرکت» — سرعت بالای ۵'
+                    : 'متوقف خارج حصارهای ستاد (مشتری، جاده، شهر، …)'}
+              </div>
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 min-h-[380px]">
+            <GpsFleetLiveMap
+              vehicles={mapVehicles}
+              selectedVehicleCode={focusVehicleCode || undefined}
+              resetBoundsKey={fleetFetchedAt}
+              onPickVehicle={pickFleetVehicleOnMap}
+            />
+          </div>
+          <div className="flex flex-col items-center justify-center min-h-[200px]">
+            {fleetPieData.length ? (
+              <ResponsiveContainer width="100%" height={220}>
+                <PieChart>
+                  <Pie
+                    data={fleetPieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={50}
+                    outerRadius={80}
+                    paddingAngle={2}
+                  >
+                    {fleetPieData.map((_, i) => (
+                      <Cell key={i} fill={FLEET_PIE_COLORS[i % FLEET_PIE_COLORS.length]} />
+                    ))}
+                  </Pie>
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="text-sm text-slate-400">دادهٔ ناوگان برای نمودار نیست</div>
+            )}
+            <ul className="text-xs text-slate-600 space-y-1 w-full px-2">
+              {fleetPieData.map((x, i) => (
+                <li key={x.key} className="flex justify-between">
+                  <span>{x.name}</span>
+                  <span className="font-semibold tabular-nums">{x.value.toLocaleString('fa-IR')}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      {fmsDialogOpen && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setFmsDialogOpen(false)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b font-bold text-slate-800">
+              تعمیرگاه — پذیرش ترخیص‌نشده (FMS)
+            </div>
+            {fmsMeta?.message && (
+              <div className="mx-4 mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded p-2">
+                {fmsMeta.message}
+              </div>
+            )}
+            <div className="overflow-auto p-3">
+              <table className="w-full text-[11px] text-right border-collapse min-w-[520px]">
+                <thead className="bg-slate-100">
+                  <tr>
+                    <th className="p-2 border">کد خودرو</th>
+                    <th className="p-2 border">پلاک</th>
+                    <th className="p-2 border">شماره پذیرش</th>
+                    <th className="p-2 border">ورود به تعمیرگاه</th>
+                    <th className="p-2 border">مدت در تعمیرگاه</th>
+                    <th className="p-2 border">تحویل‌گیرنده</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {!fmsUncleared.length && (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-slate-500">
+                        {fmsLoading ? 'در حال استعلام…' : 'موردی نیست'}
+                      </td>
+                    </tr>
+                  )}
+                  {fmsUncleared.map((r) => (
+                    <tr key={`${r.admissionId}-${r.vehicleCode}`} className="border-t hover:bg-slate-50">
+                      <td className="p-2 border tabular-nums">{r.vehicleCode || '—'}</td>
+                      <td className="p-2 border">{r.plate || '—'}</td>
+                      <td className="p-2 border tabular-nums font-medium">{r.admissionId || '—'}</td>
+                      <td className="p-2 border">
+                        <JalaliTimeStack
+                          jalali={r.admissionDisplay?.jalali}
+                          time={r.admissionDisplay?.time}
+                        />
+                      </td>
+                      <td className="p-2 border">
+                        <HoursDaysCell hours={r.hoursOpen} />
+                      </td>
+                      <td className="p-2 border text-[10px]">{r.receiverName || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="p-3 border-t">
+              <button
+                type="button"
+                className="w-full py-2 text-sm border rounded-md"
+                onClick={() => setFmsDialogOpen(false)}
+              >
+                بستن
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {fleetDialogBucket && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setFleetDialogBucket(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[80vh] overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b font-bold text-slate-800">
+              {FLEET_BUCKET_FA[fleetDialogBucket] || fleetDialogBucket}
+            </div>
+            <div className="overflow-y-auto p-3 space-y-2">
+              {fleetDialogList.map((v) => (
+                <button
+                  key={`${v.vehicleCode}-${v.imei || v.plateNumber || ''}`}
+                  type="button"
+                  className="w-full text-right border rounded-md p-2 hover:bg-sky-50 text-sm"
+                  onClick={() => {
+                    setFleetDialogBucket(null);
+                    pickFleetVehicleOnMap(v.vehicleCode);
+                  }}
+                >
+                  <div className="font-semibold">
+                    کد {v.vehicleCode}
+                    {v.plateNumber ? ` — ${v.plateNumber}` : ''}
+                  </div>
+                  <div className="text-xs text-slate-500 space-y-0.5">
+                    {v.nearestZoneName && v.nearestZoneName !== 'ندارد' ? (
+                      <div>حصار نزدیک (پلتفرم GPS): {v.nearestZoneName}</div>
+                    ) : null}
+                    {v.lastEventDesc && v.lastEventDesc !== 'ندارد' ? (
+                      <div>آخرین رویداد: {v.lastEventDesc}</div>
+                    ) : null}
+                    {!v.nearestZoneName && (!v.lastEventDesc || v.lastEventDesc === 'ندارد') ? (
+                      <div>—</div>
+                    ) : null}
+                    {v.speed != null ? <div>سرعت: {v.speed} km/h</div> : null}
+                  </div>
+                </button>
+              ))}
+              {!fleetDialogList.length && (
+                <div className="text-center text-slate-500 text-sm py-6">موردی نیست</div>
+              )}
+            </div>
+            <div className="p-3 border-t">
+              <button
+                type="button"
+                className="w-full py-2 text-sm border rounded-md"
+                onClick={() => setFleetDialogBucket(null)}
+              >
+                بستن
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {odometerDialogOpen && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/40 flex items-center justify-center p-4"
+          onClick={() => {
+            setOdometerDialogOpen(false);
+            setOdometerTypeKey(null);
+            setOdometerSearch('');
+          }}
+        >
+          <div
+            className="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b font-bold text-slate-800 flex items-center justify-between gap-2">
+              <span>کیلومترشمار واقعی ناوگان (آخرین موقعیت King)</span>
+              {odometerTypeKey ? (
+                <button
+                  type="button"
+                  className="text-xs font-normal text-sky-700 border rounded px-2 py-1"
+                  onClick={() => setOdometerTypeKey(null)}
+                >
+                  بازگشت به انواع خودرو
+                </button>
+              ) : null}
+            </div>
+            <div className="overflow-y-auto p-4 space-y-4 text-sm">
+              {odometerFleetSummary ? (
+                <div className="border-2 border-slate-200 rounded-lg p-4 bg-slate-50">
+                  <div className="text-xs text-slate-600 mb-2">کل ناوگان (دارای کیلومترشمار)</div>
+                  <div className="grid grid-cols-2 gap-3 text-center">
+                    <div>
+                      <div className="text-slate-500 text-xs">کمینه</div>
+                      <div className="text-xl font-bold tabular-nums">{fmtEn(odometerFleetSummary.min, 1)}</div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 text-xs">بیشینه</div>
+                      <div className="text-xl font-bold tabular-nums">{fmtEn(odometerFleetSummary.max, 1)}</div>
+                    </div>
+                  </div>
+                  <div className="text-center mt-2 text-xs text-slate-600 tabular-nums">
+                    تعداد خودرو: {fmtEn(odometerFleetSummary.count, 0)}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-slate-500 text-sm">کیلومترشمار در ناوگان نیست.</div>
+              )}
+
+              {!odometerTypeKey ? (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-700">بر اساس نوع خودرو — برای جزئیات برند کلیک کنید</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {odometerByVehicleType.map((s) => (
+                      <button
+                        key={s.label}
+                        type="button"
+                        onClick={() => setOdometerTypeKey(s.label)}
+                        className="text-right border rounded-lg p-3 hover:bg-sky-50 transition"
+                      >
+                        <div className="font-semibold text-slate-800">{s.label}</div>
+                        <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                          کمینه {fmtEn(s.min, 1)} · بیشینه {fmtEn(s.max, 1)} · تعداد {fmtEn(s.count, 0)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-700">
+                    نوع: {odometerTypeKey} — برند / مدل
+                  </div>
+                  {odometerBrandInType.map((s) => (
+                    <div key={s.label} className="border rounded-lg p-3">
+                      <div className="font-semibold text-slate-800">{s.label}</div>
+                      <div className="grid grid-cols-4 gap-2 text-xs text-center mt-2 tabular-nums">
+                        <div>
+                          <div className="text-slate-500">کمینه</div>
+                          <div className="font-bold">{fmtEn(s.min, 1)}</div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">میانه</div>
+                          <div className="font-bold">{fmtEn(s.median, 1)}</div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">بیشینه</div>
+                          <div className="font-bold">{fmtEn(s.max, 1)}</div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500">تعداد</div>
+                          <div className="font-bold">{fmtEn(s.count, 0)}</div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="border-t pt-4 space-y-2">
+                <div className="text-xs font-semibold text-slate-700">ریز ناوگان — جستجو با کد یا پلاک</div>
+                <input
+                  type="text"
+                  value={odometerSearch}
+                  onChange={(e) => setOdometerSearch(e.target.value)}
+                  placeholder="مثلاً 104"
+                  className="w-full border rounded-md px-3 py-2 text-sm tabular-nums"
+                  dir="ltr"
+                />
+                <div className="border rounded-lg overflow-x-auto max-h-56 overflow-y-auto">
+                  <table className="w-full text-xs text-right">
+                    <thead className="bg-slate-50 sticky top-0">
+                      <tr>
+                        <th className="p-2">کد</th>
+                        <th className="p-2">پلاک</th>
+                        <th className="p-2">نوع / برند</th>
+                        <th className="p-2">km</th>
+                        <th className="p-2">منبع</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {!odometerVehicleList.length && (
+                        <tr>
+                          <td colSpan={5} className="p-3 text-center text-slate-500">
+                            {odometerSearch.trim() ? 'موردی نیست' : 'کیلومترشمار ندارد'}
+                          </td>
+                        </tr>
+                      )}
+                      {odometerVehicleList.map((v) => (
+                        <tr key={`${v.vehicleCode}-${v.imei || ''}`} className="border-t">
+                          <td className="p-2 font-mono tabular-nums">{v.vehicleCode}</td>
+                          <td className="p-2 tabular-nums">{v.plateNumber || '—'}</td>
+                          <td className="p-2">
+                            {[fleetVehicleTypeLabel(v), v.brand].filter(Boolean).join(' · ') || '—'}
+                          </td>
+                          <td className="p-2 font-semibold tabular-nums">{fmtEn(v.odometer, 1)}</td>
+                          <td className="p-2">{v.odometerSourceLabel || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div className="p-3 border-t">
+              <button
+                type="button"
+                className="w-full py-2 text-sm border rounded-md"
+                onClick={() => {
+                  setOdometerDialogOpen(false);
+                  setOdometerTypeKey(null);
+                  setOdometerSearch('');
+                }}
+              >
+                بستن
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="text-sm font-bold text-slate-700 pt-2 border-t">جستجو و جزئیات خودرو / راننده</div>
+
       <div className="flex flex-wrap items-end gap-3 bg-slate-50 border border-slate-200 rounded-lg p-4">
         <div className="flex gap-2">
           <button
@@ -683,10 +1500,13 @@ const GpsLiveDashboardTab: React.FC = () => {
         </div>
       )}
 
-      {(resource || live) && (
+      {(resource || live) && !loading && (
         <div className="border rounded-lg bg-white overflow-hidden">
           <div className="px-4 py-3 border-b font-semibold text-slate-800 text-sm flex items-center justify-between gap-2">
-            <span>وضعیت لحظه‌ای GPS</span>
+            <span>
+              وضعیت لحظه‌ای GPS
+              {resource?.vehicleCode ? ` — کد ${resource.vehicleCode}` : ''}
+            </span>
             {latestAssignment?.driverName && (
               <span className="text-xs font-normal text-slate-500">
                 آخرین تخصیص: {latestAssignment.driverName} — {lineLabel(latestAssignment.lineType)}
@@ -794,14 +1614,31 @@ const GpsLiveDashboardTab: React.FC = () => {
                 <div>مدل GPS: {resource?.gpsModelName || live?.name || 'ندارد'}</div>
                 <div>گروه: {live?.groupName || 'ندارد'}</div>
                 <div>وضعیت: {live?.statusLabel || 'ندارد'}</div>
+                <div>
+                  سوییچ (تقریبی):{' '}
+                  {(live as any)?.ignitionOn === true
+                    ? 'روشن'
+                    : (live as any)?.ignitionOn === false
+                      ? 'خاموش'
+                      : live?.ignitionApprox === 1
+                        ? 'روشن'
+                        : live?.ignitionApprox === 0
+                          ? 'خاموش'
+                          : 'نامشخص'}
+                </div>
                 <div className="col-span-2">
                   نزدیک‌ترین حصار: {live?.nearestZoneName || 'ندارد'}
                 </div>
-                <div>سرعت لحظه‌ای: {live?.speed != null ? `${live.speed} km/h` : 'ندارد'}</div>
+                <div>سرعت: {live?.speed != null ? `${live.speed} km/h` : 'ندارد'}</div>
                 <div>
-                  سرعت چرخ:{' '}
-                  {roundNum(live?.wheelSpeed, 4) != null
-                    ? `${roundNum(live?.wheelSpeed, 4)} km/h`
+                  دور موتور:{' '}
+                  {roundNum((live as any)?.engineRpm ?? live?.canTaho, 0) != null
+                    ? `${roundNum((live as any)?.engineRpm ?? live?.canTaho, 0)} rpm${
+                        live?.speed != null && live.speed <= 5 &&
+                        roundNum((live as any)?.engineRpm ?? live?.canTaho, 0)! >= 350
+                          ? ' (دور آرام / موتور روشن)'
+                          : ''
+                      }`
                     : 'ندارد'}
                 </div>
                 <div className="col-span-2">
@@ -845,7 +1682,7 @@ const GpsLiveDashboardTab: React.FC = () => {
         </div>
       )}
 
-      {periodSummary && (
+      {periodSummary && (resource || live) && (
         <div className="border rounded-lg bg-white overflow-hidden">
           <div className="px-4 py-3 border-b font-semibold text-slate-800 text-sm">
             خلاصه عملکرد در بازه
@@ -865,7 +1702,12 @@ const GpsLiveDashboardTab: React.FC = () => {
                   <th className="p-2 whitespace-nowrap">توقف شعب (حصار)</th>
                   <th className="p-2 whitespace-nowrap">تراز زمان</th>
                   <th className="p-2 whitespace-nowrap">میانگین مصرف</th>
-                  <th className="p-2 whitespace-nowrap">فاصله بین تورها</th>
+                  <th className="p-2 whitespace-nowrap min-w-[200px]">
+                    فاصله بین تورها
+                    <div className="text-[9px] font-normal text-slate-400 mt-0.5">
+                      از پایان تور قبلی تا شروع تور بعدی
+                    </div>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -873,13 +1715,13 @@ const GpsLiveDashboardTab: React.FC = () => {
                   <td className="p-2">
                     {periodSummary.mileageTotal != null ? (
                       <>
-                        <div className="font-semibold text-slate-800">
-                          {periodSummary.mileageTotal.toLocaleString('fa-IR')} km
+                        <div className="font-semibold text-slate-800 tabular-nums">
+                          {fmtEn(periodSummary.mileageTotal, 1)} km
                         </div>
-                        <div className="text-[10px] text-slate-500 space-y-0.5 mt-1">
+                        <div className="text-[10px] text-slate-500 space-y-0.5 mt-1 tabular-nums">
                           {Object.entries(periodSummary.mileageBySource).map(([src, km]) => (
                             <div key={src}>
-                              {src}: {Number(km).toLocaleString('fa-IR')}
+                              {src}: {fmtEn(Number(km), 1)}
                             </div>
                           ))}
                         </div>
@@ -888,49 +1730,55 @@ const GpsLiveDashboardTab: React.FC = () => {
                       '—'
                     )}
                   </td>
-                  <td className="p-2 font-semibold">
-                    {periodSummary.tourCount.toLocaleString('fa-IR')}
+                  <td className="p-2 font-semibold tabular-nums">
+                    {fmtEn(periodSummary.tourCount, 0)}
                   </td>
                   <td className="p-2">
-                    <div className="font-semibold">{fmtHoursDays(periodSummary.hoursTotal)}</div>
+                    <HoursDaysCell hours={periodSummary.hoursTotal} />
                     <div className="text-[10px] text-slate-500 mt-1">شروع تا پایان تورها</div>
                   </td>
                   <td className="p-2">
-                    <div className="font-semibold">{fmtHoursDays(periodSummary.drivingHours)}</div>
-                    <div className="text-[10px] text-slate-500 mt-1">
+                    <HoursDaysCell hours={periodSummary.drivingHours} />
+                    <div className="text-[10px] text-slate-500 mt-1 tabular-nums">
                       {periodSummary.drivingPercent != null
-                        ? `${periodSummary.drivingPercent.toLocaleString('fa-IR')}٪ از مدت کل`
+                        ? `${fmtEn(periodSummary.drivingPercent, 1)}% از مدت کل`
                         : '—'}
                     </div>
                   </td>
                   <td className="p-2">
-                    <div className="font-semibold">{fmtHoursDays(periodSummary.stopTotal)}</div>
+                    <HoursDaysCell hours={periodSummary.stopTotal} />
                     <div className="text-[10px] text-slate-500 mt-1 space-y-0.5">
-                      <div>بین‌راهی: {fmtHoursDays(periodSummary.stopEnRoute)}</div>
                       <div>
-                        خواب قانونی (خارج حصار): {fmtHoursDays(periodSummary.stopLegalOutside)}
+                        بین‌راهی: <HoursDaysCell hours={periodSummary.stopEnRoute} />
                       </div>
-                      <div>سرعتی داخل حصار: {fmtHoursDays(periodSummary.stopInsideFence)}</div>
+                      <div>
+                        خواب قانونی (خارج حصار):{' '}
+                        <HoursDaysCell hours={periodSummary.stopLegalOutside} />
+                      </div>
+                      <div>
+                        سرعتی داخل حصار: <HoursDaysCell hours={periodSummary.stopInsideFence} />
+                      </div>
                       {periodSummary.stopLegal != null &&
                         periodSummary.stopLegalOutside != null &&
                         periodSummary.stopLegal > periodSummary.stopLegalOutside + 0.05 && (
                           <div>
-                            خواب کل (با داخل حصار): {fmtHoursDays(periodSummary.stopLegal)}
+                            خواب کل (با داخل حصار): <HoursDaysCell hours={periodSummary.stopLegal} />
                           </div>
                         )}
-                      <div className="text-slate-400">زیرمجموعه توقف سرعتی ≈۰</div>
+                      <div className="text-slate-400">زیرمجموعه توقف سرعتی ≈0</div>
                     </div>
                   </td>
                   <td className="p-2">
-                    <div className="font-semibold">{fmtHoursDays(periodSummary.stopBranch)}</div>
+                    <HoursDaysCell hours={periodSummary.stopBranch} />
                     <div className="text-[10px] text-amber-800 mt-0.5">
                       جدا از توقف سرعتی — ورود/خروج حصار
                     </div>
                     {periodSummary.branchBreakdown.length > 0 && (
                       <div className="text-[10px] text-slate-500 mt-1 space-y-0.5 max-h-28 overflow-auto">
                         {periodSummary.branchBreakdown.slice(0, 8).map((b) => (
-                          <div key={b.zone}>
-                            {b.zone}: {fmtHoursDays(b.hours)}
+                          <div key={b.zone} className="flex flex-wrap gap-1 items-baseline">
+                            <span>{b.zone}:</span>
+                            <HoursDaysCell hours={b.hours} />
                           </div>
                         ))}
                         {periodSummary.branchBreakdown.length > 8 && (
@@ -940,28 +1788,26 @@ const GpsLiveDashboardTab: React.FC = () => {
                     )}
                   </td>
                   <td className="p-2 min-w-[160px]">
-                    <div>
-                      رانندگی+توقف سرعتی:{' '}
-                      <span className="font-semibold">
-                        {fmtHoursDays(periodSummary.drivingPlusStop)}
-                      </span>
+                    <div className="flex flex-wrap gap-1 items-baseline">
+                      <span>رانندگی+توقف سرعتی:</span>
+                      <HoursDaysCell hours={periodSummary.drivingPlusStop} />
                     </div>
-                    <div className="mt-1">
-                      طبقه‌بندی‌نشده:{' '}
+                    <div className="mt-1 flex flex-wrap gap-1 items-baseline">
                       <span
-                        className={`font-semibold ${
+                        className={
                           periodSummary.unclassifiedHours != null &&
                           periodSummary.unclassifiedHours > 1
                             ? 'text-amber-800'
                             : ''
-                        }`}
+                        }
                       >
-                        {fmtHoursDays(periodSummary.unclassifiedHours)}
+                        طبقه‌بندی‌نشده:
                       </span>
+                      <HoursDaysCell hours={periodSummary.unclassifiedHours} />
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-1">
+                    <div className="text-[10px] text-slate-500 mt-1 tabular-nums">
                       {periodSummary.classifiedPercent != null
-                        ? `${periodSummary.classifiedPercent.toLocaleString('fa-IR')}٪ پوشش GPS`
+                        ? `${fmtEn(periodSummary.classifiedPercent, 1)}% پوشش GPS`
                         : '—'}
                       <div className="mt-0.5">
                         = مدت کل − (رانندگی + توقف سرعتی)
@@ -972,41 +1818,60 @@ const GpsLiveDashboardTab: React.FC = () => {
                     </div>
                   </td>
                   <td className="p-2">
-                    {periodSummary.avgFuelL100 != null
-                      ? `${periodSummary.avgFuelL100.toLocaleString('fa-IR')} L/100km`
-                      : '—'}
-                    {periodSummary.fuelUsedSum != null && (
-                      <div className="text-[10px] text-slate-500">
-                        سوخت کل: {periodSummary.fuelUsedSum.toLocaleString('fa-IR')}
-                      </div>
-                    )}
-                  </td>
-                  <td className="p-2 min-w-[200px]">
-                    {periodSummary.gapAvg != null ? (
-                      <div className="mb-1">
-                        میانگین:{' '}
-                        <span className="font-semibold">{fmtHoursDays(periodSummary.gapAvg)}</span>
+                    {periodSummary.avgFuelL100 != null ? (
+                      <div className="tabular-nums font-semibold">
+                        {fmtEn(periodSummary.avgFuelL100, 2)} L/100km
                       </div>
                     ) : (
-                      <div className="text-slate-400 mb-1">تور متوالی کافی نیست</div>
+                      '—'
                     )}
-                    {periodSummary.gaps.length > 0 && (
-                      <div className="text-[10px] text-slate-600 space-y-1 max-h-32 overflow-auto">
+                    {periodSummary.fuelUsedSum != null && (
+                      <div className="text-[10px] text-slate-500 tabular-nums">
+                        سوخت کل: {fmtEn(periodSummary.fuelUsedSum, 1)} L
+                      </div>
+                    )}
+                    <div className="text-[10px] text-slate-500 mt-1 leading-snug">
+                      از پیام‌های King داخل هر تور: اختلاف سوخت تجمعی CAN/IO
+                      {periodSummary.fuelTourCount > 0
+                        ? ` (${fmtEn(periodSummary.fuelTourCount, 0)} تور دارای داده)`
+                        : ' — اگر دستگاه سوخت نفرستد خالی می‌ماند'}
+                      {periodSummary.fuelMethod === 'per_tour_avg'
+                        ? ' · میانگین ساده تورها'
+                        : periodSummary.fuelMethod === 'weighted'
+                          ? ' · وزنی روی کل بازه'
+                          : ''}
+                    </div>
+                  </td>
+                  <td className="p-2 min-w-[200px]">
+                    {periodSummary.gaps.length === 0 ? (
+                      <span className="text-slate-400">تور متوالی کافی نیست</span>
+                    ) : (
+                      <div className="text-[11px] text-slate-700 space-y-2 max-h-44 overflow-auto tabular-nums">
+                        {periodSummary.gaps.length > 1 && periodSummary.gapAvg != null && (
+                          <div className="text-slate-500 border-b pb-1">
+                            میانگین فواصل: {fmtEn(periodSummary.gapAvg, 2)} h
+                          </div>
+                        )}
                         {periodSummary.gaps.map((g, i) => (
-                          <div key={i} className="bg-slate-50 border rounded px-1.5 py-1">
+                          <div key={i} className="border rounded px-2 py-1.5 bg-slate-50 leading-snug">
+                            <div className="font-semibold text-slate-800 mb-1">
+                              تور {i + 1} → {i + 2}: {fmtEn(g.hours, 2)} h
+                            </div>
                             <div>
-                              تور {i + 1} → {i + 2}:{' '}
-                              <span className="font-medium text-slate-800">
-                                {fmtHoursDays(g.hours)}
-                              </span>
+                              <span className="text-slate-500">پایان: </span>
+                              <JalaliTimeStack
+                                jalali={g.fromJalali}
+                                time={g.fromTime}
+                                hub={g.fromHub}
+                              />
                             </div>
-                            <div className="text-slate-500">
-                              پایان {g.fromLabel}
-                              {g.fromHub ? ` (${g.fromHub})` : ''}
-                            </div>
-                            <div className="text-slate-500">
-                              شروع بعدی {g.toLabel}
-                              {g.toHub ? ` (${g.toHub})` : ''}
+                            <div className="mt-1">
+                              <span className="text-slate-500">شروع: </span>
+                              <JalaliTimeStack
+                                jalali={g.toJalali}
+                                time={g.toTime}
+                                hub={g.toHub}
+                              />
                             </div>
                           </div>
                         ))}
@@ -1020,9 +1885,11 @@ const GpsLiveDashboardTab: React.FC = () => {
         </div>
       )}
 
+      {(resource || latestAssignment) && (
       <div className="border rounded-lg bg-white overflow-hidden">
         <div className="px-4 py-3 border-b font-semibold text-slate-800 text-sm">
           تخصیص‌های ترابری در بازه + آمار ذخیره‌شده مالی/GPS
+          {resource?.vehicleCode ? ` — کد ${resource.vehicleCode}` : ''}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-right">
@@ -1043,23 +1910,31 @@ const GpsLiveDashboardTab: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {!assignments.length && (
+              {!visibleAssignments.length && (
                 <tr>
                   <td colSpan={12} className="p-4 text-center text-slate-500">
-                    هنوز نتیجه‌ای نیست — خودرو/راننده و بازه را جستجو کنید
+                    {loading
+                      ? 'در حال دریافت…'
+                      : resource || latestAssignment
+                        ? 'تخصیصی در این بازه برای این جستجو نیست'
+                        : 'هنوز نتیجه‌ای نیست — خودرو/راننده و بازه را جستجو کنید'}
                   </td>
                 </tr>
               )}
-              {assignments.map((a) => (
+              {visibleAssignments.map((a) => (
                 <tr key={a.announcementId} className="border-t align-top">
-                  <td className="p-2 whitespace-nowrap">
-                    <div>
-                      {a.gpsTour?.startDisplay?.jalali || a.assignmentDisplay?.jalali || '—'}{' '}
-                      {a.gpsTour?.startDisplay?.time || a.assignmentDisplay?.time || ''}
-                    </div>
+                  <td className="p-2 whitespace-nowrap tabular-nums">
+                    <JalaliTimeStack
+                      jalali={a.gpsTour?.startDisplay?.jalali || a.assignmentDisplay?.jalali}
+                      time={a.gpsTour?.startDisplay?.time || a.assignmentDisplay?.time}
+                    />
                     {a.gpsTour?.endDisplay?.jalali && (
-                      <div className="text-[10px] text-slate-500">
-                        تا {a.gpsTour.endDisplay.jalali} {a.gpsTour.endDisplay.time || ''}
+                      <div className="text-[10px] text-slate-500 mt-1 border-t pt-1">
+                        <div className="text-slate-600">پایان</div>
+                        <JalaliTimeStack
+                          jalali={a.gpsTour.endDisplay.jalali}
+                          time={a.gpsTour.endDisplay.time}
+                        />
                       </div>
                     )}
                   </td>
@@ -1127,28 +2002,30 @@ const GpsLiveDashboardTab: React.FC = () => {
                   </td>
                   <td className="p-2">
                     {a.finance?.approvedKilometers != null
-                      ? `${Number(a.finance.approvedKilometers).toLocaleString('fa-IR')} (مصوب)`
+                      ? `${fmtEn(a.finance.approvedKilometers, 1)} (مصوب)`
                       : a.gpsTour?.selectedMileage != null
-                        ? `${a.gpsTour.selectedMileage} (${a.gpsTour.selectedSource || 'انتخاب'})`
+                        ? `${fmtEn(a.gpsTour.selectedMileage, 1)} (${a.gpsTour.selectedSource || 'انتخاب'})`
                         : a.gpsTour?.mileageCan != null
-                          ? `${a.gpsTour.mileageCan} (can)`
+                          ? `${fmtEn(a.gpsTour.mileageCan, 1)} (can)`
                           : '—'}
                   </td>
-                  <td className="p-2">
-                    {a.gpsTour?.drivingHours != null ? `${a.gpsTour.drivingHours} س` : '—'}
+                  <td className="p-2 tabular-nums">
+                    {a.gpsTour?.drivingHours != null ? `${fmtEn(a.gpsTour.drivingHours, 2)} h` : '—'}
                   </td>
-                  <td className="p-2">
-                    {a.gpsTour?.stopTotalHours != null ? `${a.gpsTour.stopTotalHours} س` : '—'}
+                  <td className="p-2 tabular-nums">
+                    {a.gpsTour?.stopTotalHours != null ? `${fmtEn(a.gpsTour.stopTotalHours, 2)} h` : '—'}
                     {a.gpsTour?.stopUnloadHours != null ? (
                       <div className="text-[10px] text-slate-500">
-                        تخلیه {a.gpsTour.stopUnloadHours} س
+                        تخلیه {fmtEn(a.gpsTour.stopUnloadHours, 2)} h
                       </div>
                     ) : null}
                   </td>
-                  <td className="p-2">
+                  <td className="p-2 tabular-nums">
                     {a.gpsTour?.fuelUsedTotal != null
-                      ? `${a.gpsTour.fuelUsedTotal}${
-                          a.gpsTour.fuelLPer100Km != null ? ` (${a.gpsTour.fuelLPer100Km} L/100)` : ''
+                      ? `${fmtEn(a.gpsTour.fuelUsedTotal, 1)} L${
+                          a.gpsTour.fuelLPer100Km != null
+                            ? ` (${fmtEn(a.gpsTour.fuelLPer100Km, 2)} L/100)`
+                            : ''
                         }`
                       : 'ندارد'}
                   </td>
@@ -1168,6 +2045,7 @@ const GpsLiveDashboardTab: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 };

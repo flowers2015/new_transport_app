@@ -118,19 +118,21 @@ async function resolveImei(vehicleCode, assetKind) {
   if (!code) return null;
   const kind = assetKind === 'semi_trailer' ? 'semi_trailer' : 'tractor';
   const exact = await pool.query(
-    `SELECT imei, vehicle_code, asset_kind, plate_number
-     FROM gps_resources
-     WHERE is_active = TRUE AND vehicle_code = $1 AND asset_kind = $2
+    `SELECT r.imei, r.vehicle_code, r.asset_kind, r.plate_number, m.name AS gps_model_name
+     FROM gps_resources r
+     LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
+     WHERE r.is_active = TRUE AND r.vehicle_code = $1 AND r.asset_kind = $2
      LIMIT 1`,
     [code, kind]
   );
   if (exact.rows[0]) return exact.rows[0];
 
   const any = await pool.query(
-    `SELECT imei, vehicle_code, asset_kind, plate_number
-     FROM gps_resources
-     WHERE is_active = TRUE AND vehicle_code = $1
-     ORDER BY CASE WHEN asset_kind = 'tractor' THEN 0 ELSE 1 END
+    `SELECT r.imei, r.vehicle_code, r.asset_kind, r.plate_number, m.name AS gps_model_name
+     FROM gps_resources r
+     LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
+     WHERE r.is_active = TRUE AND r.vehicle_code = $1
+     ORDER BY CASE WHEN r.asset_kind = 'tractor' THEN 0 ELSE 1 END
      LIMIT 5`,
     [code]
   );
@@ -138,10 +140,11 @@ async function resolveImei(vehicleCode, assetKind) {
   if (any.rows.length > 1) return { multiple: any.rows };
 
   const like = await pool.query(
-    `SELECT imei, vehicle_code, asset_kind, plate_number
-     FROM gps_resources
-     WHERE is_active = TRUE AND vehicle_code ILIKE $1
-     ORDER BY vehicle_code ASC
+    `SELECT r.imei, r.vehicle_code, r.asset_kind, r.plate_number, m.name AS gps_model_name
+     FROM gps_resources r
+     LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
+     WHERE r.is_active = TRUE AND r.vehicle_code ILIKE $1
+     ORDER BY r.vehicle_code ASC
      LIMIT 10`,
     [`%${code}%`]
   );
@@ -338,6 +341,7 @@ async function calculateTours(req, res) {
         vehicleCode: imeiRow.vehicle_code || vehicleCode,
         fromDt,
         toDt,
+        gpsModelName: imeiRow.gps_model_name,
       });
       timings.eventsMs = ingested.eventsMs;
       if (!ingested.ok) {

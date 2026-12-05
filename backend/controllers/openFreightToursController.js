@@ -1,0 +1,963 @@
+/**
+ * تورهای باز — فقط خواندنی برای داشبورد ترابری
+ */
+const pool = require('../db');
+const { BASE_COMPLEX_KEYWORDS } = require('../services/gpsTourAnalyzer');
+const {
+  isKingGpsConfigured,
+  getLocations,
+  getEvents,
+  formatDt,
+} = require('../services/kingGpsClient');
+const { parseZoneEvents } = require('../services/gpsTourAnalyzer');
+const { extractOdometerReading } = require('../services/gpsTelemetryProfile');
+
+const DRIVER_NAME_JOINS = `
+  LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
+  LEFT JOIN personal_drivers pd ON fa.assigned_driver_id = pd.id
+`;
+
+const RESOLVED_DRIVER_NAME_SQL = `NULLIF(TRIM(COALESCE(
+  fa.assigned_driver_name, d.name, pd.name
+)), '')`;
+
+const LIVE_STATUSES = ['Assigned', 'تخصیص یافته', 'InTransit', 'در حال حمل'];
+const ARCHIVE_STATUSES = ['Finalized', 'نهایی شده', 'InTransit', 'در حال حمل'];
+
+function toTehranDisplay(input) {
+  if (!input) return { jalali: null, time: null };
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return { jalali: null, time: null };
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (t) => parts.find((p) => p.type === t)?.value;
+    const y = Number(get('year'));
+    const mo = Number(get('month'));
+    const da = Number(get('day'));
+    const { gregorianToJalali } = require('../utils/jalali');
+    const [jy, jm, jd] = gregorianToJalali(y, mo, da);
+    const jalali = `${jy}/${String(jm).padStart(2, '0')}/${String(jd).padStart(2, '0')}`;
+    const time = `${get('hour')}:${get('minute')}:${get('second')}`;
+    return { jalali, time };
+  } catch (_) {
+    return { jalali: null, time: null };
+  }
+}
+
+function isStaffComplex(zoneName) {
+  const name = String(zoneName || '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .toLowerCase();
+  if (!name.trim()) return false;
+  return BASE_COMPLEX_KEYWORDS.some((h) => name.includes(h.toLowerCase()));
+}
+
+function safeFloat(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function loadingStatusFa(st) {
+  const s = String(st || '');
+  if (s === 'in_progress') return 'در حال بارگیری';
+  if (s === 'completed') return 'تمام‌شده';
+  return 'شروع‌نشده';
+}
+
+function parseZoneMarkersJson(raw) {
+  if (!raw) return [];
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(v) ? v : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function buildWarehouseGpsFromMarkers(markers, tourStart, startHub) {
+  let entry = null;
+  let exit = null;
+  for (const m of markers) {
+    const zone = m.zone;
+    const type = String(m.type || m.rawType || '');
+    const isIn = /ورود|in/i.test(type);
+    const isOut = /خروج|out/i.test(type);
+    if (!zone) continue;
+    const staff = isStaffComplex(zone);
+    const hubMatch =
+      startHub && String(zone).toLowerCase().includes(String(startHub).toLowerCase().slice(0, 6));
+    if (!staff && !hubMatch) continue;
+    if (isIn && !entry) {
+      entry = { ...toTehranDisplay(m.time), zone, iso: m.time };
+    }
+    if (isOut) {
+      exit = { ...toTehranDisplay(m.time), zone, iso: m.time };
+    }
+  }
+  if (!exit && tourStart) {
+    exit = {
+      ...toTehranDisplay(tourStart),
+      zone: startHub || 'شروع تور',
+      iso: tourStart,
+      inferred: true,
+    };
+  }
+  return { entry, exit };
+}
+
+function buildZoneVisitList(markers, limit = 14) {
+  return markers.slice(0, limit).map((m) => ({
+    type: String(m.type || m.rawType || '—'),
+    zone: m.zone || '—',
+    ...toTehranDisplay(m.time),
+  }));
+}
+
+function parseMissionDays(v) {
+  if (v == null || v === '') return null;
+  const s = String(v).trim();
+  const direct = Number(s);
+  if (Number.isFinite(direct) && direct > 0) return Math.round(direct * 10) / 10;
+  const m = s.match(/\d+(\.\d+)?/);
+  if (!m) return null;
+  const n = Number(m[0]);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : null;
+}
+
+function tourStartIsoForItem(it) {
+  return (
+    it.gpsTour?.tourStart ||
+    it.warehouseGps?.exit?.iso ||
+    it.warehouseLoading?.endedAt ||
+    null
+  );
+}
+
+function attachTourMetrics(items, nowMs) {
+  for (const it of items) {
+    const startIso = tourStartIsoForItem(it);
+    if (!startIso) {
+      it.tourElapsedDays = null;
+      it.tourElapsedHours = null;
+      it.missionDaysDelta = null;
+      it.daysOverApproved = null;
+      continue;
+    }
+    const startMs = new Date(startIso).getTime();
+    if (!Number.isFinite(startMs)) {
+      it.tourElapsedDays = null;
+      it.tourElapsedHours = null;
+      it.missionDaysDelta = null;
+      it.daysOverApproved = null;
+      continue;
+    }
+    const elapsedMs = Math.max(0, nowMs - startMs);
+    it.tourElapsedDays = Math.round((elapsedMs / 86400000) * 10) / 10;
+    it.tourElapsedHours = Math.round((elapsedMs / 3600000) * 10) / 10;
+    if (it.approvedMissionDays != null) {
+      it.missionDaysDelta =
+        Math.round((it.tourElapsedDays - it.approvedMissionDays) * 10) / 10;
+      it.daysOverApproved =
+        it.missionDaysDelta > 0 ? it.missionDaysDelta : null;
+    } else {
+      it.missionDaysDelta = null;
+      it.daysOverApproved = null;
+    }
+  }
+}
+
+async function loadActiveGpsResources(codes) {
+  if (!codes.length) return { imeiByCode: new Map(), modelByCode: new Map() };
+  const { rows } = await pool.query(
+    `
+    SELECT TRIM(r.vehicle_code::text) AS vehicle_code, r.imei, m.name AS gps_model_name
+    FROM gps_resources r
+    LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
+    WHERE r.is_active = TRUE
+      AND r.imei IS NOT NULL
+      AND TRIM(r.vehicle_code::text) = ANY($1::text[])
+    `,
+    [codes]
+  );
+  const imeiByCode = new Map();
+  const modelByCode = new Map();
+  for (const r of rows) {
+    const c = String(r.vehicle_code);
+    imeiByCode.set(c, String(r.imei).trim());
+    if (r.gps_model_name) modelByCode.set(c, r.gps_model_name);
+  }
+  return { imeiByCode, modelByCode };
+}
+
+function tourClosedAtBase(item) {
+  const endHub = item.gpsTour?.endHub;
+  if (item.gpsTour?.endedAtStaff) return true;
+  if (item.gpsTour?.tourEnd && isStaffComplex(endHub)) return true;
+  if (item.liveGps?.atStaffDepot && item.gpsTour?.tourEnd) return true;
+  const st = String(item.status || '');
+  if ((st.includes('Finalized') || st.includes('نهایی')) && isStaffComplex(endHub)) {
+    return true;
+  }
+  return false;
+}
+
+/** تور بسته در ستاد / تحویل‌شده نیست؛ تابلو زنده = بار باز (شامل توقف در ستاد که باید حرکت کند) */
+function isOperationalOpenTour(item) {
+  if (tourClosedAtBase(item)) return false;
+
+  const st = String(item.status || '');
+  if (st.includes('Delivered') || st.includes('تحویل شده')) return false;
+
+  if (item.rowKind === 'gps_only' || item.rowKind === 'archive_gps') {
+    return !tourClosedAtBase(item);
+  }
+
+  if (item.rowKind === 'live_board') return true;
+
+  return false;
+}
+
+/** تخصیص شده ولی در ستاد بدون بارگیری/حرکت — باید راه بیفتد */
+function assessDepartureAlert(item) {
+  if (item.rowKind !== 'live_board') return null;
+  if (tourClosedAtBase(item)) return null;
+
+  const st = String(item.status || '');
+  if (st.includes('InTransit') || st.includes('حمل')) return null;
+  if (item.warehouseLoading?.status === 'in_progress') return null;
+  if (item.liveGps?.moving) return null;
+
+  const speed = item.liveGps?.speed;
+  const stopped = speed == null || speed <= 5;
+  if (!stopped) return null;
+
+  const atStaff = item.liveGps?.atStaffDepot === true;
+  const loadingSt = item.warehouseLoading?.status || '';
+  const noLoadingStart = !loadingSt || loadingSt === '';
+  const loadingDoneAtDepot = loadingSt === 'completed' && atStaff;
+
+  if (atStaff && (noLoadingStart || loadingDoneAtDepot)) {
+    const hours = item.daysOpen != null ? item.daysOpen * 24 : null;
+    return {
+      level: 'critical',
+      code: loadingDoneAtDepot ? 'loading_done_still_at_depot' : 'assigned_idle_at_depot',
+      message: loadingDoneAtDepot
+        ? 'بارگیری تمام شده اما خودرو هنوز در ستاد و حرکت نکرده — باید راه بیفتد'
+        : 'تخصیص شده — در ستاد بدون شروع بارگیری و بدون حرکت — باید راه بیفتد',
+      hoursAssignedOpen: hours,
+    };
+  }
+
+  if (noLoadingStart && (st.includes('Assigned') || st.includes('تخصیص')) && !item.liveGps) {
+    return {
+      level: 'warning',
+      code: 'assigned_no_live_gps',
+      message: 'تخصیص باز — موقعیت لحظه‌ای King نیست؛ وضعیت توقف در ستاد قابل تأیید نیست',
+    };
+  }
+
+  return null;
+}
+
+const QUEUE_CAT_LABEL = {
+  trailer: 'تریلی',
+  'mini-trailer': 'مینی‌تریلی',
+  'ten-wheel': 'ده‌چرخ',
+  تریلی: 'تریلی',
+  'مینی تریلی': 'مینی‌تریلی',
+  'ده چرخ': 'ده‌چرخ',
+};
+
+async function fetchQueueSummary() {
+  try {
+    const { rows } = await pool.query(`
+      SELECT
+        COALESCE(NULLIF(TRIM(q.vehicle_category), ''), NULLIF(TRIM(v.type), ''), 'نامشخص') AS cat,
+        COUNT(*)::int AS n
+      FROM dispatch_queue_entries q
+      LEFT JOIN vehicles v ON v.id = q.vehicle_id
+      GROUP BY 1
+      ORDER BY n DESC
+    `);
+    const byCategory = rows.map((r) => ({
+      category: r.cat,
+      label: QUEUE_CAT_LABEL[r.cat] || r.cat,
+      count: Number(r.n) || 0,
+    }));
+    const total = byCategory.reduce((s, x) => s + x.count, 0);
+    return { total, byCategory };
+  } catch (e) {
+    if (e?.code === '42P01') return { total: 0, byCategory: [] };
+    throw e;
+  }
+}
+
+async function attachDestinationsAndMissionDays(items) {
+  const ids = items
+    .map((i) => i.announcementId)
+    .filter((id) => id && !String(id).startsWith('gps:'));
+  if (!ids.length) return;
+
+  const destRes = await pool.query(
+    `SELECT freight_announcement_id, city, representative_name, delivery_date, tonnage
+     FROM freight_destinations
+     WHERE freight_announcement_id = ANY($1::varchar[])`,
+    [ids]
+  );
+  const destMap = new Map();
+  for (const d of destRes.rows) {
+    const k = String(d.freight_announcement_id);
+    const list = destMap.get(k) || [];
+    list.push({
+      city: d.city,
+      representativeName: d.representative_name,
+      deliveryDate: d.delivery_date,
+    });
+    destMap.set(k, list);
+  }
+
+  const missionRes = await pool.query(
+    `
+    SELECT
+      fa.id,
+      dc.approved_mission_days AS calc_mission_days,
+      (
+        SELECT dr.expected_days
+        FROM freight_destinations fd
+        INNER JOIN dispatch_routes dr
+          ON dr.is_active = TRUE
+         AND LOWER(TRIM(COALESCE(dr.city, ''))) = LOWER(TRIM(COALESCE(fd.city, '')))
+        WHERE fd.freight_announcement_id = fa.id
+        ORDER BY COALESCE(dr.round_trip_km, 0) DESC NULLS LAST
+        LIMIT 1
+      ) AS route_mission_days
+    FROM freight_announcements fa
+    LEFT JOIN driver_calculations dc ON dc.announcement_id = fa.id
+    WHERE fa.id = ANY($1::varchar[])
+    `,
+    [ids]
+  );
+  const missionMap = new Map();
+  for (const r of missionRes.rows) {
+    const calc = parseMissionDays(r.calc_mission_days);
+    const route = parseMissionDays(r.route_mission_days);
+    const approved = calc != null ? calc : route != null ? route : null;
+    missionMap.set(String(r.id), approved);
+  }
+
+  for (const it of items) {
+    if (String(it.announcementId).startsWith('gps:')) continue;
+    const dests = destMap.get(String(it.announcementId)) || [];
+    it.destinations = dests;
+    it.destinationsLabel =
+      dests
+        .map((d) => {
+          const city = (d.city || '').trim();
+          const rep = (d.representativeName || '').trim();
+          if (!city) return '';
+          return rep ? `${city} (${rep})` : city;
+        })
+        .filter(Boolean)
+        .join(' · ') || '—';
+    it.approvedMissionDays = missionMap.get(String(it.announcementId)) ?? null;
+  }
+}
+
+async function fetchGpsOnlyOpenRows(vehicleCodesWithAnn) {
+  const { rows } = await pool.query(`
+    SELECT DISTINCT ON (TRIM(COALESCE(t.vehicle_code, '')))
+      t.id AS tour_id,
+      t.vehicle_code,
+      t.imei,
+      t.start_hub,
+      t.end_hub,
+      t.tour_start,
+      t.tour_end,
+      t.odo_start_can,
+      t.zone_markers_json,
+      COALESCE(
+        CASE WHEN v.plate_part1 IS NOT NULL
+          THEN CONCAT(v.plate_part1, v.plate_letter, v.plate_part2, '-', v.plate_city_code)
+          ELSE NULL END,
+        r.plate_number
+      ) AS vehicle_plate
+    FROM gps_tours t
+    LEFT JOIN vehicles v ON TRIM(v.vehicle_code::text) = TRIM(t.vehicle_code::text)
+    LEFT JOIN gps_resources r ON TRIM(r.vehicle_code::text) = TRIM(t.vehicle_code::text) AND r.is_active = TRUE
+    WHERE t.tour_start >= NOW() - INTERVAL '120 days'
+      AND TRIM(COALESCE(t.vehicle_code, '')) <> ''
+    ORDER BY TRIM(COALESCE(t.vehicle_code, '')), t.tour_start DESC
+  `);
+
+  const now = Date.now();
+  const out = [];
+  for (const row of rows) {
+    const code = String(row.vehicle_code || '').trim();
+    if (!code || vehicleCodesWithAnn.has(code)) continue;
+    if (isStaffComplex(row.end_hub)) continue;
+
+    const refMs = row.tour_start ? new Date(row.tour_start).getTime() : NaN;
+    const daysOpen = Number.isFinite(refMs)
+      ? Math.round(((now - refMs) / 86400000) * 10) / 10
+      : null;
+
+    const markers = parseZoneMarkersJson(row.zone_markers_json);
+    const warehouseGps = buildWarehouseGpsFromMarkers(markers, row.tour_start, row.start_hub);
+    const zoneVisits = buildZoneVisitList(markers);
+
+    out.push({
+      announcementId: `gps:${row.tour_id}`,
+      announcementCode: null,
+      lineType: null,
+      status: null,
+      assignmentType: null,
+      rowKind: 'gps_only',
+      openReason:
+        'تور GPS ذخیره‌شده برای خودرو، بدون اعلام‌بار باز متصل در تابلو (پایان تور غیر ستاد)',
+      driverName: null,
+      vehicleCode: code,
+      vehiclePlate: row.vehicle_plate,
+      loadingPlace: null,
+      loadingDate: null,
+      daysOpen,
+      approvedMissionDays: null,
+      daysOverApproved: null,
+      assignmentFinalizedAt: null,
+      assignmentFinalizedDisplay: toTehranDisplay(null),
+      assignedAt: row.tour_start,
+      assignedDisplay: toTehranDisplay(row.tour_start),
+      gpsTour: {
+        tourStart: row.tour_start,
+        tourEnd: row.tour_end,
+        startHub: row.start_hub,
+        endHub: row.end_hub,
+        startDisplay: toTehranDisplay(row.tour_start),
+        endDisplay: toTehranDisplay(row.tour_end),
+        mileageCan: null,
+        odoStartCan: safeFloat(row.odo_start_can),
+        endedAtStaff: false,
+      },
+      gpsStaffHint: false,
+      sortAt: row.tour_start,
+      destinations: [],
+      destinationsLabel: '—',
+      warehouseLoading: null,
+      warehouseGps,
+      zoneVisits,
+      zoneSource: markers.length ? 'snapshot' : null,
+      kmSinceTourStart: null,
+    });
+  }
+  return out;
+}
+
+async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
+  if (!isKingGpsConfigured()) return;
+  const codes = [
+    ...new Set(items.map((i) => i.vehicleCode).filter(Boolean).map(String)),
+  ].slice(0, 80);
+
+  const liveByCode = new Map();
+  for (const code of codes) {
+    const imei = imeiByCode.get(code);
+    if (!imei) continue;
+    try {
+      const locMap = await getLocations(imei);
+      if (!locMap || locMap.error) continue;
+      const loc = locMap[imei] || locMap[String(imei)];
+      if (!loc) continue;
+      const zone = loc.nearest_zone_name || loc.nearest_zone || null;
+      const params = loc.params && typeof loc.params === 'object' ? loc.params : loc;
+      const speed = safeFloat(loc.speed) ?? 0;
+      const temp1 = safeFloat(params.temp1 ?? params.io72);
+      const lat = safeFloat(loc.lat ?? loc.latitude);
+      const lng = safeFloat(loc.lng ?? loc.lon ?? loc.longitude);
+      const model = modelByCode.get(code);
+      const odoNow = extractOdometerReading(params, model).value;
+      let statusLabel = 'متوقف';
+      if (speed > 5) statusLabel = 'در حال حرکت';
+      else if (speed <= 0 && safeFloat(params.io239 ?? params.di1) === 1) {
+        statusLabel = 'توقف · موتور روشن';
+      }
+      liveByCode.set(code, {
+        nearestZone: zone,
+        atStaffDepot: isStaffComplex(zone),
+        speed,
+        statusLabel,
+        moving: speed > 5,
+        lat,
+        lng,
+        temp1,
+        odoCanNow: odoNow != null ? Math.round(odoNow * 10) / 10 : null,
+        fridgeAlert: temp1 != null && temp1 < -2,
+      });
+    } catch (_) {
+      /* skip */
+    }
+  }
+
+  for (const it of items) {
+    const code = it.vehicleCode ? String(it.vehicleCode) : null;
+    const live = code ? liveByCode.get(code) : null;
+    it.liveGps = live || null;
+    if (live?.odoCanNow != null && it.gpsTour?.odoStartCan != null) {
+      const delta = live.odoCanNow - it.gpsTour.odoStartCan;
+      if (Number.isFinite(delta) && delta >= 0) {
+        it.kmSinceTourStart = Math.round(delta * 10) / 10;
+      }
+    }
+  }
+}
+
+function zoneKingPendingItems(items) {
+  return items
+    .filter(
+      (i) =>
+        i.vehicleCode &&
+        (!i.zoneVisits || i.zoneVisits.length === 0) &&
+        i.zoneSource !== 'king_events_empty'
+    )
+    .sort((a, b) => {
+      const aEn = a.operationalOpen ? 0 : 1;
+      const bEn = b.operationalOpen ? 0 : 1;
+      if (aEn !== bEn) return aEn - bEn;
+      const aTried = a.zoneSource === 'no_imei' ? 2 : a.zoneSource ? 1 : 0;
+      const bTried = b.zoneSource === 'no_imei' ? 2 : b.zoneSource ? 1 : 0;
+      if (aTried !== bTried) return aTried - bTried;
+      const ta = a.sortAt ? new Date(a.sortAt).getTime() : 0;
+      const tb = b.sortAt ? new Date(b.sortAt).getTime() : 0;
+      return tb - ta;
+    });
+}
+
+async function enrichZonesFromKingEvents(items, imeiByCode, modelByCode, opts = {}) {
+  if (!isKingGpsConfigured()) {
+    return { limit: 0, offset: 0, pendingTotal: 0, fetched: 0, filled: 0 };
+  }
+  const limit = Math.min(40, Math.max(1, Number(opts.limit) || 12));
+  let offset = Math.max(0, Number(opts.offset) || 0);
+  const pending = zoneKingPendingItems(items);
+  if (offset >= pending.length && pending.length) {
+    offset = offset % pending.length;
+  }
+  let targets = pending.slice(offset, offset + limit);
+  if (!targets.length && pending.length) {
+    offset = 0;
+    targets = pending.slice(0, limit);
+  }
+
+  let filled = 0;
+  for (const it of targets) {
+    const code = String(it.vehicleCode);
+    const imei = imeiByCode.get(code);
+    if (!imei) {
+      it.zoneSource = it.zoneSource || 'no_imei';
+      continue;
+    }
+    const from = tourStartIsoForItem(it) || it.assignedAt;
+    if (!from) continue;
+    try {
+      const events = await getEvents(imei, formatDt(new Date(from)), formatDt(new Date()));
+      if (events && !Array.isArray(events)) continue;
+      const parsed = parseZoneEvents(events, modelByCode.get(code));
+      if (!parsed.length) {
+        it.zoneSource = 'king_events_empty';
+        continue;
+      }
+      it.zoneVisits = parsed.slice(0, 14).map((ev) => ({
+        type: ev.type,
+        zone: ev.zone,
+        ...toTehranDisplay(ev.time),
+      }));
+      it.zoneSource = 'king_events';
+      filled += 1;
+      const wh = buildWarehouseGpsFromMarkers(
+        parsed.map((e) => ({ type: e.type, zone: e.zone, time: e.time })),
+        it.gpsTour?.tourStart,
+        it.gpsTour?.startHub
+      );
+      it.warehouseGps = {
+        entry: it.warehouseGps?.entry?.jalali ? it.warehouseGps.entry : wh.entry,
+        exit: it.warehouseGps?.exit?.jalali ? it.warehouseGps.exit : wh.exit,
+      };
+    } catch (_) {
+      /* skip */
+    }
+  }
+  return {
+    limit,
+    offset,
+    pendingTotal: pending.length,
+    fetched: targets.length,
+    filled,
+    nextOffset: pending.length ? (offset + limit) % pending.length : 0,
+  };
+}
+
+async function getOpenFreightTours(req, res) {
+  const t0 = Date.now();
+  try {
+    const lineFilter = String(req.query.lineType || req.query.line || '').trim();
+    const skipKing = ['0', 'no', 'off'].includes(
+      String(req.query.liveGps ?? 'true').toLowerCase()
+    ) || String(req.query.liveGps).toLowerCase() === 'false';
+    const refreshLive =
+      !['0', 'no', 'off', 'false'].includes(String(req.query.refreshLive ?? 'true').toLowerCase());
+    const params = [];
+    let lineClause = '';
+    if (lineFilter) {
+      params.push(lineFilter);
+      lineClause = ` AND (fa.line_type = $${params.length} OR fa.line_type ILIKE $${params.length})`;
+    }
+
+    const queueSummary = await fetchQueueSummary();
+
+    const { rows } = await pool.query(
+      `
+      SELECT
+        fa.id,
+        fa.announcement_code,
+        fa.line_type,
+        fa.status,
+        fa.origin_city,
+        fa.loading_date,
+        fa.loading_status,
+        fa.loading_started_at,
+        fa.loading_ended_at,
+        fa.assignment_type,
+        fa.assignment_finalized_at,
+        fa.updated_at,
+        fa.created_at,
+        ${RESOLVED_DRIVER_NAME_SQL} AS driver_name,
+        v.vehicle_code,
+        COALESCE(
+          CASE WHEN v.plate_part1 IS NOT NULL
+            THEN CONCAT(v.plate_part1, v.plate_letter, v.plate_part2, '-', v.plate_city_code)
+            ELSE NULL END,
+          fa.vehicle_plate
+        ) AS vehicle_plate,
+        (
+          SELECT MAX(src.ts)
+          FROM (
+            SELECT fah.created_at AS ts
+            FROM freight_announcement_history fah
+            WHERE fah.freight_announcement_id = fa.id
+              AND fah.action IN ('ASSIGNED', 'REASSIGNED', 'ASSIGNED_STAGE1', 'ASSIGNED_STAGE2')
+            UNION ALL
+            SELECT da.created_at AS ts
+            FROM dispatch_assignments da
+            WHERE da.freight_announcement_id = fa.id
+              AND (da.is_cancelled IS NULL OR da.is_cancelled = FALSE)
+          ) src
+        ) AS assigned_at,
+        gs.tour_start,
+        gs.tour_end,
+        gs.start_hub,
+        gs.end_hub,
+        gs.mileage_can,
+        gs.odo_start_can,
+        gs.zone_markers_json
+      FROM freight_announcements fa
+      ${DRIVER_NAME_JOINS}
+      LEFT JOIN vehicles v ON v.id = fa.assigned_vehicle_id
+      LEFT JOIN LATERAL (
+        SELECT
+          snap.tour_start,
+          snap.tour_end,
+          snap.start_hub,
+          snap.end_hub,
+          snap.mileage_can,
+          t.odo_start_can,
+          t.zone_markers_json
+        FROM gps_tour_snapshots snap
+        LEFT JOIN gps_tours t ON t.id = snap.gps_tour_id
+        WHERE snap.announcement_id = fa.id
+        ORDER BY snap.created_at DESC
+        LIMIT 1
+      ) gs ON TRUE
+      WHERE fa.assigned_driver_id IS NOT NULL
+        AND fa.assigned_vehicle_id IS NOT NULL
+        AND fa.status NOT IN (
+          'Cancelled', 'لغو شده',
+          'Archived', 'بایگانی شده',
+          'Reannounced', 'اعلام مجدد شده',
+          'Leftover', 'بار مانده',
+          'ReturnedToCreator', 'برگشت به اعلام‌کننده',
+          'Draft', 'پیش‌نویس',
+          'Rejected', 'رد شده'
+        )
+        ${lineClause}
+      ORDER BY COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC
+      LIMIT 800
+      `,
+      params
+    );
+
+    const now = Date.now();
+    const items = [];
+
+    for (const row of rows) {
+      const status = String(row.status || '');
+      const onLiveBoard = LIVE_STATUSES.includes(status);
+      const finalized = row.assignment_finalized_at != null;
+      const hasGpsTour = row.tour_start != null;
+
+      let rowKind = null;
+      let openReason = '';
+
+      if (onLiveBoard) {
+        rowKind = 'live_board';
+        openReason =
+          'در پیگیری اعلام‌بار زنده (بار تخصیص شده؛ ممکن است شهری کم‌بار هم روی تابلو بماند)';
+      } else if (
+        finalized &&
+        ARCHIVE_STATUSES.includes(status) &&
+        hasGpsTour &&
+        !isStaffComplex(row.end_hub)
+      ) {
+        rowKind = 'archive_gps';
+        openReason =
+          'اتمام تخصیص/آرشیو اعلام‌بار؛ تور GPS هنوز به مجتمع/انبار ستاد ختم نشده (بر اساس end_hub)';
+      }
+
+      if (!rowKind) continue;
+
+      const refDate =
+        rowKind === 'archive_gps'
+          ? row.assignment_finalized_at || row.tour_start || row.assigned_at
+          : row.assigned_at || row.updated_at || row.created_at;
+      const refMs = refDate ? new Date(refDate).getTime() : NaN;
+      const daysOpen =
+        Number.isFinite(refMs) ? Math.round(((now - refMs) / 86400000) * 10) / 10 : null;
+
+      const markers = parseZoneMarkersJson(row.zone_markers_json);
+      const warehouseGps = buildWarehouseGpsFromMarkers(
+        markers,
+        row.tour_start,
+        row.start_hub
+      );
+      const zoneVisits = buildZoneVisitList(markers);
+
+      const loadingStatus = row.loading_status || null;
+      const loadingStarted = row.loading_started_at;
+      const loadingEnded = row.loading_ended_at;
+      let hoursSinceLoadingEnd = null;
+      let hoursInLoading = null;
+      if (loadingEnded) {
+        const endMs = new Date(loadingEnded).getTime();
+        if (Number.isFinite(endMs)) {
+          hoursSinceLoadingEnd = Math.round(((now - endMs) / 3600000) * 100) / 100;
+        }
+      }
+      if (loadingStarted) {
+        const stMs = new Date(loadingStarted).getTime();
+        const endRef = loadingEnded ? new Date(loadingEnded).getTime() : now;
+        if (Number.isFinite(stMs) && Number.isFinite(endRef) && endRef >= stMs) {
+          hoursInLoading = Math.round(((endRef - stMs) / 3600000) * 100) / 100;
+        }
+      }
+
+      const warehouseLoading = {
+        status: loadingStatus,
+        statusFa: loadingStatusFa(loadingStatus),
+        isDairyLine:
+          String(row.line_type || '').includes('Dairy') ||
+          String(row.line_type || '').includes('پاستوریزه'),
+        originCity: row.origin_city || null,
+        startedAt: loadingStarted,
+        endedAt: loadingEnded,
+        startedDisplay: toTehranDisplay(loadingStarted),
+        endedDisplay: toTehranDisplay(loadingEnded),
+        hoursInLoading,
+        hoursSinceLoadingEnd,
+      };
+
+      items.push({
+        announcementId: row.id,
+        announcementCode: row.announcement_code || null,
+        lineType: row.line_type,
+        status,
+        assignmentType: row.assignment_type,
+        rowKind,
+        openReason,
+        driverName: row.driver_name,
+        vehicleCode: row.vehicle_code ? String(row.vehicle_code) : null,
+        vehiclePlate: row.vehicle_plate,
+        loadingPlace: row.origin_city || null,
+        loadingDate: row.loading_date,
+        warehouseLoading,
+        warehouseGps,
+        zoneVisits,
+        zoneSource: markers.length ? 'snapshot' : null,
+        kmSinceTourStart: null,
+        daysOpen,
+        approvedMissionDays: null,
+        daysOverApproved: null,
+        tourElapsedDays: null,
+        tourElapsedHours: null,
+        missionDaysDelta: null,
+        assignmentFinalizedAt: row.assignment_finalized_at,
+        assignmentFinalizedDisplay: toTehranDisplay(row.assignment_finalized_at),
+        assignedAt: row.assigned_at,
+        assignedDisplay: toTehranDisplay(row.assigned_at || row.updated_at),
+        gpsTour: hasGpsTour
+          ? {
+              tourStart: row.tour_start,
+              tourEnd: row.tour_end,
+              startHub: row.start_hub,
+              endHub: row.end_hub,
+              startDisplay: toTehranDisplay(row.tour_start),
+              endDisplay: toTehranDisplay(row.tour_end),
+              mileageCan: row.mileage_can != null ? Number(row.mileage_can) : null,
+              odoStartCan: safeFloat(row.odo_start_can),
+              endedAtStaff: isStaffComplex(row.end_hub),
+            }
+          : null,
+        gpsStaffHint: hasGpsTour && isStaffComplex(row.end_hub),
+        sortAt: refDate,
+        liveGps: null,
+      });
+    }
+
+    const vehicleCodesWithAnn = new Set(
+      items.map((i) => i.vehicleCode).filter(Boolean).map(String)
+    );
+    const gpsOnly = await fetchGpsOnlyOpenRows(vehicleCodesWithAnn);
+    items.push(...gpsOnly);
+
+    items.sort((a, b) => {
+      const ta = a.sortAt ? new Date(a.sortAt).getTime() : 0;
+      const tb = b.sortAt ? new Date(b.sortAt).getTime() : 0;
+      return tb - ta;
+    });
+
+    await attachDestinationsAndMissionDays(items);
+
+    const resourceCodes = [
+      ...new Set(items.map((i) => i.vehicleCode).filter(Boolean).map(String)),
+    ].slice(0, 80);
+    const { imeiByCode, modelByCode } = await loadActiveGpsResources(resourceCodes);
+
+    const skipKingEvents = ['0', 'no', 'off'].includes(
+      String(req.query.kingEvents ?? 'true').toLowerCase()
+    );
+
+    let kingEventsMeta = null;
+    if (!skipKing && refreshLive) {
+      await enrichLiveStaffHints(items, imeiByCode, modelByCode);
+    }
+
+    if (!skipKing && !skipKingEvents) {
+      const kingLimit = parseInt(String(req.query.kingEventsLimit || '12'), 10);
+      let kingOffset = parseInt(String(req.query.kingEventsOffset || '0'), 10);
+      const kingAuto = ['1', 'true', 'yes', 'on'].includes(
+        String(req.query.kingEventsAuto || '').toLowerCase()
+      );
+      const maxBatches = kingAuto
+        ? Math.min(20, Math.max(1, parseInt(String(req.query.kingEventsMaxBatches || '15'), 10) || 15))
+        : 1;
+
+      let totalFilled = 0;
+      let batchesRun = 0;
+      for (let b = 0; b < maxBatches; b++) {
+        const meta = await enrichZonesFromKingEvents(items, imeiByCode, modelByCode, {
+          limit: kingLimit,
+          offset: kingOffset,
+        });
+        batchesRun += 1;
+        totalFilled += meta.filled || 0;
+        kingEventsMeta = { ...meta, batchesRun, totalFilled };
+        kingOffset = meta.nextOffset ?? 0;
+        const pendingAfter = zoneKingPendingItems(items).length;
+        if (pendingAfter === 0) break;
+        if (!meta.fetched) break;
+        if (b < maxBatches - 1) {
+          await new Promise((r) => setTimeout(r, 280));
+        }
+      }
+    }
+
+    attachTourMetrics(items, now);
+
+    for (const it of items) {
+      it.operationalOpen = isOperationalOpenTour(it);
+      it.enRoute = it.operationalOpen;
+      it.departureAlert = assessDepartureAlert(it);
+    }
+
+    const operationalItems = items.filter((i) => i.operationalOpen);
+    const counts = {
+      total: operationalItems.length,
+      enRoute: operationalItems.length,
+      stuckAtDepotCritical: operationalItems.filter(
+        (i) => i.departureAlert?.level === 'critical'
+      ).length,
+      loadingInProgress: operationalItems.filter(
+        (i) => i.warehouseLoading?.status === 'in_progress'
+      ).length,
+      loadingCompleted: operationalItems.filter(
+        (i) => i.warehouseLoading?.status === 'completed'
+      ).length,
+      overApprovedDays: operationalItems.filter(
+        (i) => i.daysOverApproved != null && i.daysOverApproved > 0
+      ).length,
+      tempDrop: operationalItems.filter((i) => i.liveGps?.fridgeAlert).length,
+      queueTotal: queueSummary.total,
+    };
+
+    const enRouteByLoading = [
+      {
+        key: 'in_progress',
+        label: 'در حال بارگیری (انبار)',
+        count: counts.loadingInProgress,
+      },
+      {
+        key: 'completed',
+        label: 'بارگیری تمام — در مسیر/انتظار',
+        count: counts.loadingCompleted,
+      },
+      {
+        key: 'not_started',
+        label: 'بارگیری شروع نشده',
+        count: operationalItems.filter(
+          (i) => !i.warehouseLoading?.status || i.warehouseLoading.status === ''
+        ).length,
+      },
+    ];
+
+    return res.json({
+      fetchedAt: new Date().toISOString(),
+      fetchMs: Date.now() - t0,
+      counts,
+      queueSummary,
+      enRouteByLoading,
+      kingEvents: kingEventsMeta,
+      items: operationalItems,
+      allItems: items,
+      notes: [
+        'جدول: بار باز تابلو زنده + در مسیر؛ تور بسته در ستاد / تحویل‌شده حذف می‌شود. توقف در ستاد بدون بارگیری/حرکت = اخطار جدی.',
+        'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
+        'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
+        'روز مصوب: محاسبه راننده یا مسیر dispatch_routes؛ بیش‌مصوب = مدت از شروع تور (GPS) منهای مصوب.',
+        'پیمایش از شروع تور: اختلاف کیلومتر CAN لحظه‌ای و odo_start تور (در صورت نبود CAN — خط تیره).',
+        'نوبت اعلام‌بار: فقط خواندن dispatch_queue_entries — ثبت نوبت دست نخورده.',
+      ],
+    });
+  } catch (err) {
+    console.error('❌ [open-freight-tours]', err);
+    return res.status(500).json({ message: err?.message || 'خطا در دریافت تورهای باز' });
+  }
+}
+
+module.exports = { getOpenFreightTours };

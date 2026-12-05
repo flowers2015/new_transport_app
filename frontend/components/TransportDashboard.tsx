@@ -9,10 +9,25 @@ import WorkflowRules from './WorkflowRules';
 import { BookOpenIcon } from './icons/BookOpenIcon';
 import PerformanceIndexTab from './PerformanceIndexTab';
 import GpsLiveDashboardTab from './GpsLiveDashboardTab';
+import OpenFreightToursTab from './OpenFreightToursTab';
 import HeavyFleetPerformanceTab from './HeavyFleetPerformanceTab';
 import FreightOpsDashboardTab from './FreightOpsDashboardTab';
 
-type DashTab = 'daily' | 'lines' | 'representatives' | 'analytics' | 'freightOps' | 'performance' | 'gpsLive' | 'heavyFleet';
+type DashTab =
+  | 'daily'
+  | 'lines'
+  | 'representatives'
+  | 'analytics'
+  | 'freightOps'
+  | 'performance'
+  | 'gpsLive'
+  | 'openTours'
+  | 'heavyFleet';
+
+/** تب‌های آمار قدیمی — فقط UI؛ برای برگرداندن به true کنید */
+const SHOW_LEGACY_STAT_TABS = false;
+
+const DEFAULT_DASH_TAB: DashTab = SHOW_LEGACY_STAT_TABS ? 'daily' : 'freightOps';
 
 interface StatisticsData {
     timePeriod: string;
@@ -1201,8 +1216,9 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     const [vehicleTypeSearch, setVehicleTypeSearch] = useState('');
     const [monthlySummaryPage, setMonthlySummaryPage] = useState(1);
     const [dailySummaryPage, setDailySummaryPage] = useState(1);
-    const [activeTab, setActiveTab] = useState<DashTab>('daily');
-    const [loadedTabs, setLoadedTabs] = useState<Set<DashTab>>(new Set(['daily']));
+    const [activeTab, setActiveTab] = useState<DashTab>(DEFAULT_DASH_TAB);
+    const [loadedTabs, setLoadedTabs] = useState<Set<DashTab>>(new Set([DEFAULT_DASH_TAB]));
+    const [gpsInitialVehicleCode, setGpsInitialVehicleCode] = useState<string | null>(null);
     const [dailyStats, setDailyStats] = useState<{
         iceCream: StatisticsData[];
         dairy: StatisticsData[];
@@ -1349,6 +1365,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     // Fetch daily stats on mount (only once for teaser)
     // و نه هر بار که فیلترها تغییر می‌کنند
     React.useEffect(() => {
+        if (!SHOW_LEGACY_STAT_TABS) return;
         fetchDailyStats();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []); // فقط یک بار در mount
@@ -1360,21 +1377,12 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     }, [dailyStats]);
 
     React.useEffect(() => {
+        if (!SHOW_LEGACY_STAT_TABS) return;
         const interval = setInterval(() => {
-            setDailyStatsIndex(prev => {
-                const lines = [
-                    { name: 'بستنی', data: dailyStatsRef.current.iceCream },
-                    { name: 'پاستوریزه', data: dailyStatsRef.current.dairy },
-                    { name: 'لبنیات-فروتلند', data: dailyStatsRef.current.ambient }
-                ];
-                
-                // Rotate through all 3 lines regardless of data
-                return (prev + 1) % 3;
-            });
-        }, 5000); // Change every 5 seconds
-        
+            setDailyStatsIndex(prev => (prev + 1) % 3);
+        }, 5000);
         return () => clearInterval(interval);
-    }, []); // Empty dependency array - only run once on mount
+    }, []);
 
     // Export to PDF function
     const handleExportPDF = async () => {
@@ -1425,7 +1433,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
 
 
 
-    if (loading) {
+    if (SHOW_LEGACY_STAT_TABS && loading) {
         return (
             <div className="p-6">
                 <div className="bg-white rounded-lg shadow p-8 text-center">
@@ -1435,7 +1443,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
         );
     }
 
-    if (error) {
+    if (SHOW_LEGACY_STAT_TABS && error) {
         return (
             <div className="p-6">
                 <div className="bg-white rounded-lg shadow p-8 text-center">
@@ -1466,7 +1474,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     <button onClick={() => setIsRulesOpen(true)} className="p-2 rounded-md hover:bg-slate-100" title="قوانین کارتابل">
                         <BookOpenIcon className="w-5 h-5 text-slate-600"/>
                     </button>
-                    {activeTab !== 'daily' && (
+                    {(!SHOW_LEGACY_STAT_TABS || activeTab !== 'daily') && (
                         <button
                             onClick={handleExportPDF}
                             className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 text-sm font-medium flex items-center gap-2"
@@ -1483,50 +1491,54 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
 
             {/* Tabs Navigation */}
             <div className="bg-white rounded-lg shadow">
-                <div className="flex border-b border-slate-200">
-                    <button
-                        onClick={() => handleTabChange('daily')}
-                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
-                            activeTab === 'daily'
-                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
-                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-                        }`}
-                    >
-                        آمار روزانه
-                    </button>
-                    <button
-                        onClick={() => handleTabChange('lines')}
-                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
-                            activeTab === 'lines'
-                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
-                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-                        }`}
-                    >
-                        آمار تخصیص
-                    </button>
-                    <button
-                        onClick={() => handleTabChange('representatives')}
-                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
-                            activeTab === 'representatives'
-                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
-                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-                        }`}
-                    >
-                        آمار کرایه پخش/نماینده
-                    </button>
-                    <button
-                        onClick={() => handleTabChange('analytics')}
-                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
-                            activeTab === 'analytics'
-                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
-                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-                        }`}
-                    >
-                        آنالیز کرایه
-                    </button>
+                <div className="flex border-b border-slate-200 overflow-x-auto">
+                    {SHOW_LEGACY_STAT_TABS && (
+                        <>
+                            <button
+                                onClick={() => handleTabChange('daily')}
+                                className={`flex-1 min-w-[120px] px-4 py-4 text-sm font-semibold transition-colors ${
+                                    activeTab === 'daily'
+                                        ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                        : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                                }`}
+                            >
+                                آمار روزانه
+                            </button>
+                            <button
+                                onClick={() => handleTabChange('lines')}
+                                className={`flex-1 min-w-[120px] px-4 py-4 text-sm font-semibold transition-colors ${
+                                    activeTab === 'lines'
+                                        ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                        : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                                }`}
+                            >
+                                آمار تخصیص
+                            </button>
+                            <button
+                                onClick={() => handleTabChange('representatives')}
+                                className={`flex-1 min-w-[140px] px-4 py-4 text-sm font-semibold transition-colors ${
+                                    activeTab === 'representatives'
+                                        ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                        : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                                }`}
+                            >
+                                آمار کرایه پخش/نماینده
+                            </button>
+                            <button
+                                onClick={() => handleTabChange('analytics')}
+                                className={`flex-1 min-w-[120px] px-4 py-4 text-sm font-semibold transition-colors ${
+                                    activeTab === 'analytics'
+                                        ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                        : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                                }`}
+                            >
+                                آنالیز کرایه
+                            </button>
+                        </>
+                    )}
                     <button
                         onClick={() => handleTabChange('freightOps')}
-                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
+                        className={`flex-1 min-w-[130px] px-4 py-4 text-sm font-semibold transition-colors ${
                             activeTab === 'freightOps'
                                 ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
                                 : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
@@ -1535,18 +1547,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         تخصیص و کرایه
                     </button>
                     <button
-                        onClick={() => handleTabChange('performance')}
-                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
-                            activeTab === 'performance'
-                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
-                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-                        }`}
-                    >
-                        شاخص عملکرد
-                    </button>
-                    <button
                         onClick={() => handleTabChange('heavyFleet')}
-                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
+                        className={`flex-1 min-w-[150px] px-4 py-4 text-sm font-semibold transition-colors ${
                             activeTab === 'heavyFleet'
                                 ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
                                 : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
@@ -1555,14 +1557,34 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         عملکرد ترابری سنگین
                     </button>
                     <button
+                        onClick={() => handleTabChange('openTours')}
+                        className={`flex-1 min-w-[110px] px-4 py-4 text-sm font-semibold transition-colors ${
+                            activeTab === 'openTours'
+                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        تورهای باز
+                    </button>
+                    <button
                         onClick={() => handleTabChange('gpsLive')}
-                        className={`flex-1 px-6 py-4 text-sm font-semibold transition-colors ${
+                        className={`flex-1 min-w-[140px] px-4 py-4 text-sm font-semibold transition-colors ${
                             activeTab === 'gpsLive'
                                 ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
                                 : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
                         }`}
                     >
                         داشبورد لحظه‌ای GPS
+                    </button>
+                    <button
+                        onClick={() => handleTabChange('performance')}
+                        className={`flex-1 min-w-[120px] px-4 py-4 text-sm font-semibold transition-colors ${
+                            activeTab === 'performance'
+                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        شاخص عملکرد
                     </button>
                 </div>
 
@@ -2441,10 +2463,14 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         </div>
                     )}
 
-                    {/* Tab 6: GPS Live */}
+                    {activeTab === 'openTours' && loadedTabs.has('openTours') && <OpenFreightToursTab />}
+
                     {activeTab === 'gpsLive' && loadedTabs.has('gpsLive') && (
                         <div className="space-y-4">
-                            <GpsLiveDashboardTab />
+                            <GpsLiveDashboardTab
+                                initialVehicleCode={gpsInitialVehicleCode}
+                                onInitialVehicleConsumed={() => setGpsInitialVehicleCode(null)}
+                            />
                         </div>
                     )}
                 </div>

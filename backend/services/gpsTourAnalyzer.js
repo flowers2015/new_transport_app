@@ -21,7 +21,14 @@ const OVERSPEED_LIMIT = 105;
 const OVERSPEED_DURATION_SECONDS = 60;
 /** نویز GPS: ورود فوری به Hub بعد از خروج (گاهی همان ثانیه) نباید تور را باطل کند */
 const HUB_FLICKER_SECONDS = 180;
-const ODO_PRIORITY = ['can_odo', 'odo', 'io16', 'io12', 'odor'];
+const {
+  extractOdometerReading,
+  extractOdometerCan: extractCanOdoKm,
+  odometerSourceLabel,
+  extractFuelTotal: extractFuelTotalProfile,
+  extractTankLevel: extractTankLevelProfile,
+  suggestTourMileageSelection,
+} = require('./gpsTelemetryProfile');
 /** ساعت خواب اجباری شرکت — به وقت تهران */
 const TEHRAN_TZ = 'Asia/Tehran';
 const LEGAL_SLEEP_START_MIN = 23 * 60 + 30; // 23:30
@@ -33,46 +40,17 @@ function safeFloat(value, defaultValue = null) {
   return Number.isFinite(n) ? n : defaultValue;
 }
 
-function ioToKm(raw) {
-  if (raw == null) return null;
-  return raw > 100000 ? raw / 1000 : raw;
-}
-
 function extractOdometerCan(params) {
-  if (!params || typeof params !== 'object') return null;
-  const v = safeFloat(params.can_odo);
-  if (v != null && v > 0 && v < 10_000_000) return v;
-  return null;
+  return extractCanOdoKm(params);
 }
 
-function extractOdometerGpsLike(params) {
-  if (!params || typeof params !== 'object') return null;
-  for (const key of ['odo', 'io16', 'io12', 'odor']) {
-    const v = safeFloat(params[key]);
-    if (v != null && v > 0) return key.startsWith('io') ? ioToKm(v) : v;
-  }
-  return null;
+function extractOdometerGpsLike(params, gpsModelName) {
+  const ex = extractOdometerReading(params, gpsModelName);
+  return ex.value != null ? ex.value : null;
 }
 
-function extractOdometer(params) {
-  if (!params || typeof params !== 'object') return { value: null, source: null };
-  for (const key of ODO_PRIORITY) {
-    const v = safeFloat(params[key]);
-    if (v != null && v > 0) {
-      return { value: key.startsWith('io') ? ioToKm(v) : v, source: key };
-    }
-  }
-  return { value: null, source: null };
-}
-
-/** برچسب منبع کیلومترشمار برای UI */
-function odometerSourceLabel(source) {
-  if (!source) return 'ندارد';
-  if (source === 'can_odo') return 'CAN';
-  if (source === 'odo' || source === 'odor') return 'GPS-ODO';
-  if (source === 'io16') return 'IO16';
-  if (source === 'io12') return 'IO12';
-  return String(source).toUpperCase();
+function extractOdometer(params, gpsModelName) {
+  return extractOdometerReading(params, gpsModelName);
 }
 
 function haversineKm(lat1, lng1, lat2, lng2) {
@@ -154,13 +132,8 @@ function calculateTrackMileage(messages, tourStart, tourEnd) {
   return Math.round(total * 10) / 10;
 }
 
-function extractFuelTotal(params) {
-  if (!params || typeof params !== 'object') return null;
-  for (const key of ['total_fuel', 'can_total_fuel', 'fuel_total']) {
-    const v = safeFloat(params[key]);
-    if (v != null && v >= 0) return Math.round(v * 100) / 100;
-  }
-  return null;
+function extractFuelTotal(params, gpsModelName) {
+  return extractFuelTotalProfile(params, gpsModelName);
 }
 
 function extractFuelRemainLiters(params) {
@@ -276,13 +249,8 @@ function detectFuelAnomalies(messages, tourStart, tourEnd) {
   return events;
 }
 
-function extractTankLevel(params) {
-  if (!params || typeof params !== 'object') return null;
-  for (const key of ['can_fls', 'fls', 'fuel_level']) {
-    const v = safeFloat(params[key]);
-    if (v != null && v >= 0 && v <= 100) return Math.round(v * 10) / 10;
-  }
-  return null;
+function extractTankLevel(params, gpsModelName) {
+  return extractTankLevelProfile(params, gpsModelName);
 }
 
 function normalizeTemperature(value) {
@@ -295,20 +263,30 @@ function normalizeTemperature(value) {
   return { value: null, source: 'out_of_range' };
 }
 
-function extractEngineTemp(params) {
+function extractEngineTemp(params, gpsModelName) {
   if (!params || typeof params !== 'object') return { value: null, source: null };
-  for (const key of ['eng_temp', 'engine_temp', 'can_eng_temp']) {
+  const kind = require('./gpsTelemetryProfile').resolveGpsDeviceKind(gpsModelName);
+  const keys =
+    kind === 'teltonika640' || kind === 'teltonika920'
+      ? ['io127', 'eng_temp', 'engine_temp', 'can_eng_temp']
+      : ['eng_temp', 'engine_temp', 'can_eng_temp', 'io127'];
+  for (const key of keys) {
     const out = normalizeTemperature(params[key]);
-    if (out.value != null) return out;
+    if (out.value != null) return { ...out, source: out.source ? `${key}:${out.source}` : key };
   }
   return { value: null, source: null };
 }
 
-function extractAirTemp(params) {
+function extractAirTemp(params, gpsModelName) {
   if (!params || typeof params !== 'object') return { value: null, source: null };
-  for (const key of ['air_temp', 'ambient_temp', 'outside_temp']) {
+  const kind = require('./gpsTelemetryProfile').resolveGpsDeviceKind(gpsModelName);
+  const keys =
+    kind === 'teltonika640' || kind === 'teltonika920'
+      ? ['io128', 'air_temp', 'ambient_temp', 'outside_temp']
+      : ['air_temp', 'ambient_temp', 'outside_temp', 'io128'];
+  for (const key of keys) {
     const out = normalizeTemperature(params[key]);
-    if (out.value != null) return out;
+    if (out.value != null) return { ...out, source: out.source ? `${key}:${out.source}` : key };
   }
   return { value: null, source: null };
 }
@@ -351,7 +329,7 @@ function safeDelta(start, end, maxOk = 500000) {
   return Math.round(d * 10) / 10;
 }
 
-function parseZoneEvents(eventsRaw) {
+function parseZoneEvents(eventsRaw, gpsModelName) {
   const zoneEvents = [];
   if (!Array.isArray(eventsRaw)) return zoneEvents;
   for (const e of eventsRaw) {
@@ -367,7 +345,7 @@ function parseZoneEvents(eventsRaw) {
     let odoSrc = null;
     let odoCan = null;
     if (e.length > 10 && e[10] && typeof e[10] === 'object') {
-      const ex = extractOdometer(e[10]);
+      const ex = extractOdometer(e[10], gpsModelName);
       odo = ex.value;
       odoSrc = ex.source;
       odoCan = extractOdometerCan(e[10]);
@@ -387,14 +365,14 @@ function parseZoneEvents(eventsRaw) {
   return cleanZoneNoise(zoneEvents);
 }
 
-function parseRawEvents(eventsRaw) {
+function parseRawEvents(eventsRaw, gpsModelName) {
   const events = [];
   for (const e of eventsRaw || []) {
     if (!Array.isArray(e) || e.length < 5) continue;
     const params = e.length > 10 && e[10] && typeof e[10] === 'object' ? e[10] : {};
-    const odo = extractOdometer(params);
-    const engTemp = extractEngineTemp(params);
-    const airTemp = extractAirTemp(params);
+    const odo = extractOdometer(params, gpsModelName);
+    const engTemp = extractEngineTemp(params, gpsModelName);
+    const airTemp = extractAirTemp(params, gpsModelName);
     events.push({
       rawType: String(e[0] || '').toLowerCase(),
       desc: String(e[1] || ''),
@@ -411,8 +389,8 @@ function parseRawEvents(eventsRaw) {
       odometer: odo.value != null ? Math.round(odo.value * 10) / 10 : null,
       odometerSource: odo.source,
       odometerCan: extractOdometerCan(params),
-      fuelTotal: extractFuelTotal(params),
-      tankLevel: extractTankLevel(params),
+      fuelTotal: extractFuelTotal(params, gpsModelName),
+      tankLevel: extractTankLevel(params, gpsModelName),
       engineTemp: engTemp.value,
       engineTempSource: engTemp.source,
       airTemp: airTemp.value,
@@ -1352,8 +1330,7 @@ module.exports = {
   extractAirTemp,
   odometerSourceLabel,
   safeFloat,
-  ioToKm,
+  suggestTourMileageSelection,
   HUB_KEYWORDS,
   BASE_COMPLEX_KEYWORDS,
-  ODO_PRIORITY,
 };

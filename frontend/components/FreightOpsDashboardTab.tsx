@@ -578,35 +578,46 @@ const FreightOpsDashboardTab: React.FC = () => {
     const [error, setError] = useState<string | null>(null);
     const [data, setData] = useState<any>(null);
     const [fleet, setFleet] = useState<Fleet>('all');
-    const [eye, setEye] = useState<{ title: string; min: any; max: any } | null>(null);
+    const [eye, setEye] = useState<{ title: string; min: any; max: any; stats?: any } | null>(null);
     const [pieModal, setPieModal] = useState<{ title: string; slices: { name: string; value: number; color: string }[] } | null>(null);
     const [zoom, setZoom] = useState<{ title: string; items: any[]; valueKey: 'count' | 'value' } | null>(null);
     const [detailLine, setDetailLine] = useState('IceCream');
     const [detailSearch, setDetailSearch] = useState('');
     const [detailSort, setDetailSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'trips', dir: 'desc' });
     const [detailPage, setDetailPage] = useState(1);
+    const [periods, setPeriods] = useState<any[]>([]);
+    const [periodTotal, setPeriodTotal] = useState(0);
+    const [periodOffset, setPeriodOffset] = useState(0);
+    const [pickedPeriods, setPickedPeriods] = useState<string[]>([]);
+    const [compare, setCompare] = useState<any[] | null>(null);
+    const [activePeriodId, setActivePeriodId] = useState<string | null>(null);
+    const [catSort, setCatSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'vehicleCat', dir: 'asc' });
 
-    const load = async () => {
+    const load = async (periodId?: string | null) => {
         try {
             setLoading(true);
             setError(null);
-            const s = parseJalaliDate(startDate);
-            const e = parseJalaliDate(endDate);
             const token = localStorage.getItem('token');
-            const params = new URLSearchParams({
-                startYear: String(s.year),
-                startMonth: String(s.month),
-                startDay: String(s.day),
-                endYear: String(e.year),
-                endMonth: String(e.month),
-                endDay: String(e.day),
-            });
+            const params = new URLSearchParams();
+            if (periodId) {
+                params.set('periodId', periodId);
+            } else {
+                const s = parseJalaliDate(startDate);
+                const e = parseJalaliDate(endDate);
+                params.set('startYear', String(s.year));
+                params.set('startMonth', String(s.month));
+                params.set('startDay', String(s.day));
+                params.set('endYear', String(e.year));
+                params.set('endMonth', String(e.month));
+                params.set('endDay', String(e.day));
+            }
             const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard?${params}`), {
                 headers: { Authorization: `Bearer ${token}` },
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(json.message || 'خطا در دریافت گزارش');
             setData(json);
+            setActivePeriodId(periodId || null);
         } catch (err: any) {
             setError(err.message || 'خطا');
             setData(null);
@@ -615,8 +626,38 @@ const FreightOpsDashboardTab: React.FC = () => {
         }
     };
 
+    const loadPeriods = async (offset = 0) => {
+        const token = localStorage.getItem('token');
+        const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard/periods?offset=${offset}&limit=10`), {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) return;
+        setPeriods(json.periods || []);
+        setPeriodTotal(json.total || 0);
+        setPeriodOffset(offset);
+    };
+
+    const runCompare = async (ids: string[]) => {
+        if (ids.length < 2) {
+            setCompare(null);
+            return;
+        }
+        const token = localStorage.getItem('token');
+        const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard/compare?ids=${ids.join(',')}`), {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            setError(json.message || 'خطا در مقایسه');
+            return;
+        }
+        setCompare(json.items || []);
+    };
+
     useEffect(() => {
         load();
+        loadPeriods(0);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -628,7 +669,9 @@ const FreightOpsDashboardTab: React.FC = () => {
         const filtered = q
             ? rows.filter(
                   (r: any) =>
-                      String(r.lastCity).includes(q) || String(r.vehicleType).includes(q)
+                      String(r.lastCity).includes(q) ||
+                      String(r.province || '').includes(q) ||
+                      String(r.vehicleType).includes(q)
               )
             : rows;
         const sorted = [...filtered].sort((a: any, b: any) => {
@@ -639,6 +682,35 @@ const FreightOpsDashboardTab: React.FC = () => {
         });
         return sorted;
     }, [data, detailLine, detailSearch, detailSort]);
+
+    const detailSummary = useMemo(() => {
+        const trips = details.reduce((s: number, r: any) => s + (Number(r.trips) || 0), 0);
+        const units = details.reduce((s: number, r: any) => s + (Number(r.units) || 0), 0);
+        const freight = details.reduce((s: number, r: any) => s + (Number(r.totalFreight) || 0), 0);
+        const byVehicle = new Map<string, number>();
+        details.forEach((r: any) => {
+            byVehicle.set(r.vehicleType, (byVehicle.get(r.vehicleType) || 0) + (Number(r.trips) || 0));
+        });
+        return {
+            trips,
+            units,
+            freight,
+            unitLabel: details[0]?.unitLabel || '',
+            vehicles: [...byVehicle.entries()].sort((a, b) => b[1] - a[1]),
+        };
+    }, [details]);
+
+    const sortedCats = useMemo(() => {
+        const rows = [...(data?.vehicleCats || [])];
+        const { key, dir } = catSort;
+        rows.sort((a: any, b: any) => {
+            const av = key === 'n' ? a.stats?.n : key === 'min' || key === 'median' || key === 'max' ? a.stats?.[key] : a[key];
+            const bv = key === 'n' ? b.stats?.n : key === 'min' || key === 'median' || key === 'max' ? b.stats?.[key] : b[key];
+            const cmp = typeof av === 'number' || typeof bv === 'number' ? (Number(av) || 0) - (Number(bv) || 0) : String(av || '').localeCompare(String(bv || ''), 'fa');
+            return dir === 'asc' ? cmp : -cmp;
+        });
+        return rows;
+    }, [data, catSort]);
 
     const pageSize = 20;
     const pageCount = Math.max(1, Math.ceil(details.length / pageSize));
@@ -685,7 +757,9 @@ const FreightOpsDashboardTab: React.FC = () => {
             <div className="bg-white rounded-lg border p-3 flex flex-wrap gap-2 items-end justify-between">
                 <div>
                     <h3 className="font-semibold text-slate-800">تخصیص و کرایه</h3>
-                    <p className="text-[11px] text-slate-500">فقط تخصیص رفته · دوره روی تاریخ ثبت خودرو و راننده · کیلومتر منابع ÷ ۲</p>
+                    <p className="text-[11px] text-slate-500">
+                        دورهٔ بسته: ناوگان شرکتی از بایگانی مالی، شخصی از تخصیص همان بازه. دورهٔ باز یا تاریخ دستی: هر دو زنده.
+                    </p>
                 </div>
                 <div className="flex flex-wrap gap-2 items-end">
                     <label className="text-[11px] text-slate-500">
@@ -713,11 +787,13 @@ const FreightOpsDashboardTab: React.FC = () => {
                             const r = getDefaultJalaliCycleRange();
                             setStartDate(r.fromSlash);
                             setEndDate(r.toSlash);
+                            setActivePeriodId(null);
+                            setCompare(null);
                         }}
                     >
                         دوره جاری
                     </button>
-                    <button type="button" className="px-3 py-1 bg-sky-600 text-white rounded" onClick={load} disabled={loading}>
+                    <button type="button" className="px-3 py-1 bg-sky-600 text-white rounded" onClick={() => load(null)} disabled={loading}>
                         {loading ? '...' : 'گزارش بگیر'}
                     </button>
                     <div className="flex gap-1">
@@ -734,6 +810,109 @@ const FreightOpsDashboardTab: React.FC = () => {
                     </div>
                 </div>
             </div>
+
+            <div className="bg-white border rounded-lg p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <h3 className="font-medium text-sm">دوره‌های مالی · مقایسه</h3>
+                    <span className="text-[11px] text-slate-500">
+                        {pickedPeriods.length ? `${fa(pickedPeriods.length)} دوره انتخاب شده` : 'یک دوره = گزارش کامل · چند دوره = جدول مقایسه'}
+                    </span>
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-1">
+                    {periods.map((p) => {
+                        const on = pickedPeriods.includes(p.id);
+                        const open = p.status === 'open';
+                        return (
+                            <label key={p.id} className={`border rounded px-2 py-1 text-[11px] cursor-pointer ${on ? 'border-sky-600 bg-sky-50' : ''}`}>
+                                <input
+                                    type="checkbox"
+                                    className="ml-1"
+                                    checked={on}
+                                    onChange={() => {
+                                        setPickedPeriods((cur) => (cur.includes(p.id) ? cur.filter((x) => x !== p.id) : [...cur, p.id]));
+                                    }}
+                                />
+                                {p.periodName}
+                                <span className="text-slate-400"> {open ? 'باز' : 'بایگانی'}</span>
+                            </label>
+                        );
+                    })}
+                </div>
+                <div className="flex flex-wrap gap-2 mt-2 text-xs">
+                    <button type="button" className="border rounded px-2" disabled={periodOffset <= 0} onClick={() => loadPeriods(Math.max(0, periodOffset - 10))}>
+                        دوره‌های جدیدتر
+                    </button>
+                    <span>
+                        {fa(periodOffset + 1)}–{fa(Math.min(periodOffset + 10, periodTotal))} از {fa(periodTotal)}
+                    </span>
+                    <button type="button" className="border rounded px-2" disabled={periodOffset + 10 >= periodTotal} onClick={() => loadPeriods(periodOffset + 10)}>
+                        دوره‌های قدیمی‌تر
+                    </button>
+                    <button
+                        type="button"
+                        className="px-2 py-1 bg-sky-600 text-white rounded"
+                        disabled={loading || pickedPeriods.length === 0}
+                        onClick={() => {
+                            if (pickedPeriods.length === 1) {
+                                setCompare(null);
+                                load(pickedPeriods[0]);
+                            } else {
+                                runCompare(pickedPeriods);
+                                load(pickedPeriods[0]);
+                            }
+                        }}
+                    >
+                        اعمال دوره‌ها
+                    </button>
+                </div>
+                {data?.period && (
+                    <p className="text-[11px] mt-2 text-slate-600">
+                        گزارش فعال: {data.period.periodName} · شرکتی {data.companySource === 'archive' ? 'از بایگانی مالی' : 'زنده (دوره هنوز بسته نشده)'}
+                    </p>
+                )}
+            </div>
+
+            {compare && compare.length > 1 && (
+                <div className="bg-white border rounded-lg overflow-auto">
+                    <h3 className="px-3 pt-3 font-medium">مقایسه اعزام دوره‌ها</h3>
+                    <table className="w-full text-[11px] text-center">
+                        <thead className="bg-slate-50">
+                            <tr>
+                                <th className="p-1 border">لاین</th>
+                                {compare.map((c) => (
+                                    <th key={c.id} className="p-1 border">
+                                        {c.periodName}
+                                        <div className="font-normal text-slate-400">{c.companySource === 'archive' ? 'شرکتی بایگانی' : 'زنده'}</div>
+                                    </th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {['IceCream', 'Dairy', 'Ambient'].map((key) => (
+                                <tr key={key}>
+                                    <td className="p-1 border">{compare[0]?.lines?.find((l: any) => l.lineKey === key)?.lineLabel}</td>
+                                    {compare.map((c) => {
+                                        const l = (c.lines || []).find((x: any) => x.lineKey === key);
+                                        return (
+                                            <td key={c.id} className="p-1 border">
+                                                {fa(l?.totalAssignments)} · ش {fa(l?.companyCount)} · خ {fa(l?.personalCount)}
+                                            </td>
+                                        );
+                                    })}
+                                </tr>
+                            ))}
+                            <tr className="bg-sky-50 font-medium">
+                                <td className="p-1 border">جمع</td>
+                                {compare.map((c) => (
+                                    <td key={c.id} className="p-1 border">
+                                        {fa(c.totals?.totalAssignments)} · ش {fa(c.totals?.companyCount)} · خ {fa(c.totals?.personalCount)}
+                                    </td>
+                                ))}
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            )}
 
             {error && <div className="text-rose-700 bg-rose-50 border border-rose-200 rounded px-3 py-2">{error}</div>}
 
@@ -918,25 +1097,68 @@ const FreightOpsDashboardTab: React.FC = () => {
                         <table className="w-full text-[11px] text-center">
                             <thead>
                                 <tr className="bg-slate-50">
-                                    <th className="p-1 border">دسته</th>
-                                    <th className="p-1 border">لاین</th>
-                                    <th className="p-1 border">کمینه (ریال)</th>
-                                    <th className="p-1 border">میانه (ریال)</th>
-                                    <th className="p-1 border">بیشینه (ریال)</th>
-                                    <th className="p-1 border">نمونه</th>
+                                    {[
+                                        ['vehicleCat', 'دسته'],
+                                        ['lineLabel', 'لاین'],
+                                        ['min', 'کمینه (ریال)'],
+                                        ['median', 'میانه (ریال)'],
+                                        ['max', 'بیشینه (ریال)'],
+                                        ['n', 'نمونه'],
+                                    ].map(([k, l]) => (
+                                        <th key={k} className="p-1 border">
+                                            <button
+                                                type="button"
+                                                onClick={() => setCatSort((s) => ({ key: k, dir: s.key === k && s.dir === 'asc' ? 'desc' : 'asc' }))}
+                                            >
+                                                {l}
+                                                {catSort.key === k ? (catSort.dir === 'asc' ? ' ↑' : ' ↓') : ''}
+                                            </button>
+                                        </th>
+                                    ))}
+                                    <th className="p-1 border"></th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {(data.vehicleCats || []).map((c: any, i: number) => (
-                                    <tr key={i}>
-                                        <td className="p-1 border">{c.vehicleCat}</td>
-                                        <td className="p-1 border">{c.lineLabel}</td>
-                                        <td className="p-1 border">{fa(c.stats?.min)}</td>
-                                        <td className="p-1 border">{fa(c.stats?.median)}</td>
-                                        <td className="p-1 border">{fa(c.stats?.max)}</td>
-                                        <td className="p-1 border">{fa(c.stats?.n)}</td>
-                                    </tr>
-                                ))}
+                                {sortedCats.map((c: any, i: number) => {
+                                    const prev = sortedCats[i - 1];
+                                    const split = i === 0 || prev?.vehicleCat !== c.vehicleCat;
+                                    const band = [...new Set(sortedCats.map((x: any) => x.vehicleCat))].indexOf(c.vehicleCat) % 2 === 0;
+                                    return (
+                                        <React.Fragment key={`${c.vehicleCat}-${c.lineKey}`}>
+                                        {split && (
+                                            <tr>
+                                                <td colSpan={7} className="bg-slate-700 text-white text-right px-2 py-1 text-[11px]">
+                                                    {c.vehicleCat}
+                                                </td>
+                                            </tr>
+                                        )}
+                                        <tr className={band ? 'bg-amber-50' : 'bg-white'}>
+                                            <td className="p-1 border font-medium">{c.vehicleCat}</td>
+                                            <td className="p-1 border">{c.lineLabel}</td>
+                                            <td className="p-1 border">{fa(c.stats?.min)}</td>
+                                            <td className="p-1 border">{fa(c.stats?.median)}</td>
+                                            <td className="p-1 border">{fa(c.stats?.max)}</td>
+                                            <td className="p-1 border">{fa(c.stats?.n)}</td>
+                                            <td className="p-1 border">
+                                                <button
+                                                    type="button"
+                                                    className="text-sky-700"
+                                                    onClick={() =>
+                                                        setEye({
+                                                            title: `کرایه تور · ${c.vehicleCat} · ${c.lineLabel}`,
+                                                            min: c.extremes?.min,
+                                                            max: c.extremes?.max,
+                                                            stats: c.stats,
+                                                        })
+                                                    }
+                                                >
+                                                    جزئیات
+                                                </button>
+                                            </td>
+                                        </tr>
+                                        </React.Fragment>
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
@@ -989,7 +1211,7 @@ const FreightOpsDashboardTab: React.FC = () => {
                             ))}
                             <input
                                 className="border rounded px-2 py-1 text-xs"
-                                placeholder="شهر یا نوع خودرو"
+                                placeholder="شهر، استان یا نوع خودرو"
                                 value={detailSearch}
                                 onChange={(e) => {
                                     setDetailSearch(e.target.value);
@@ -997,12 +1219,24 @@ const FreightOpsDashboardTab: React.FC = () => {
                                 }}
                             />
                         </div>
+                        <div className="mb-2 rounded border bg-slate-50 px-2 py-1.5 text-[11px] text-slate-700 flex flex-wrap gap-x-4 gap-y-1">
+                            <span>ردیف {fa(details.length)}</span>
+                            <span>سفر {fa(detailSummary.trips)}</span>
+                            <span>
+                                جمع {detailSummary.unitLabel || 'حجم'} {fa(Math.round(detailSummary.units * 10) / 10)}
+                            </span>
+                            <span>جمع کرایه {fa(detailSummary.freight)} ریال</span>
+                            <span>
+                                خودرو: {detailSummary.vehicles.map(([name, n]) => `${name} ${fa(n)}`).join(' · ') || '—'}
+                            </span>
+                        </div>
                         <div className="overflow-auto">
                             <table className="w-full text-xs">
                                 <thead>
                                     <tr className="bg-slate-50">
                                         {[
                                             ['vehicleType', 'نوع خودرو'],
+                                            ['province', 'استان'],
                                             ['lastCity', 'شهر مقصد نهایی'],
                                             ['units', 'حجم'],
                                             ['modeFare', 'مد کرایه'],
@@ -1024,6 +1258,7 @@ const FreightOpsDashboardTab: React.FC = () => {
                                     {pageRows.map((r: any, i: number) => (
                                         <tr key={i}>
                                             <td className="p-1 border text-center">{r.vehicleType}</td>
+                                            <td className="p-1 border text-center">{r.province}</td>
                                             <td className="p-1 border text-center">{r.lastCity}</td>
                                             <td className="p-1 border text-center">{fa(r.units)}</td>
                                             <td className="p-1 border text-center">{fa(r.modeFare)}</td>
@@ -1061,6 +1296,30 @@ const FreightOpsDashboardTab: React.FC = () => {
                                 بستن
                             </button>
                         </div>
+                        {eye.stats && (
+                            <table className="w-full text-[11px] text-center mb-3">
+                                <thead>
+                                    <tr className="bg-slate-50">
+                                        <th className="p-1 border">کمینه</th>
+                                        <th className="p-1 border">۲۵٪ پایین</th>
+                                        <th className="p-1 border">میانه</th>
+                                        <th className="p-1 border">۲۵٪ بالا</th>
+                                        <th className="p-1 border">بیشینه</th>
+                                        <th className="p-1 border">نمونه</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr>
+                                        <td className="p-1 border">{fa(eye.stats.min)}</td>
+                                        <td className="p-1 border">{fa(eye.stats.q1)}</td>
+                                        <td className="p-1 border">{fa(eye.stats.median)}</td>
+                                        <td className="p-1 border">{fa(eye.stats.q3)}</td>
+                                        <td className="p-1 border">{fa(eye.stats.max)}</td>
+                                        <td className="p-1 border">{fa(eye.stats.n)}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        )}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <TourCard title="کمینه" t={eye.min} />
                             <TourCard title="بیشینه" t={eye.max} />

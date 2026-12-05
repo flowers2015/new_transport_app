@@ -1,0 +1,733 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getApiUrl } from '../utils/apiConfig';
+import GpsFleetLiveMap, { FleetMapVehicle } from './GpsFleetLiveMap';
+
+type TimeStack = { jalali?: string | null; time?: string | null };
+type LiveGps = {
+  nearestZone?: string | null;
+  atStaffDepot?: boolean;
+  speed?: number | null;
+  statusLabel?: string;
+  temp1?: number | null;
+  fridgeAlert?: boolean;
+  lat?: number | null;
+  lng?: number | null;
+};
+
+type OpenTourRow = {
+  announcementId: string;
+  announcementCode?: string | null;
+  lineType?: string;
+  status?: string;
+  driverName?: string | null;
+  vehicleCode?: string | null;
+  vehiclePlate?: string | null;
+  daysOpen?: number | null;
+  approvedMissionDays?: number | null;
+  daysOverApproved?: number | null;
+  tourElapsedDays?: number | null;
+  tourElapsedHours?: number | null;
+  missionDaysDelta?: number | null;
+  kmSinceTourStart?: number | null;
+  loadingPlace?: string | null;
+  zoneSource?: string | null;
+  departureAlert?: {
+    level?: string;
+    code?: string;
+    message?: string;
+    hoursAssignedOpen?: number | null;
+  } | null;
+  destinationsLabel?: string;
+  warehouseLoading?: {
+    status?: string | null;
+    statusFa?: string;
+    isDairyLine?: boolean;
+    startedDisplay?: TimeStack;
+    endedDisplay?: TimeStack;
+    hoursInLoading?: number | null;
+    hoursSinceLoadingEnd?: number | null;
+  } | null;
+  warehouseGps?: {
+    entry?: (TimeStack & { zone?: string }) | null;
+    exit?: (TimeStack & { zone?: string; inferred?: boolean }) | null;
+  };
+  zoneVisits?: Array<{ type?: string; zone?: string } & TimeStack>;
+  liveGps?: LiveGps | null;
+  gpsTour?: {
+    startHub?: string | null;
+    endHub?: string | null;
+    startDisplay?: TimeStack;
+    endDisplay?: TimeStack;
+    mileageCan?: number | null;
+  } | null;
+};
+
+type QueueSummary = { total: number; byCategory: Array<{ label: string; count: number }> };
+type EnRouteSlice = { key: string; label: string; count: number };
+type KingEventsMeta = {
+  limit?: number;
+  offset?: number;
+  pendingTotal?: number;
+  fetched?: number;
+  filled?: number;
+  nextOffset?: number;
+};
+
+const authHeaders = () => ({
+  Authorization: `Bearer ${localStorage.getItem('token')}`,
+});
+
+const lineLabel = (line?: string) => {
+  if (!line) return '—';
+  if (line === 'IceCream' || line === 'بستنی') return 'بستنی';
+  if (line === 'Dairy' || line === 'پاستوریزه') return 'پاستوریزه';
+  if (line === 'Ambient' || line === 'لبنیات') return 'لبنیات-فروتلند';
+  return line;
+};
+
+const fmtEn = (n: number | null | undefined, digits = 1) => {
+  if (n == null || !Number.isFinite(n)) return '—';
+  return Number(n).toLocaleString('en-US', { maximumFractionDigits: digits });
+};
+
+const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTourRow[] => {
+  const byId = new Map(next.map((r) => [r.announcementId, r]));
+  return prev.map((r) => {
+    const n = byId.get(r.announcementId);
+    if (!n) return r;
+    return {
+      ...r,
+      zoneVisits: n.zoneVisits?.length ? n.zoneVisits : r.zoneVisits,
+      zoneSource: n.zoneSource ?? r.zoneSource,
+      warehouseGps: {
+        entry: n.warehouseGps?.entry?.jalali ? n.warehouseGps.entry : r.warehouseGps?.entry,
+        exit: n.warehouseGps?.exit?.jalali ? n.warehouseGps.exit : r.warehouseGps?.exit,
+      },
+    };
+  });
+};
+
+const zoneEmptyHint = (r: OpenTourRow) => {
+  if ((r.zoneVisits || []).length) return null;
+  switch (r.zoneSource) {
+    case 'king_events_empty':
+      return 'رویداد حصار در بازه تور نیست';
+    case 'no_imei':
+      return 'IMEI خودرو ثبت نشده';
+    default:
+      return 'بدون رویداد حصار (از King/snapshot)';
+  }
+};
+
+const tourExitCell = (r: OpenTourRow) => {
+  if (r.warehouseGps?.exit?.jalali) {
+    return (
+      <TimeCell
+        stack={r.warehouseGps.exit}
+        sub={
+          r.warehouseGps.exit.zone
+            ? `${r.warehouseGps.exit.zone}${r.warehouseGps.exit.inferred ? ' *' : ''}`
+            : null
+        }
+      />
+    );
+  }
+  return <TimeCell stack={r.gpsTour?.startDisplay} sub={r.gpsTour?.startHub || 'شروع تور GPS'} />;
+};
+
+const TimeCell: React.FC<{ stack?: TimeStack | null; sub?: string | null }> = ({ stack, sub }) => (
+  <div className="tabular-nums leading-tight min-w-[72px]">
+    <div>{stack?.jalali || '—'}</div>
+    <div className="text-[10px] text-slate-500">{stack?.time || ''}</div>
+    {sub ? <div className="text-[10px] text-slate-600 mt-0.5">{sub}</div> : null}
+  </div>
+);
+
+const OpenFreightToursTab: React.FC = () => {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [items, setItems] = useState<OpenTourRow[]>([]);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [queueSummary, setQueueSummary] = useState<QueueSummary | null>(null);
+  const [enRouteByLoading, setEnRouteByLoading] = useState<EnRouteSlice[]>([]);
+  const [notes, setNotes] = useState<string[]>([]);
+  const [search, setSearch] = useState('');
+  const [lineFilter, setLineFilter] = useState('');
+  const [filterOverApproved, setFilterOverApproved] = useState(false);
+  const [filterTempDrop, setFilterTempDrop] = useState(false);
+  const [filterStuckDepot, setFilterStuckDepot] = useState(false);
+  const [kingEventsMeta, setKingEventsMeta] = useState<KingEventsMeta | null>(null);
+  const [zoneBackgroundSync, setZoneBackgroundSync] = useState(false);
+  const loadGenRef = useRef(0);
+
+  const [dialog, setDialog] = useState<
+    | null
+    | { type: 'queue' }
+    | { type: 'en_route' }
+    | { type: 'over_approved' }
+    | { type: 'temp_drop' }
+    | { type: 'stuck_depot' }
+    | { type: 'map'; row: OpenTourRow }
+  >(null);
+
+  const fetchTours = useCallback(
+    async (opts: {
+      refreshLive: boolean;
+      kingEvents: boolean;
+      kingEventsAuto?: boolean;
+      kingEventsOffset?: number;
+    }) => {
+      const params = new URLSearchParams();
+      if (lineFilter) params.set('lineType', lineFilter);
+      params.set('liveGps', 'true');
+      params.set('refreshLive', opts.refreshLive ? 'true' : 'false');
+      params.set('kingEvents', opts.kingEvents ? 'true' : 'false');
+      if (opts.kingEventsAuto) params.set('kingEventsAuto', '1');
+      if (opts.kingEventsOffset != null) {
+        params.set('kingEventsOffset', String(opts.kingEventsOffset));
+      }
+      const res = await fetch(getApiUrl(`gps-live/open-freight-tours?${params}`), {
+        headers: authHeaders(),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.message || 'خطا در دریافت لیست');
+      return body;
+    },
+    [lineFilter]
+  );
+
+  const applyListBody = useCallback((body: Record<string, unknown>) => {
+    setItems(Array.isArray(body.items) ? (body.items as OpenTourRow[]) : []);
+    setCounts(body.counts && typeof body.counts === 'object' ? (body.counts as Record<string, number>) : {});
+    setQueueSummary((body.queueSummary as QueueSummary) || null);
+    setEnRouteByLoading(
+      Array.isArray(body.enRouteByLoading) ? (body.enRouteByLoading as EnRouteSlice[]) : []
+    );
+    setNotes(Array.isArray(body.notes) ? (body.notes as string[]) : []);
+    const km = body.kingEvents;
+    if (km && typeof km === 'object') setKingEventsMeta(km as KingEventsMeta);
+    else setKingEventsMeta(null);
+  }, []);
+
+  const load = useCallback(async () => {
+    const gen = ++loadGenRef.current;
+    setLoading(true);
+    setError(null);
+    setZoneBackgroundSync(false);
+    try {
+      const body1 = await fetchTours({ refreshLive: true, kingEvents: false });
+      if (gen !== loadGenRef.current) return;
+      applyListBody(body1);
+
+      const rows = Array.isArray(body1.items) ? (body1.items as OpenTourRow[]) : [];
+      const needsZones = rows.some((r) => !r.zoneVisits?.length);
+      if (needsZones) {
+        setZoneBackgroundSync(true);
+        try {
+          let offset = 0;
+          for (let round = 0; round < 4; round++) {
+            const body2 = await fetchTours({
+              refreshLive: false,
+              kingEvents: true,
+              kingEventsAuto: true,
+              kingEventsOffset: offset,
+            });
+            if (gen !== loadGenRef.current) return;
+            const fresh = Array.isArray(body2.items) ? (body2.items as OpenTourRow[]) : [];
+            setItems((prev) => mergeZoneFromServer(prev, fresh));
+            const km = body2.kingEvents as KingEventsMeta | undefined;
+            if (km && typeof km === 'object') setKingEventsMeta(km);
+            const pending = km?.pendingTotal ?? 0;
+            if (pending <= 0) break;
+            const next = km?.nextOffset ?? 0;
+            if (round > 0 && next === offset) break;
+            offset = next;
+          }
+        } catch (zoneErr) {
+          console.warn('[open-tours] zone background sync:', zoneErr);
+        } finally {
+          if (gen === loadGenRef.current) setZoneBackgroundSync(false);
+        }
+      }
+    } catch (e: unknown) {
+      if (gen === loadGenRef.current) setError(e instanceof Error ? e.message : 'خطا');
+    } finally {
+      if (gen === loadGenRef.current) setLoading(false);
+    }
+  }, [applyListBody, fetchTours]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((r) => {
+      if (filterOverApproved && !(r.daysOverApproved != null && r.daysOverApproved > 0)) return false;
+      if (filterTempDrop && !r.liveGps?.fridgeAlert) return false;
+      if (filterStuckDepot && r.departureAlert?.level !== 'critical') return false;
+      if (!q) return true;
+      return (
+        String(r.vehicleCode || '').toLowerCase().includes(q) ||
+        String(r.driverName || '').toLowerCase().includes(q) ||
+        String(r.announcementCode || '').toLowerCase().includes(q) ||
+        String(r.destinationsLabel || '').toLowerCase().includes(q)
+      );
+    });
+  }, [items, search, filterOverApproved, filterTempDrop]);
+
+  const overApprovedRows = useMemo(
+    () => items.filter((r) => r.daysOverApproved != null && r.daysOverApproved > 0),
+    [items]
+  );
+  const tempDropRows = useMemo(() => items.filter((r) => r.liveGps?.fridgeAlert), [items]);
+  const stuckDepotRows = useMemo(
+    () => items.filter((r) => r.departureAlert?.level === 'critical'),
+    [items]
+  );
+
+  const mapVehicle: FleetMapVehicle | null = useMemo(() => {
+    if (dialog?.type !== 'map') return null;
+    const r = dialog.row;
+    const lat = r.liveGps?.lat;
+    const lng = r.liveGps?.lng;
+    if (lat == null || lng == null || !r.vehicleCode) return null;
+    return {
+      vehicleCode: r.vehicleCode,
+      plateNumber: r.vehiclePlate,
+      lat: Number(lat),
+      lng: Number(lng),
+      statusBucket: r.liveGps?.moving ? 'moving' : 'stopped',
+      statusLabel: r.liveGps?.statusLabel,
+      speed: r.liveGps?.speed,
+    };
+  }, [dialog]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-base font-bold text-slate-800">تورهای باز — عملیات در مسیر</h3>
+          <p className="text-xs text-slate-500 mt-1 max-w-3xl">
+            زمان انبار (GPS) و بارگیری پاستوریزه (برنامه انبار) + وضعیت لحظه‌ای خودرو
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          disabled={loading}
+          className="px-3 py-1.5 text-xs rounded-md bg-sky-600 text-white disabled:opacity-50"
+        >
+          {loading ? '…' : 'بروزرسانی'}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
+        <button
+          type="button"
+          onClick={() => setDialog({ type: 'queue' })}
+          className="text-right border rounded-lg p-3 bg-white hover:bg-slate-50"
+        >
+          <div className="text-xs text-slate-600">در نوبت اعلام‌بار</div>
+          <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.queueTotal ?? 0, 0)}</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setDialog({ type: 'en_route' })}
+          className="text-right border rounded-lg p-3 bg-sky-50 hover:bg-sky-100 border-sky-200"
+        >
+          <div className="text-xs text-sky-900">خودروهای در مسیر / بار دار</div>
+          <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.enRoute ?? 0, 0)}</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setFilterOverApproved(true);
+            setFilterTempDrop(false);
+            setFilterStuckDepot(false);
+            setDialog({ type: 'over_approved' });
+          }}
+          className="text-right border rounded-lg p-3 bg-rose-50 hover:bg-rose-100 border-rose-200"
+        >
+          <div className="text-xs text-rose-900">بیش از روز مصوب</div>
+          <div className="text-2xl font-bold tabular-nums">
+            {fmtEn(counts.overApprovedDays ?? 0, 0)}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setFilterTempDrop(true);
+            setFilterOverApproved(false);
+            setFilterStuckDepot(false);
+            setDialog({ type: 'temp_drop' });
+          }}
+          className="text-right border rounded-lg p-3 bg-violet-50 hover:bg-violet-100 border-violet-200"
+        >
+          <div className="text-xs text-violet-900">افت دما (temp1)</div>
+          <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.tempDrop ?? 0, 0)}</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setFilterStuckDepot(true);
+            setFilterOverApproved(false);
+            setFilterTempDrop(false);
+            setDialog({ type: 'stuck_depot' });
+          }}
+          className="text-right border rounded-lg p-3 bg-red-100 hover:bg-red-200 border-red-400 ring-1 ring-red-300"
+        >
+          <div className="text-xs text-red-950 font-semibold">توقف در ستاد — باید حرکت کند</div>
+          <div className="text-2xl font-bold tabular-nums text-red-900">
+            {fmtEn(counts.stuckAtDepotCritical ?? 0, 0)}
+          </div>
+        </button>
+      </div>
+
+      {(zoneBackgroundSync || loading) && (
+        <div className="text-[11px] text-sky-900 bg-sky-50 border border-sky-200 rounded-md p-2 flex items-center gap-2">
+          <span className="inline-block w-3 h-3 border-2 border-sky-600 border-t-transparent rounded-full animate-spin" />
+          <span>
+            {loading && !zoneBackgroundSync
+              ? 'در حال دریافت لیست خودروهای در مسیر…'
+              : 'داده‌های حصار مسیر و جزئیات مکانی در حال بروزرسانی هستند (۱۲ خودرو در هر نوبت از King)…'}
+          </span>
+        </div>
+      )}
+
+      {notes.length > 0 && (
+        <ul className="text-[11px] text-slate-500 list-disc pr-4">
+          {notes.map((n, i) => (
+            <li key={i}>{n}</li>
+          ))}
+        </ul>
+      )}
+
+      {error && <div className="text-xs text-amber-800 bg-amber-50 border rounded p-2">{error}</div>}
+
+      <div className="flex flex-wrap gap-2 items-center">
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="جستجو کد خودرو، راننده، مقصد…"
+          className="border rounded-md px-3 py-2 text-sm flex-1 min-w-[180px]"
+        />
+        <select
+          value={lineFilter}
+          onChange={(e) => setLineFilter(e.target.value)}
+          className="border rounded-md px-2 py-2 text-sm"
+        >
+          <option value="">همه لاین‌ها</option>
+          <option value="Dairy">پاستوریزه</option>
+          <option value="IceCream">بستنی</option>
+          <option value="Ambient">لبنیات</option>
+        </select>
+        {(filterOverApproved || filterTempDrop || filterStuckDepot) && (
+          <button
+            type="button"
+            className="text-xs border rounded px-2 py-1"
+            onClick={() => {
+              setFilterOverApproved(false);
+              setFilterTempDrop(false);
+              setFilterStuckDepot(false);
+            }}
+          >
+            حذف فیلتر کارت
+          </button>
+        )}
+      </div>
+
+      <div className="border rounded-lg bg-white overflow-x-auto">
+        <table className="w-full text-[11px] text-right min-w-[1400px]">
+          <thead className="bg-slate-100 text-slate-700 sticky top-0 z-10">
+            <tr className="text-[10px]">
+              <th className="p-2 border-l">لاین</th>
+              <th className="p-2 border-l">مقاصد تخصیص‌شده</th>
+              <th className="p-2 border-l">محل بارگیری</th>
+              <th className="p-2 border-l">ورود به محل بارگیری</th>
+              <th className="p-2 border-l">شروع بارگیری</th>
+              <th className="p-2 border-l">پایان بارگیری</th>
+              <th className="p-2 border-l">خروج و شروع تور</th>
+              <th className="p-2 border-l">اتمام تور</th>
+              <th className="p-2 border-l">پیمایش از شروع تور</th>
+              <th className="p-2 border-l">مدت (مصوب / گذشته)</th>
+              <th className="p-2 border-l">خودرو / راننده</th>
+              <th className="p-2 border-l">لحظه‌ای</th>
+              <th className="p-2 border-l">دمای یخچال</th>
+              <th className="p-2 border-l">حصارهای مسیر</th>
+              <th className="p-2">نقشه</th>
+            </tr>
+          </thead>
+          <tbody>
+            {!filtered.length && (
+              <tr>
+                <td colSpan={15} className="p-8 text-center text-slate-500">
+                  {loading ? 'در حال دریافت…' : 'ردیفی نیست'}
+                </td>
+              </tr>
+            )}
+            {filtered.map((r) => (
+              <tr
+                key={r.announcementId}
+                className={`border-t align-top ${
+                  r.departureAlert?.level === 'critical'
+                    ? 'bg-red-50 hover:bg-red-100/80 ring-1 ring-inset ring-red-300'
+                    : 'hover:bg-slate-50/80'
+                }`}
+              >
+                <td className="p-2 border-l font-medium">{lineLabel(r.lineType)}</td>
+                <td className="p-2 border-l max-w-[120px]">{r.destinationsLabel || '—'}</td>
+                <td className="p-2 border-l">
+                  {r.loadingPlace || r.warehouseLoading?.originCity || '—'}
+                </td>
+                <td className="p-2 border-l">
+                  <TimeCell stack={r.warehouseGps?.entry} sub={r.warehouseGps?.entry?.zone} />
+                </td>
+                <td className="p-2 border-l">
+                  <TimeCell
+                    stack={r.warehouseLoading?.startedDisplay}
+                    sub={
+                      r.warehouseLoading?.status === 'in_progress'
+                        ? r.warehouseLoading.statusFa || undefined
+                        : r.warehouseLoading?.statusFa || undefined
+                    }
+                  />
+                </td>
+                <td className="p-2 border-l">
+                  <TimeCell stack={r.warehouseLoading?.endedDisplay} />
+                </td>
+                <td className="p-2 border-l">{tourExitCell(r)}</td>
+                <td className="p-2 border-l">
+                  <TimeCell
+                    stack={r.gpsTour?.endDisplay?.jalali ? r.gpsTour.endDisplay : null}
+                    sub={r.gpsTour?.endHub || (r.gpsTour ? 'تور باز' : undefined)}
+                  />
+                </td>
+                <td className="p-2 border-l tabular-nums">
+                  {r.kmSinceTourStart != null ? (
+                    <div>
+                      <div className="font-medium">{fmtEn(r.kmSinceTourStart, 1)} km</div>
+                      <div className="text-[10px] text-slate-500">CAN از شروع تور</div>
+                    </div>
+                  ) : r.gpsTour?.mileageCan != null ? (
+                    <div>
+                      <div className="font-medium">{fmtEn(r.gpsTour.mileageCan, 1)} km</div>
+                      <div className="text-[10px] text-slate-500">ثبت‌شده تور</div>
+                    </div>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+                <td className="p-2 border-l tabular-nums min-w-[88px]">
+                  <div>مصوب {fmtEn(r.approvedMissionDays, 0)} d</div>
+                  <div>از تور {fmtEn(r.tourElapsedDays, 1)} d</div>
+                  {r.missionDaysDelta != null ? (
+                    <div
+                      className={
+                        r.missionDaysDelta > 0 ? 'text-rose-700 font-medium' : 'text-slate-600'
+                      }
+                    >
+                      اختلاف {r.missionDaysDelta > 0 ? '+' : ''}
+                      {fmtEn(r.missionDaysDelta, 1)} d
+                    </div>
+                  ) : null}
+                </td>
+                <td className="p-2 border-l">
+                  <div className="font-medium">{r.driverName || '—'}</div>
+                  <div className="tabular-nums">{r.vehicleCode || '—'}</div>
+                  <div className="text-[10px] text-slate-500">{r.vehiclePlate || ''}</div>
+                  {r.departureAlert?.level === 'critical' ? (
+                    <div className="mt-1 text-[10px] font-bold text-red-800 leading-snug">
+                      اخطار: {r.departureAlert.message}
+                    </div>
+                  ) : r.departureAlert?.level === 'warning' ? (
+                    <div className="mt-1 text-[10px] text-amber-800">{r.departureAlert.message}</div>
+                  ) : null}
+                </td>
+                <td className="p-2 border-l min-w-[100px]">
+                  {r.liveGps ? (
+                    <div className="space-y-0.5">
+                      {r.departureAlert?.level === 'critical' ? (
+                        <div className="text-[10px] font-bold text-red-800 uppercase tracking-tight">
+                          اخطار جدی — توقف در ستاد
+                        </div>
+                      ) : null}
+                      <div className="font-medium">{r.liveGps.statusLabel || '—'}</div>
+                      <div className="tabular-nums">{fmtEn(r.liveGps.speed, 0)} km/h</div>
+                      <div className="text-[10px] text-slate-600 truncate max-w-[120px]" title={r.liveGps.nearestZone || ''}>
+                        {r.liveGps.nearestZone || '—'}
+                      </div>
+                    </div>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+                <td className="p-2 border-l tabular-nums">
+                  {r.liveGps?.temp1 != null ? (
+                    <span className={r.liveGps.fridgeAlert ? 'text-violet-800 font-bold' : ''}>
+                      {fmtEn(r.liveGps.temp1, 1)}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">ندارد</span>
+                  )}
+                </td>
+                <td className="p-2 border-l max-w-[140px]">
+                  {(r.zoneVisits || []).length ? (
+                    <ul className="space-y-1 max-h-24 overflow-y-auto text-[10px]">
+                      {(r.zoneVisits || []).map((z, i) => (
+                        <li key={i} className="border-b border-slate-100 pb-0.5">
+                          <div className="text-slate-700">{z.type}</div>
+                          <div>{z.zone}</div>
+                          <div className="text-slate-500 tabular-nums">
+                            {z.jalali} {z.time}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <span className="text-slate-400">{zoneEmptyHint(r)}</span>
+                  )}
+                </td>
+                <td className="p-2">
+                  <button
+                    type="button"
+                    disabled={!r.vehicleCode}
+                    className="text-sky-700 border rounded px-2 py-1 hover:bg-sky-50 disabled:opacity-40"
+                    onClick={() => setDialog({ type: 'map', row: r })}
+                  >
+                    نقشه
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {dialog && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setDialog(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[85vh] overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b font-bold text-slate-800">
+              {dialog.type === 'queue' && 'خودروهای در نوبت اعلام‌بار'}
+              {dialog.type === 'en_route' && 'وضعیت بار / مسیر'}
+              {dialog.type === 'over_approved' && 'بیش از روز مصوب مأموریت'}
+              {dialog.type === 'temp_drop' && 'هشدار افت دما (temp1 از King)'}
+              {dialog.type === 'stuck_depot' && 'اخطار جدی — توقف در ستاد (باید حرکت کند)'}
+              {dialog.type === 'map' && `خودرو ${dialog.row.vehicleCode || ''}`}
+            </div>
+            <div className="overflow-y-auto p-4 text-sm space-y-2">
+              {dialog.type === 'queue' && (
+                <>
+                  <p className="text-xs text-slate-500 mb-2">از جدول ثبت نوبت — فقط خواندن</p>
+                  {(queueSummary?.byCategory || []).map((c) => (
+                    <div key={c.label} className="flex justify-between border-b py-1 tabular-nums">
+                      <span>{c.label}</span>
+                      <span className="font-bold">{fmtEn(c.count, 0)}</span>
+                    </div>
+                  ))}
+                  {!queueSummary?.byCategory?.length && (
+                    <div className="text-slate-500">نوبتی ثبت نشده</div>
+                  )}
+                </>
+              )}
+              {dialog.type === 'en_route' &&
+                enRouteByLoading.map((s) => (
+                  <div key={s.key} className="flex justify-between border-b py-1 tabular-nums">
+                    <span>{s.label}</span>
+                    <span className="font-bold">{fmtEn(s.count, 0)}</span>
+                  </div>
+                ))}
+              {dialog.type === 'over_approved' &&
+                (overApprovedRows.length ? (
+                  overApprovedRows.map((r) => (
+                    <div key={r.announcementId} className="border-b py-1 text-xs">
+                      <div>
+                        کد {r.vehicleCode} — {r.driverName}
+                      </div>
+                      <div className="tabular-nums text-rose-800">
+                        از تور {fmtEn(r.tourElapsedDays, 1)} d / مصوب{' '}
+                        {fmtEn(r.approvedMissionDays, 0)} (+{fmtEn(r.daysOverApproved, 1)})
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">موردی نیست</div>
+                ))}
+              {dialog.type === 'temp_drop' &&
+                (tempDropRows.length ? (
+                  tempDropRows.map((r) => (
+                    <div key={r.announcementId} className="border-b py-1 text-xs tabular-nums">
+                      {r.vehicleCode} — temp {fmtEn(r.liveGps?.temp1, 1)}
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">موردی نیست</div>
+                ))}
+              {dialog.type === 'stuck_depot' &&
+                (stuckDepotRows.length ? (
+                  stuckDepotRows.map((r) => (
+                    <div
+                      key={r.announcementId}
+                      className="border-b py-2 text-xs border-red-100 bg-red-50/50 rounded px-2 mb-1"
+                    >
+                      <div className="font-bold text-red-900">
+                        {r.vehicleCode} — {r.driverName || '—'}
+                      </div>
+                      <div className="text-red-800 mt-1">{r.departureAlert?.message}</div>
+                      <div className="text-slate-600 mt-1 tabular-nums">
+                        مقصد: {r.destinationsLabel || '—'} · باز{' '}
+                        {fmtEn(r.daysOpen, 1)} d
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">موردی نیست</div>
+                ))}
+              {dialog.type === 'map' && (
+                <div className="space-y-3">
+                  {mapVehicle ? (
+                    <div className="h-[280px] rounded border overflow-hidden">
+                      <GpsFleetLiveMap
+                        vehicles={[mapVehicle]}
+                        selectedVehicleCode={mapVehicle.vehicleCode}
+                        height={280}
+                      />
+                    </div>
+                  ) : (
+                    <div className="text-amber-800 text-xs">موقعیت لحظه‌ای از King نیست</div>
+                  )}
+                  <div className="text-xs space-y-1">
+                    <div>{dialog.row.liveGps?.statusLabel}</div>
+                    <div className="tabular-nums">سرعت {fmtEn(dialog.row.liveGps?.speed, 0)} km/h</div>
+                    <div>حصار: {dialog.row.liveGps?.nearestZone || '—'}</div>
+                    <div className="tabular-nums">
+                      یخچال: {fmtEn(dialog.row.liveGps?.temp1, 1)}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="p-3 border-t">
+              <button
+                type="button"
+                className="w-full py-2 border rounded-md text-sm"
+                onClick={() => setDialog(null)}
+              >
+                بستن
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default OpenFreightToursTab;

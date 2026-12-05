@@ -190,7 +190,23 @@ async function loadToursOverlapping(imei, fromDt, toDt) {
   return rows;
 }
 
-async function fetchAndUpsertVehicle({ imei, vehicleCode, fromDt, toDt }) {
+async function loadGpsModelName(imei) {
+  try {
+    const r = await pool.query(
+      `SELECT m.name AS gps_model_name
+       FROM gps_resources r
+       LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
+       WHERE r.is_active = TRUE AND r.imei = $1
+       LIMIT 1`,
+      [String(imei)]
+    );
+    return r.rows[0]?.gps_model_name || null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAndUpsertVehicle({ imei, vehicleCode, fromDt, toDt, gpsModelName }) {
   const fromStr = formatDt(fromDt);
   const toStr = formatDt(toDt);
   const tEvents = Date.now();
@@ -215,8 +231,9 @@ async function fetchAndUpsertVehicle({ imei, vehicleCode, fromDt, toDt }) {
   }
 
   const list = Array.isArray(eventsRaw) ? eventsRaw : [];
-  const rawEvents = parseRawEvents(list);
-  const zoneEvents = parseZoneEvents(list);
+  const modelName = gpsModelName || (await loadGpsModelName(imei));
+  const rawEvents = parseRawEvents(list, modelName);
+  const zoneEvents = parseZoneEvents(list, modelName);
   const tours = detectTours(zoneEvents, []);
   const rows = await upsertToursAndLoad(imei, vehicleCode, tours, rawEvents);
   return {
