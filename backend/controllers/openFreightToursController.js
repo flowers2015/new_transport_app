@@ -590,10 +590,16 @@ function isOnTransportLiveBoard(status, assignmentFinalizedAt) {
 }
 
 function isArchiveOpenCandidate(row) {
-  if (row.assignment_finalized_at == null) return false;
   const norm = normalizeFreightAnnouncementStatus(row.status);
-  if (TRANSPORT_LIVE_EXCLUDED_NORM.has(norm)) return false;
-  return true;
+  if (
+    ['Cancelled', 'Archived', 'Leftover', 'ReturnedToCreator', 'Draft', 'Rejected', 'ReAnnounced', 'ChangeRequested'].includes(
+      String(norm)
+    )
+  ) {
+    return false;
+  }
+  if (row.assignment_finalized_at != null) return true;
+  return String(norm) === 'Finalized';
 }
 
 function isPersonalAssignmentType(assignmentType) {
@@ -716,13 +722,24 @@ async function attachDestinationsAndMissionDays(items) {
     .filter((id) => id && !String(id).startsWith('gps:'));
   if (!ids.length) return;
 
-  const destRes = await pool.query(
-    `SELECT freight_announcement_id, city, representative_name, delivery_date, tonnage
-     FROM freight_destinations
-     WHERE freight_announcement_id = ANY($1::varchar[])
-     ORDER BY freight_announcement_id, id ASC`,
-    [ids]
-  );
+  let destRes;
+  try {
+    destRes = await pool.query(
+      `SELECT freight_announcement_id, city, representative_name, delivery_date, tonnage
+       FROM freight_destinations
+       WHERE freight_announcement_id = ANY($1::varchar[])
+       ORDER BY freight_announcement_id, COALESCE(sort_order, 2147483647) ASC, id ASC`,
+      [ids]
+    );
+  } catch (_) {
+    destRes = await pool.query(
+      `SELECT freight_announcement_id, city, representative_name, delivery_date, tonnage
+       FROM freight_destinations
+       WHERE freight_announcement_id = ANY($1::varchar[])
+       ORDER BY freight_announcement_id, id ASC`,
+      [ids]
+    );
+  }
   const destMap = new Map();
   for (const d of destRes.rows) {
     const k = String(d.freight_announcement_id);
@@ -1059,9 +1076,23 @@ async function getOpenFreightTours(req, res) {
 
     const queueSummary = await fetchQueueSummary();
 
-    const { rows } = await pool.query(
-      `
-      SELECT
+    const assignedAtSql = `
+        (
+          SELECT MAX(src.ts)
+          FROM (
+            SELECT fah.created_at AS ts
+            FROM freight_announcement_history fah
+            WHERE fah.freight_announcement_id = fa.id
+              AND fah.action IN ('ASSIGNED', 'REASSIGNED', 'ASSIGNED_STAGE1', 'ASSIGNED_STAGE2')
+            UNION ALL
+            SELECT da.created_at AS ts
+            FROM dispatch_assignments da
+            WHERE da.freight_announcement_id = fa.id
+              AND (da.is_cancelled IS NULL OR da.is_cancelled = FALSE)
+          ) src
+        )`;
+
+    const selectCols = `
         fa.id,
         fa.announcement_code,
         fa.line_type,
@@ -1083,30 +1114,16 @@ async function getOpenFreightTours(req, res) {
             ELSE NULL END,
           fa.vehicle_plate
         ) AS vehicle_plate,
-        (
-          SELECT MAX(src.ts)
-          FROM (
-            SELECT fah.created_at AS ts
-            FROM freight_announcement_history fah
-            WHERE fah.freight_announcement_id = fa.id
-              AND fah.action IN ('ASSIGNED', 'REASSIGNED', 'ASSIGNED_STAGE1', 'ASSIGNED_STAGE2')
-            UNION ALL
-            SELECT da.created_at AS ts
-            FROM dispatch_assignments da
-            WHERE da.freight_announcement_id = fa.id
-              AND (da.is_cancelled IS NULL OR da.is_cancelled = FALSE)
-          ) src
-        ) AS assigned_at,
+        ${assignedAtSql} AS assigned_at,
         gs.tour_start,
         gs.tour_end,
         gs.start_hub,
         gs.end_hub,
         gs.mileage_can,
         gs.odo_start_can,
-        gs.zone_markers_json
-      FROM freight_announcements fa
-      ${DRIVER_NAME_JOINS}
-      LEFT JOIN vehicles v ON v.id = fa.assigned_vehicle_id
+        gs.zone_markers_json`;
+
+    const gpsSnapJoin = `
       LEFT JOIN LATERAL (
         SELECT
           snap.tour_start,
@@ -1121,31 +1138,58 @@ async function getOpenFreightTours(req, res) {
         WHERE snap.announcement_id = fa.id
         ORDER BY snap.created_at DESC
         LIMIT 1
-      ) gs ON TRUE
-      WHERE fa.assigned_vehicle_id IS NOT NULL
-        AND fa.status NOT IN (
+      ) gs ON TRUE`;
+
+    const deadStatusSql = `
+        fa.status NOT IN (
           'Cancelled', 'لغو شده',
           'Archived', 'بایگانی شده',
           'Reannounced', 'اعلام مجدد شده',
           'Leftover', 'بار مانده',
           'ReturnedToCreator', 'برگشت به اعلام‌کننده',
           'Draft', 'پیش‌نویس',
-          'Rejected', 'رد شده'
-        )
+          'Rejected', 'رد شده',
+          'ChangeRequested', 'درخواست تغییر'
+        )`;
+
+    const companyLatestSql = `
+      SELECT DISTINCT ON (TRIM(v.vehicle_code::text))
+        ${selectCols}
+      FROM freight_announcements fa
+      ${DRIVER_NAME_JOINS}
+      INNER JOIN vehicles v
+        ON v.id = fa.assigned_vehicle_id
+       AND TRIM(COALESCE(v.vehicle_code::text, '')) <> ''
+      ${gpsSnapJoin}
+      WHERE ${deadStatusSql}
+        ${lineClause}
+      ORDER BY
+        TRIM(v.vehicle_code::text),
+        COALESCE(${assignedAtSql}, fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC NULLS LAST
+    `;
+
+    const personalLiveSql = `
+      SELECT
+        ${selectCols}
+      FROM freight_announcements fa
+      ${DRIVER_NAME_JOINS}
+      LEFT JOIN vehicles v ON v.id = fa.assigned_vehicle_id
+      ${gpsSnapJoin}
+      WHERE fa.assigned_vehicle_id IS NOT NULL
+        AND ${deadStatusSql}
+        AND fa.assignment_finalized_at IS NULL
+        AND fa.status NOT IN ('Finalized', 'نهایی شده', 'تکمیل شده')
         AND (
-          (
-            fa.assignment_finalized_at IS NULL
-            AND fa.status NOT IN (
-              'Finalized', 'نهایی شده', 'تکمیل شده',
-              'ChangeRequested', 'درخواست تغییر'
-            )
-          )
-          OR fa.assignment_finalized_at IS NOT NULL
+          LOWER(COALESCE(fa.assignment_type, '')) LIKE '%person%'
+          OR fa.assignment_type LIKE '%شخص%'
         )
         ${lineClause}
-      ORDER BY COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC
-      LIMIT 1200
-      `,
+      ORDER BY COALESCE(fa.updated_at, fa.created_at) DESC
+      LIMIT 800
+    `;
+
+    const { rows } = await pool.query(
+      fleetScope === 'personal' ? personalLiveSql : companyLatestSql,
       params
     );
 
@@ -1165,11 +1209,11 @@ async function getOpenFreightTours(req, res) {
       let openReason = '';
 
       const personalAnn = isPersonalAssignmentType(row.assignment_type);
-      if (fleetScope === 'company' && personalAnn) {
+      if (fleetScope === 'personal' && !personalAnn) {
         skippedFleetScope += 1;
         continue;
       }
-      if (fleetScope === 'personal' && !personalAnn) {
+      if (fleetScope === 'company' && !String(row.vehicle_code || '').trim()) {
         skippedFleetScope += 1;
         continue;
       }
@@ -1372,6 +1416,15 @@ async function getOpenFreightTours(req, res) {
     }
 
     const operationalItems = items.filter((i) => i.operationalOpen);
+    console.log('📊 [open-freight-tours]', {
+      fleetScope,
+      sqlRows: rows.length,
+      liveBoardCandidates: liveBoardRows,
+      archiveCandidates: archiveRows,
+      skippedFleetScope,
+      skippedNoRowKind,
+      operationalReturned: operationalItems.length,
+    });
     const counts = {
       total: operationalItems.length,
       enRoute: operationalItems.length,
@@ -1431,10 +1484,10 @@ async function getOpenFreightTours(req, res) {
       items: operationalItems,
       allItems: items,
       notes: [
-        `جدول (${fleetScope}): تابلو زنده = بدون assignment_finalized_at و وضعیت‌های انتظار تخصیص/تخصیص‌یافته/در حال حمل (فارسی و انگلیسی). آرشیو = اتمام تخصیص ولی تور هنوز به ستاد ختم نشده.`,
+        `جدول (${fleetScope}): خواندن جدا از کارتابل — خودروهای ناوگان شرکتی با آخرین تخصیص روی تابلو زنده یا آرشیو باز.`,
         fleetScope === 'company'
-          ? 'شرکتی: برای هر کد خودرو فقط جدیدترین تخصیص بین لاین‌ها نمایش داده می‌شود.'
-          : 'شخصی: فقط assignment_type شخصی.',
+          ? 'شرکتی: نوع تخصیص شخصی/شرکتی فیلتر نمی‌شود؛ ملاک کد خودرو در جدول ناوگان شرکتی است. هر کد یک ردیف (آخرین تخصیص بین لاین‌ها). آرشیو نهایی‌شده فقط اگر تور به ستاد نرسیده.'
+          : 'شخصی: فقط assignment_type شخصی روی تابلو زنده.',
         'نویز حصار: فقط انبار شخصی (امین‌زاده) شب — ورود/خروج زیر ۳ دقیقه حذف می‌شود؛ شیفت شب ستاد دست نخورده.',
         'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج بارگیری. پایان = برگشت ستاد بعد از مقصد — سفر بعدی قاطی نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
