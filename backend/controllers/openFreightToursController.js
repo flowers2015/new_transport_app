@@ -473,6 +473,13 @@ function parseMissionDays(v) {
   return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : null;
 }
 
+/** ستون «حق ماموریت مصوب» در مدیریت شهرها — در عمل مدت مصوب (روز) است */
+function parseApprovedAllowanceDays(v) {
+  if (v == null || v === '') return null;
+  const n = Number(toEnDigits(v));
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : null;
+}
+
 function cityMatchKey(s) {
   return toEnDigits(s)
     .replace(/ي/g, 'ی')
@@ -513,15 +520,22 @@ function pickExactCityRoute(routeRows, city) {
   for (const rt of routeRows) {
     if (rt.is_active === false) continue;
     if (cityCompactKey(rt.city) !== key) continue;
-    const raw =
+    const allowanceDays = parseApprovedAllowanceDays(rt.approved_allowance);
+    const expectedRaw =
       rt.expected_days != null && String(rt.expected_days).trim() !== ''
         ? String(rt.expected_days).trim()
         : null;
-    const days = parseMissionDays(raw);
+    const days = allowanceDays ?? parseMissionDays(expectedRaw);
     const km = Number(rt.round_trip_km) || 0;
     const active = rt.is_active !== false;
-    const score = (days != null ? 8 : 0) + (active ? 2 : 0) + (km > 0 ? 1 : 0);
+    const score =
+      (allowanceDays != null ? 16 : 0) +
+      (days != null ? 8 : 0) +
+      (active ? 2 : 0) +
+      (km > 0 ? 1 : 0);
     if (!best || score > best.score || (score === best.score && km > best.km)) {
+      const raw =
+        allowanceDays != null ? String(allowanceDays) : expectedRaw;
       best = { days, raw, km, score, city: rt.city };
     }
   }
@@ -607,10 +621,20 @@ function attachTourMetrics(items, nowMs) {
     it.tourElapsedDays = Math.round((elapsedMs / 86400000) * 10) / 10;
     it.tourElapsedHours = Math.round((elapsedMs / 3600000) * 10) / 10;
     if (it.approvedMissionDays != null) {
-      it.missionDaysDelta =
-        Math.round((it.tourElapsedDays - it.approvedMissionDays) * 10) / 10;
-      it.daysOverApproved =
-        it.missionDaysDelta > 0 ? it.missionDaysDelta : null;
+      const elapsedForMission =
+        it.tourElapsedDays ??
+        (it.daysSinceAssignment != null ? it.daysSinceAssignment : it.daysOpen);
+      const elapsed =
+        elapsedForMission != null && Number.isFinite(Number(elapsedForMission))
+          ? Number(elapsedForMission)
+          : it.tourElapsedDays;
+      if (elapsed == null) {
+        it.missionDaysDelta = null;
+        it.daysOverApproved = null;
+        continue;
+      }
+      it.missionDaysDelta = Math.round((elapsed - it.approvedMissionDays) * 10) / 10;
+      it.daysOverApproved = it.missionDaysDelta > 0 ? it.missionDaysDelta : null;
     } else {
       it.missionDaysDelta = null;
       it.daysOverApproved = null;
@@ -762,8 +786,25 @@ function dedupeByVehicleCodeLatest(items) {
   return [...byCode.values(), ...noCode];
 }
 
+/** تور از نگاه GPS تمام شده یا رسوب کرده — از جدول داشبورد خارج می‌شود (تابلو اعلام بار دست نخورده) */
+function isOpenTourResolved(item) {
+  if (destinationVisited(item) && returnedToHqAfterExit(item)) return true;
+  if (item.gpsTour?.endedAtStaff || item.warehouseGps?.tourEnd?.iso) return true;
+  if (!tourHasExited(item)) return false;
+  if (!returnedToHqAfterExit(item)) return false;
+  const assignedMs = item.assignedAt ? new Date(item.assignedAt).getTime() : NaN;
+  const exitMs = item.warehouseGps?.exit?.iso
+    ? new Date(item.warehouseGps.exit.iso).getTime()
+    : NaN;
+  if (!Number.isFinite(assignedMs) || !Number.isFinite(exitMs)) return false;
+  const daysSinceAssign = (Date.now() - assignedMs) / 86400000;
+  const hoursSinceExit = (Date.now() - exitMs) / 3600000;
+  return daysSinceAssign >= 2 && hoursSinceExit >= 36;
+}
+
 /** همان محدودهٔ تابلو — برای تعداد و جدول (نه فیلتر GPS ستاد) */
 function isBoardListRow(item) {
+  if (isOpenTourResolved(item)) return false;
   if (item.rowKind === 'dispatch_board') return true;
   if (item.rowKind !== 'live_board') return false;
   if (isLocalStaffOnlyDests(item.destinations)) return false;
@@ -844,26 +885,48 @@ function returnedToHqAfterExit(item) {
   });
 }
 
+function stalledAtStaffAfterExit(item) {
+  const speed = item.liveGps?.speed;
+  const stopped = speed == null || speed <= 5;
+  if (!stopped || item.liveGps?.moving) return false;
+  return item.liveGps?.atStaffDepot === true;
+}
+
 /**
- * قرمز فقط وقتی: از محل بارگیری خارج شده، ولی نه به مقصد رسیده و نه برگشته،
- * و هنوز در ستاد ایستاده (عازم نشده).
- * اعلام‌شدهٔ امروز که هنوز نرفته بار بزند قرمز نمی‌شود.
+ * اعلام امروز بدون خروج: بدون قرمز.
+ * خروج خورده، مقصد نرفته، به انبار برگشته: قرمز (مثل چابهار).
+ * خروج خورده، هنوز نرفته و در ستاد: قرمز (عازم نشده).
  */
 function assessDepartureAlert(item) {
   if (item.rowKind !== 'live_board' && item.rowKind !== 'dispatch_board') return null;
   if (!tourHasExited(item)) return null;
-  if (destinationVisited(item) || returnedToHqAfterExit(item)) return null;
+  if (destinationVisited(item) && returnedToHqAfterExit(item)) return null;
 
-  const speed = item.liveGps?.speed;
-  const stopped = speed == null || speed <= 5;
-  if (!stopped || item.liveGps?.moving) return null;
-  if (item.liveGps?.atStaffDepot !== true) return null;
+  const atStaff = stalledAtStaffAfterExit(item);
+  const atStaffOrParked =
+    atStaff ||
+    (item.liveGps?.speed != null &&
+      item.liveGps.speed <= 5 &&
+      /انبار مرکزی|پارکینگ|سکو/i.test(String(item.liveGps?.nearestZone || '')));
 
-  return {
-    level: 'critical',
-    code: 'exited_loading_not_departed',
-    message: 'خروج از محل بارگیری ثبت شده اما هنوز عازم مقصد نشده و در ستاد مانده',
-  };
+  if (returnedToHqAfterExit(item) && !destinationVisited(item) && atStaffOrParked) {
+    return {
+      level: 'critical',
+      code: 'exited_returned_hq_without_dest',
+      message:
+        'بارگیری تمام و خروج ثبت شده، اما بدون رسیدن به مقصد به انبار/ستاد برگشته و توقف کرده',
+    };
+  }
+
+  if (!returnedToHqAfterExit(item) && !destinationVisited(item) && atStaff) {
+    return {
+      level: 'critical',
+      code: 'exited_loading_not_departed',
+      message: 'خروج از محل بارگیری ثبت شده اما هنوز عازم مقصد نشده و در ستاد مانده',
+    };
+  }
+
+  return null;
 }
 
 const QUEUE_CAT_LABEL = {
@@ -939,7 +1002,12 @@ async function attachDestinationsAndMissionDays(items) {
   try {
     const rr = await pool.query(
       `
-      SELECT city, expected_days::TEXT AS expected_days, round_trip_km, is_active
+      SELECT
+        city,
+        expected_days::TEXT AS expected_days,
+        approved_allowance,
+        round_trip_km,
+        is_active
       FROM dispatch_routes
       WHERE is_active IS NOT FALSE
       `
@@ -976,13 +1044,6 @@ async function attachDestinationsAndMissionDays(items) {
       if (hit?.days == null) continue;
       if (!found || hit.km > found.km) found = hit;
     }
-    if (found?.days == null && it.boardRouteExpectedDays != null) {
-      const boardDays = parseMissionDays(it.boardRouteExpectedDays);
-      if (boardDays != null) {
-        found = { days: boardDays, raw: String(boardDays), km: 0, city: it.lastDestinationCity };
-      }
-    }
-
     it.approvedMissionDays = found?.days ?? null;
     it.approvedMissionDaysLabel = found?.days != null ? String(found.days) : null;
     it.approvedMissionRouteCity = found?.days != null ? found.city : null;
@@ -990,7 +1051,7 @@ async function attachDestinationsAndMissionDays(items) {
     if (it.approvedMissionDays != null) missionFilled += 1;
   }
 
-  console.log('📊 [open-freight-tours] مدت مصوب = روزهای مورد انتظار مدیریت شهرها', {
+  console.log('📊 [open-freight-tours] مدت مصوب = approved_allowance مدیریت شهرها (با fallback expected_days)', {
     routes: routeRows.length,
     announcements: ids.length,
     filled: missionFilled,
@@ -1763,8 +1824,9 @@ async function getOpenFreightTours(req, res) {
         'مدت مصوب = ستون روزهای مورد انتظار همان ردیف شهر در مدیریت مسیرها (خواندن از دیتابیس، تطبیق دقیق نام شهر آخرین مقصد).',
         'اخطار «باید راه بیفتد» فقط وقتی است که ستون خروج و شروع تور خالی باشد. اگر خروج خورده یا از روی حصار برگشته به انبار مرکزی، این اخطار نمی‌آید.',
         'رویداد حصار: دالان جاده‌ای (نام چند شهر با خط تیره، مثل کرمان-جیرفت-بندرعباس) نشان داده نمی‌شود؛ فقط ورود/خروج مشتری و ستاد.',
-        'مدت مصوب = فقط عدد ستون «روزهای مورد انتظار» در مدیریت شهرها (رفت‌وبرگشت). متنی مثل «مصوب ترابری» روز نیست و نشان داده نمی‌شود. بین مقاصد، شهری با بیشترین کیلومتر که عدد دارد انتخاب می‌شود.',
-        'اخطار قرمز فقط وقتی است که خروج از محل بارگیری ثبت شده، به مقصد نرسیده، برنگشته، و هنوز در ستاد ایستاده. اعلام امروز که هنوز نرفته بار بزند قرمز نمی‌شود.',
+        'مدت مصوب = ستون approved_allowance (حق ماموریت مصوب) در dispatch_routes؛ بین مقاصد شهر با بیشترین کیلومتر. اگر خالی بود از عدد داخل expected_days.',
+        'از جدول داشبورد خارج می‌شود اگر: مقصد دیده و برگشت انبار، یا تور تمام GPS، یا تخصیص قدیمی (≥۲ روز) با خروج و برگشت انبار (رسوب). تابلو اعلام بار جدا است.',
+        'اخطار: خروج بارگیری ولی عازم مقصد نشده در ستاد؛ یا خروج و برگشت انبار بدون رسیدن به مقصد (مثل چابهار). بدون خروج = بدون قرمز.',
         'ساعت حصار King به‌صورت UTC خوانده و به تهران (UTC+03:30) تبدیل می‌شود.',
         'اتمام تور: توقف در انبار مرکزی/پخش تهران/تعمیرگاه ستاد — این ردیف‌ها در جدول در مسیر نمی‌آیند.',
         'پیمایش از شروع تور: اختلاف کیلومتر CAN لحظه‌ای و odo_start تور (در صورت نبود CAN — خط تیره).',
