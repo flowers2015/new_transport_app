@@ -130,6 +130,63 @@ const zoneEmptyHint = (r: OpenTourRow) => {
   }
 };
 
+type SortKey =
+  | 'line'
+  | 'dest'
+  | 'place'
+  | 'assigned'
+  | 'entry'
+  | 'loadStart'
+  | 'loadEnd'
+  | 'exit'
+  | 'km'
+  | 'mission'
+  | 'driver'
+  | 'speed'
+  | 'temp';
+
+const timeKey = (stack?: TimeStack | null) =>
+  stack?.jalali ? `${stack.jalali} ${stack.time || ''}` : '';
+
+const missionLabel = (r: OpenTourRow) => {
+  if (r.approvedMissionDays != null) return `${fmtEn(r.approvedMissionDays, 1)} روز`;
+  const raw = (r.approvedMissionDaysLabel || '').trim();
+  return raw || '—';
+};
+
+const sortValue = (r: OpenTourRow, key: SortKey): string | number | null => {
+  switch (key) {
+    case 'line':
+      return lineLabel(r.lineType);
+    case 'dest':
+      return r.destinationsLabel || '';
+    case 'place':
+      return r.loadingPlace || r.warehouseLoading?.originCity || '';
+    case 'assigned':
+      return timeKey(r.assignedDisplay) || null;
+    case 'entry':
+      return timeKey(r.warehouseGps?.entry) || timeKey(r.warehouseLoading?.startedDisplay) || null;
+    case 'loadStart':
+      return timeKey(r.warehouseLoading?.startedDisplay) || null;
+    case 'loadEnd':
+      return timeKey(r.warehouseLoading?.endedDisplay) || null;
+    case 'exit':
+      return timeKey(r.warehouseGps?.exit) || timeKey(r.gpsTour?.startDisplay) || null;
+    case 'km':
+      return r.kmSinceTourStart ?? r.gpsTour?.mileageCan ?? null;
+    case 'mission':
+      return r.approvedMissionDays ?? (r.approvedMissionDaysLabel || null);
+    case 'driver':
+      return r.driverName || r.vehicleCode || '';
+    case 'speed':
+      return r.liveGps?.speed ?? null;
+    case 'temp':
+      return r.liveGps?.temp1 ?? null;
+    default:
+      return null;
+  }
+};
+
 const tourExitCell = (r: OpenTourRow) => {
   if (r.warehouseGps?.exit?.jalali) {
     return (
@@ -168,6 +225,8 @@ const OpenFreightToursTab: React.FC = () => {
   const [filterOverApproved, setFilterOverApproved] = useState(false);
   const [filterTempDrop, setFilterTempDrop] = useState(false);
   const [filterStuckDepot, setFilterStuckDepot] = useState(false);
+  const [sortKey, setSortKey] = useState<SortKey | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [fleetScope, setFleetScope] = useState<'company' | 'personal'>('company');
   const [kingEventsMeta, setKingEventsMeta] = useState<KingEventsMeta | null>(null);
   const [zoneBackgroundSync, setZoneBackgroundSync] = useState(false);
@@ -284,9 +343,18 @@ const OpenFreightToursTab: React.FC = () => {
     load();
   }, [load]);
 
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('asc');
+    }
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((r) => {
+    const rows = items.filter((r) => {
       if (filterOverApproved && !(r.daysOverApproved != null && r.daysOverApproved > 0)) return false;
       if (filterTempDrop && !r.liveGps?.fridgeAlert) return false;
       if (filterStuckDepot && r.departureAlert?.level !== 'critical') return false;
@@ -298,7 +366,20 @@ const OpenFreightToursTab: React.FC = () => {
         String(r.destinationsLabel || '').toLowerCase().includes(q)
       );
     });
-  }, [items, search, filterOverApproved, filterTempDrop, filterStuckDepot]);
+    if (!sortKey) return rows;
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      const va = sortValue(a, sortKey);
+      const vb = sortValue(b, sortKey);
+      const aEmpty = va == null || va === '';
+      const bEmpty = vb == null || vb === '';
+      if (aEmpty && bEmpty) return 0;
+      if (aEmpty) return 1;
+      if (bEmpty) return -1;
+      if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+      return String(va).localeCompare(String(vb), 'fa') * dir;
+    });
+  }, [items, search, filterOverApproved, filterTempDrop, filterStuckDepot, sortKey, sortDir]);
 
   const overApprovedRows = useMemo(
     () => items.filter((r) => r.daysOverApproved != null && r.daysOverApproved > 0),
@@ -525,27 +606,47 @@ const OpenFreightToursTab: React.FC = () => {
         )}
       </div>
 
-      <div className="border rounded-lg bg-white overflow-x-auto">
-        <table className="w-full text-[11px] text-right min-w-[1400px]">
-          <thead className="bg-slate-100 text-slate-700 sticky top-0 z-10">
+      <div className="border rounded-lg bg-white max-h-[calc(100vh-12rem)] overflow-auto">
+        <table className="w-full text-[11px] text-right min-w-[1400px] border-separate border-spacing-0">
+          <thead className="sticky top-0 z-20">
             <tr className="text-[10px]">
-              <th className="p-2 border-l">لاین</th>
-              <th className="p-2 border-l">مقاصد تخصیص‌شده</th>
-              <th className="p-2 border-l">محل بارگیری</th>
-              <th className="p-2 border-l">تاریخ تخصیص</th>
-              <th className="p-2 border-l">ورود به محل بارگیری</th>
-              <th className="p-2 border-l">شروع بارگیری</th>
-              <th className="p-2 border-l">پایان بارگیری</th>
-              <th className="p-2 border-l">خروج و شروع تور</th>
-              <th className="p-2 border-l">پیمایش از شروع تور</th>
-              <th className="p-2 border-l">مدت (مصوب / گذشته)</th>
-              <th className="p-2 border-l">خودرو / راننده</th>
-              <th className="p-2 border-l">لحظه‌ای</th>
-              <th className="p-2 border-l">دمای یخچال</th>
-              <th className="p-2 border-l" title="ورود/خروج حصارهای King — شامل مسیر بین‌شهری و مشتری">
-                رویداد حصار (مسیر/مشتری)
+              {(
+                [
+                  ['line', 'لاین'],
+                  ['dest', 'مقاصد تخصیص‌شده'],
+                  ['place', 'محل بارگیری'],
+                  ['assigned', 'تاریخ تخصیص'],
+                  ['entry', 'ورود به محل بارگیری'],
+                  ['loadStart', 'شروع بارگیری'],
+                  ['loadEnd', 'پایان بارگیری'],
+                  ['exit', 'خروج و شروع تور'],
+                  ['km', 'پیمایش از شروع تور'],
+                  ['mission', 'مدت (مصوب / گذشته)'],
+                  ['driver', 'خودرو / راننده'],
+                  ['speed', 'لحظه‌ای'],
+                  ['temp', 'دمای یخچال'],
+                ] as Array<[SortKey, string]>
+              ).map(([key, label]) => (
+                <th key={key} className="p-0 border-l border-b border-slate-200 bg-slate-100 sticky top-0">
+                  <button
+                    type="button"
+                    className="w-full text-right p-2 font-semibold text-slate-700 hover:bg-slate-200"
+                    onClick={() => toggleSort(key)}
+                  >
+                    {label}
+                    <span className="mr-1 text-slate-400">
+                      {sortKey === key ? (sortDir === 'asc' ? '↑' : '↓') : '↕'}
+                    </span>
+                  </button>
+                </th>
+              ))}
+              <th
+                className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0"
+                title="ورود/خروج حصار مشتری — دالان جاده‌ای (نام چند شهر با خط تیره) نشان داده نمی‌شود"
+              >
+                رویداد حصار (مشتری)
               </th>
-              <th className="p-2">نقشه</th>
+              <th className="p-2 border-b border-slate-200 bg-slate-100 sticky top-0">نقشه</th>
             </tr>
           </thead>
           <tbody>
@@ -625,7 +726,7 @@ const OpenFreightToursTab: React.FC = () => {
                 </td>
                 <td className="p-2 border-l tabular-nums min-w-[88px]">
                   <div>
-                    مصوب {r.approvedMissionDays != null ? `${fmtEn(r.approvedMissionDays, 1)} روز` : '—'}
+                    مصوب {missionLabel(r)}
                   </div>
                   {r.lastDestinationCity ? (
                     <div className="text-[10px] text-slate-500">

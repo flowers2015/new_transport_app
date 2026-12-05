@@ -162,7 +162,12 @@ function normZoneText(s) {
 
 function isRouteFence(zoneName) {
   const n = normZoneText(zoneName);
-  return n.startsWith('مسیر') || n.includes('جاده ') || n.includes('-چابهار') || n.includes('ایرانشهر-');
+  if (!n) return false;
+  if (n.startsWith('مسیر') || n.includes('جاده ') || n.includes('-چابهار') || n.includes('ایرانشهر-')) {
+    return true;
+  }
+  // دالان بین‌شهری مثل «کرمان-جیرفت-بندرعباس» یا «اهواز بروجرد-دزفول-اهواز» توقف مشتری نیست
+  return (n.match(/-/g) || []).length >= 2;
 }
 
 function isHqHomeDepot(zoneName) {
@@ -438,16 +443,22 @@ function applyInferredTourToItem(it) {
 }
 
 function buildZoneVisitList(markers, limit = 24) {
-  return markers.slice(0, limit).map((m) => {
+  const rows = [];
+  for (const m of markers || []) {
+    if (isRouteFence(m.zone)) continue;
     const dt = parseKingEventTime(m.time);
     const iso = dt ? dt.toISOString() : m.time;
-    return {
+    const tms = dt ? dt.getTime() : 0;
+    rows.push({
       type: String(m.type || m.rawType || '—'),
       zone: m.zone || '—',
       iso,
+      tms,
       ...toTehranDisplay(iso),
-    };
-  });
+    });
+  }
+  rows.sort((a, b) => a.tms - b.tms);
+  return rows.slice(-limit).map(({ tms, ...rest }) => rest);
 }
 
 function parseMissionDays(v) {
@@ -794,9 +805,16 @@ function assessLoadTimeGap(item) {
   };
 }
 
+function tourHasExited(item) {
+  return Boolean(item.warehouseGps?.exit?.iso || item.gpsTour?.tourStart);
+}
+
 /** تخصیص شده ولی در ستاد بدون بارگیری/حرکت — باید راه بیفتد */
 function assessDepartureAlert(item) {
   if (item.rowKind !== 'live_board' && item.rowKind !== 'dispatch_board') return null;
+  // رفته (خروج خورده) یا برگشته: این اخطار مال ماشینی است که هنوز از محل بارگیری خارج نشده
+  if (tourHasExited(item)) return null;
+  if (item.warehouseGps?.tourEnd?.iso || item.gpsTour?.endedAtStaff) return null;
 
   const st = String(item.status || '');
   if (st.includes('InTransit') || st.includes('حمل')) return null;
@@ -938,33 +956,26 @@ async function attachDestinationsAndMissionDays(items) {
     const lastDest = dests.length ? dests[dests.length - 1] : null;
     it.lastDestinationCity = lastDest?.city || null;
 
-    let found = lastDest?.city ? pickExactCityRoute(routeRows, lastDest.city) : null;
-    if (found?.days == null) {
-      let farthest = null;
-      for (const d of dests) {
-        if (!d.city) continue;
-        const hit = pickExactCityRoute(routeRows, d.city);
-        if (hit?.days != null && (!farthest || hit.km > farthest.km)) farthest = hit;
-      }
-      if (farthest) found = farthest;
+    let found = null;
+    for (const d of dests) {
+      if (!d.city) continue;
+      const hit = pickExactCityRoute(routeRows, d.city);
+      if (!hit) continue;
+      if (!found || hit.km > found.km) found = hit;
     }
 
-    it.approvedMissionDays = found?.days ?? null;
-    it.approvedMissionDaysLabel = found?.days != null ? String(found.days) : null;
-    it.approvedMissionRouteCity = found?.days != null ? found.city : null;
+    const rawBoard =
+      it.boardRouteExpectedDays != null && String(it.boardRouteExpectedDays).trim() !== ''
+        ? String(it.boardRouteExpectedDays).trim()
+        : null;
+    const raw = found?.raw || rawBoard;
+    const days = found?.days ?? (rawBoard ? parseMissionDays(rawBoard) : null);
 
-    if (it.boardRouteExpectedDays != null && String(it.boardRouteExpectedDays).trim() !== '') {
-      const rawBoard = String(it.boardRouteExpectedDays).trim();
-      if (it.approvedMissionDays == null) {
-        it.approvedMissionDays = parseMissionDays(rawBoard);
-      }
-      if (!it.approvedMissionDaysLabel) {
-        it.approvedMissionDaysLabel =
-          it.approvedMissionDays != null ? String(it.approvedMissionDays) : rawBoard;
-      }
-    }
+    it.approvedMissionDays = days;
+    it.approvedMissionDaysLabel = raw || (days != null ? String(days) : null);
+    it.approvedMissionRouteCity = found?.city || (raw ? it.lastDestinationCity : null);
 
-    if (it.approvedMissionDays != null) missionFilled += 1;
+    if (it.approvedMissionDays != null || it.approvedMissionDaysLabel) missionFilled += 1;
   }
 
   console.log('📊 [open-freight-tours] مدت مصوب = روزهای مورد انتظار مدیریت شهرها', {
@@ -1191,16 +1202,9 @@ async function enrichZonesFromKingEvents(items, imeiByCode, modelByCode, opts = 
         const dt = parseKingEventTime(e.time);
         return { type: e.type, zone: e.zone, time: dt ? dt.toISOString() : e.time };
       });
-      it.zoneVisits = parsed.slice(0, 24).map((ev) => {
-        const dt = parseKingEventTime(ev.time);
-        const iso = dt ? dt.toISOString() : ev.time;
-        return {
-          type: ev.type,
-          zone: ev.zone,
-          iso,
-          ...toTehranDisplay(iso),
-        };
-      });
+      it.zoneVisits = buildZoneVisitList(
+        parsed.map((ev) => ({ type: ev.type, zone: ev.zone, time: ev.time }))
+      );
       it.zoneSource = 'king_events';
       filled += 1;
       applyInferredTourToItem(it);
@@ -1745,7 +1749,9 @@ async function getOpenFreightTours(req, res) {
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
         'مدت مصوب = ستون روزهای مورد انتظار همان ردیف شهر در مدیریت مسیرها (خواندن از دیتابیس، تطبیق دقیق نام شهر آخرین مقصد).',
-        'اگر ورود محل بارگیری تا خروج/شروع تور بیش از ۲ روز فاصله داشته باشد ردیف کاندید بررسی است.',
+        'اخطار «باید راه بیفتد» فقط وقتی است که ستون خروج و شروع تور خالی باشد. اگر خروج خورده یا از روی حصار برگشته به انبار مرکزی، این اخطار نمی‌آید.',
+        'رویداد حصار: دالان جاده‌ای (نام چند شهر با خط تیره، مثل کرمان-جیرفت-بندرعباس) نشان داده نمی‌شود؛ فقط ورود/خروج مشتری و ستاد.',
+        'مدت مصوب = روزهای مورد انتظار مدیریت شهرها برای مقصدی که بیشترین کیلومتر رفت‌وبرگشت را دارد؛ اگر عدد نباشد همان متن ستون نشان داده می‌شود.',
         'ساعت حصار King به‌صورت UTC خوانده و به تهران (UTC+03:30) تبدیل می‌شود.',
         'اتمام تور: توقف در انبار مرکزی/پخش تهران/تعمیرگاه ستاد — این ردیف‌ها در جدول در مسیر نمی‌آیند.',
         'پیمایش از شروع تور: اختلاف کیلومتر CAN لحظه‌ای و odo_start تور (در صورت نبود CAN — خط تیره).',
