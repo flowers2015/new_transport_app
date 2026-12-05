@@ -180,6 +180,7 @@ const OpenFreightToursTab: React.FC = () => {
     | { type: 'over_approved' }
     | { type: 'temp_drop' }
     | { type: 'stuck_depot' }
+    | { type: 'notes' }
     | { type: 'map'; row: OpenTourRow }
   >(null);
 
@@ -380,9 +381,15 @@ const OpenFreightToursTab: React.FC = () => {
           type="button"
           onClick={() => setDialog({ type: 'en_route' })}
           className="text-right border rounded-lg p-3 bg-sky-50 hover:bg-sky-100 border-sky-200"
+          title="کلیک: جزئیات — از منوی راهنما توضیحات کامل"
         >
-          <div className="text-xs text-sky-900">خودروهای در مسیر / بار دار</div>
+          <div className="text-xs text-sky-900">روی تابلو زنده / بار دار</div>
           <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.enRoute ?? 0, 0)}</div>
+          {counts.physicallyEnRoute != null ? (
+            <div className="text-[10px] text-sky-800 mt-0.5">
+              حرکت واقعی: {fmtEn(counts.physicallyEnRoute, 0)}
+            </div>
+          ) : null}
         </button>
         <button
           type="button"
@@ -441,11 +448,13 @@ const OpenFreightToursTab: React.FC = () => {
       )}
 
       {notes.length > 0 && (
-        <ul className="text-[11px] text-slate-500 list-disc pr-4">
-          {notes.map((n, i) => (
-            <li key={i}>{n}</li>
-          ))}
-        </ul>
+        <button
+          type="button"
+          onClick={() => setDialog({ type: 'notes' })}
+          className="text-[11px] text-sky-800 bg-sky-50 border border-sky-200 rounded-md px-3 py-2 text-right w-full hover:bg-sky-100"
+        >
+          راهنمای منطق جدول و کارت‌ها ({fmtEn(notes.length, 0)} مورد) — کلیک برای باز کردن
+        </button>
       )}
 
       {error && <div className="text-xs text-amber-800 bg-amber-50 border rounded p-2">{error}</div>}
@@ -722,6 +731,7 @@ const OpenFreightToursTab: React.FC = () => {
               {dialog.type === 'over_approved' && 'بیش از روز مصوب مأموریت'}
               {dialog.type === 'temp_drop' && 'هشدار افت دما (temp1 از King)'}
               {dialog.type === 'stuck_depot' && 'اخطار جدی — توقف در ستاد (باید حرکت کند)'}
+              {dialog.type === 'notes' && 'راهنمای منطق جدول تورهای باز'}
               {dialog.type === 'map' && `خودرو ${dialog.row.vehicleCode || ''}`}
             </div>
             <div className="overflow-y-auto p-4 text-sm space-y-2">
@@ -739,13 +749,40 @@ const OpenFreightToursTab: React.FC = () => {
                   )}
                 </>
               )}
-              {dialog.type === 'en_route' &&
-                enRouteByLoading.map((s) => (
-                  <div key={s.key} className="flex justify-between border-b py-1 tabular-nums">
-                    <span>{s.label}</span>
-                    <span className="font-bold">{fmtEn(s.count, 0)}</span>
-                  </div>
-                ))}
+              {dialog.type === 'en_route' && (
+                <>
+                  <p className="text-xs text-slate-600 mb-2">
+                    تعداد کارت = همهٔ ردیف‌های تابلو پیگیری (با خودروی شرکتی تخصیص‌یافته). عدد
+                    «حرکت واقعی» زیرمجموعه‌ای است که GPS نشان می‌دهد از ستاد/تعمیرگاه خارج شده.
+                  </p>
+                  {enRouteByLoading.map((s) => (
+                    <div key={s.key} className="flex justify-between border-b py-1 tabular-nums">
+                      <span>{s.label}</span>
+                      <span className="font-bold">{fmtEn(s.count, 0)}</span>
+                    </div>
+                  ))}
+                  {notes.length > 0 ? (
+                    <div className="mt-4 pt-3 border-t">
+                      <button
+                        type="button"
+                        className="text-sky-700 text-xs underline"
+                        onClick={() => setDialog({ type: 'notes' })}
+                      >
+                        مشاهدهٔ توضیحات کامل منطق
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              )}
+              {dialog.type === 'notes' && (
+                <ul className="text-xs text-slate-700 space-y-2 list-disc pr-4">
+                  {notes.map((n, i) => (
+                    <li key={i} className="leading-relaxed">
+                      {n}
+                    </li>
+                  ))}
+                </ul>
+              )}
               {dialog.type === 'over_approved' &&
                 (overApprovedRows.length ? (
                   overApprovedRows.map((r) => (

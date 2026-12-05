@@ -499,6 +499,7 @@ function pickExactCityRoute(routeRows, city) {
   if (!key) return null;
   let best = null;
   for (const rt of routeRows) {
+    if (rt.is_active === false) continue;
     if (cityCompactKey(rt.city) !== key) continue;
     const raw =
       rt.expected_days != null && String(rt.expected_days).trim() !== ''
@@ -749,19 +750,24 @@ function dedupeByVehicleCodeLatest(items) {
   return [...byCode.values(), ...noCode];
 }
 
-/** در مسیر: تور به انبار/تعمیرگاه ستاد ختم نشده؛ نشسته در ستاد هم نمی‌آید */
-function isOperationalOpenTour(item) {
+/** همان محدودهٔ تابلو پیگیری — برای تعداد و جدول (نه فیلتر GPS ستاد) */
+function isBoardListRow(item) {
+  if (item.rowKind !== 'live_board') return false;
+  if (isLocalStaffOnlyDests(item.destinations)) return false;
+  return true;
+}
+
+/** زیرمجموعه: واقعاً در راه / تور GPS باز (برای کارت‌های هشدار، نه حذف از جدول) */
+function isPhysicallyEnRoute(item) {
   const st = String(item.status || '');
   if (st.includes('Delivered') || st.includes('تحویل شده')) return false;
+  if (!isBoardListRow(item)) return false;
   if (tourClosedAtBase(item)) return false;
-  if (isLocalStaffOnlyDests(item.destinations)) return false;
   const loading = item.warehouseLoading?.status === 'in_progress';
   const speed = item.liveGps?.speed;
   const creeping = speed == null || speed <= 15;
   if (item.liveGps?.atStaffDepot && creeping && !loading) return false;
-  if (item.rowKind === 'live_board') return true;
-  if (item.rowKind === 'gps_only' || item.rowKind === 'archive_gps') return true;
-  return false;
+  return true;
 }
 
 function assessLoadTimeGap(item) {
@@ -896,6 +902,7 @@ async function attachDestinationsAndMissionDays(items) {
       `
       SELECT city, expected_days::TEXT AS expected_days, round_trip_km, is_active
       FROM dispatch_routes
+      WHERE is_active IS NOT FALSE
       `
     );
     routeRows = rr.rows;
@@ -1305,21 +1312,18 @@ async function getOpenFreightTours(req, res) {
         )`;
 
     const companyLiveSql = `
-      SELECT DISTINCT ON (TRIM(v.vehicle_code::text))
+      SELECT
         ${selectCols}
       FROM freight_announcements fa
       ${DRIVER_NAME_JOINS}
-      INNER JOIN vehicles v
-        ON v.id = fa.assigned_vehicle_id
-       AND TRIM(COALESCE(v.vehicle_code::text, '')) <> ''
+      INNER JOIN vehicles v ON v.id = fa.assigned_vehicle_id
       ${gpsSnapJoin}
       WHERE ${deadStatusSql}
         AND fa.assignment_finalized_at IS NULL
         AND fa.status NOT IN ('Finalized', 'نهایی شده', 'تکمیل شده')
         ${lineClause}
-      ORDER BY
-        TRIM(v.vehicle_code::text),
-        COALESCE(${assignedAtSql}, fa.updated_at, fa.created_at) DESC NULLS LAST
+      ORDER BY COALESCE(${assignedAtSql}, fa.updated_at, fa.created_at) DESC NULLS LAST
+      LIMIT 600
     `;
 
     const personalLiveSql = `
@@ -1367,11 +1371,6 @@ async function getOpenFreightTours(req, res) {
         skippedFleetScope += 1;
         continue;
       }
-      if (fleetScope === 'company' && !String(row.vehicle_code || '').trim()) {
-        skippedFleetScope += 1;
-        continue;
-      }
-
       if (onLiveBoard) {
         rowKind = 'live_board';
         liveBoardRows += 1;
@@ -1488,12 +1487,7 @@ async function getOpenFreightTours(req, res) {
     }
 
     const itemsBeforeDedupe = items.length;
-    let dedupedItems = items;
-    if (fleetScope === 'company') {
-      dedupedItems = dedupeByVehicleCodeLatest(items);
-    }
-    items.length = 0;
-    items.push(...dedupedItems);
+    const dedupedItems = items;
 
     const vehicleCodesWithAnn = new Set(
       items.map((i) => i.vehicleCode).filter(Boolean).map(String)
@@ -1561,39 +1555,42 @@ async function getOpenFreightTours(req, res) {
 
     for (const it of items) {
       it.dataReview = assessLoadTimeGap(it);
-      it.operationalOpen = isOperationalOpenTour(it);
-      it.enRoute = it.operationalOpen;
+      it.onLiveBoard = isBoardListRow(it);
+      it.operationalOpen = isPhysicallyEnRoute(it);
+      it.enRoute = it.onLiveBoard;
       it.departureAlert = assessDepartureAlert(it);
     }
 
-    const operationalItems = items.filter((i) => i.operationalOpen);
+    const boardItems = items.filter((i) => i.onLiveBoard);
+  const physicallyEnRoute = boardItems.filter((i) => i.operationalOpen);
     console.log('📊 [open-freight-tours]', {
       fleetScope,
       sqlRows: rows.length,
       liveBoardCandidates: liveBoardRows,
-      archiveCandidates: archiveRows,
+      boardList: boardItems.length,
+      physicallyEnRoute: physicallyEnRoute.length,
       skippedFleetScope,
       skippedNoRowKind,
-      operationalReturned: operationalItems.length,
     });
     const counts = {
-      total: operationalItems.length,
-      enRoute: operationalItems.length,
-      stuckAtDepotCritical: operationalItems.filter(
+      total: boardItems.length,
+      enRoute: boardItems.length,
+      physicallyEnRoute: physicallyEnRoute.length,
+      stuckAtDepotCritical: boardItems.filter(
         (i) => i.departureAlert?.level === 'critical'
       ).length,
-      loadingInProgress: operationalItems.filter(
+      loadingInProgress: boardItems.filter(
         (i) => i.warehouseLoading?.status === 'in_progress'
       ).length,
-      loadingCompleted: operationalItems.filter(
+      loadingCompleted: boardItems.filter(
         (i) => i.warehouseLoading?.status === 'completed'
       ).length,
-      overApprovedDays: operationalItems.filter(
+      overApprovedDays: boardItems.filter(
         (i) => i.daysOverApproved != null && i.daysOverApproved > 0
       ).length,
-      tempDrop: operationalItems.filter((i) => i.liveGps?.fridgeAlert).length,
+      tempDrop: boardItems.filter((i) => i.liveGps?.fridgeAlert).length,
       queueTotal: queueSummary.total,
-      needsReview: operationalItems.filter((i) => i.dataReview).length,
+      needsReview: boardItems.filter((i) => i.dataReview).length,
     };
 
     const enRouteByLoading = [
@@ -1610,7 +1607,7 @@ async function getOpenFreightTours(req, res) {
       {
         key: 'not_started',
         label: 'بارگیری شروع نشده',
-        count: operationalItems.filter(
+        count: boardItems.filter(
           (i) => !i.warehouseLoading?.status || i.warehouseLoading.status === ''
         ).length,
       },
@@ -1631,9 +1628,10 @@ async function getOpenFreightTours(req, res) {
         archiveCandidates: archiveRows,
         skippedFleetScope,
         skippedNoRowKind,
-        operationalReturned: operationalItems.length,
+        boardReturned: boardItems.length,
+        physicallyEnRoute: physicallyEnRoute.length,
       },
-      items: operationalItems,
+      items: boardItems,
       allItems: items,
       notes: [
         `جدول (${fleetScope}): قطعیت لیست = پیگیری اعلام‌بار زنده (بدون اتمام تخصیص). هر کد خودرو یک ردیف = آخرین تخصیص روی همان تابلو.`,
