@@ -383,7 +383,7 @@ const OpenFreightToursTab: React.FC = () => {
           className="text-right border rounded-lg p-3 bg-sky-50 hover:bg-sky-100 border-sky-200"
           title="کلیک: جزئیات — از منوی راهنما توضیحات کامل"
         >
-          <div className="text-xs text-sky-900">روی تابلو زنده / بار دار</div>
+          <div className="text-xs text-sky-900">تابلو اعلام بار (همان تعداد تابلو)</div>
           <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.enRoute ?? 0, 0)}</div>
           {counts.physicallyEnRoute != null ? (
             <div className="text-[10px] text-sky-800 mt-0.5">
