@@ -619,7 +619,7 @@ const OpenFreightToursTab: React.FC = () => {
                   )}
                 </td>
                 <td className="p-2 border-l tabular-nums min-w-[88px]">
-                  <div>مصوب {fmtEn(r.approvedMissionDays, 0)} d</div>
+                  <div>مصوب {fmtEn(r.approvedMissionDays, 1)} d</div>
                   <div>از تور {fmtEn(r.tourElapsedDays, 1)} d</div>
                   {r.missionDaysDelta != null ? (
                     <div

@@ -368,13 +368,35 @@ function buildZoneVisitList(markers, limit = 24) {
 
 function parseMissionDays(v) {
   if (v == null || v === '') return null;
-  const s = String(v).trim();
+  const s = toEnDigits(v).trim();
   const direct = Number(s);
   if (Number.isFinite(direct) && direct > 0) return Math.round(direct * 10) / 10;
   const m = s.match(/\d+(\.\d+)?/);
   if (!m) return null;
   const n = Number(m[0]);
   return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : null;
+}
+
+function cityMatchKey(s) {
+  return toEnDigits(s)
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/[()،,]/g, ' ')
+    .replace(/‌/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function citiesLooselyMatch(a, b) {
+  const x = cityMatchKey(a);
+  const y = cityMatchKey(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (x.includes(y) || y.includes(x)) return true;
+  const xt = x.split(' ').filter((t) => t.length >= 2);
+  const yt = y.split(' ').filter((t) => t.length >= 2);
+  return xt.some((t) => yt.includes(t));
 }
 
 function tourStartIsoForItem(it) {
@@ -536,18 +558,24 @@ function tourClosedAtBase(item) {
   return false;
 }
 
-/** تور بسته در ستاد / تحویل‌شده نیست؛ تابلو زنده = بار باز (شامل توقف در ستاد که باید حرکت کند) */
-function isOperationalOpenTour(item) {
-  if (tourClosedAtBase(item)) return false;
+function isLiveBoardStatus(status) {
+  const s = String(status || '');
+  if (LIVE_STATUSES.includes(s)) return true;
+  return /Assigned|InTransit|تخصیص یافته|در حال حمل|PendingCompanyAssignment|PendingPersonalAssignment/i.test(
+    s
+  );
+}
 
+/** تابلو زنده همیشه نمایش؛ آرشیو فقط اگر GPS هنوز به ستاد ختم نشده */
+function isOperationalOpenTour(item) {
   const st = String(item.status || '');
   if (st.includes('Delivered') || st.includes('تحویل شده')) return false;
+
+  if (item.rowKind === 'live_board') return true;
 
   if (item.rowKind === 'gps_only' || item.rowKind === 'archive_gps') {
     return !tourClosedAtBase(item);
   }
-
-  if (item.rowKind === 'live_board') return true;
 
   return false;
 }
@@ -555,7 +583,6 @@ function isOperationalOpenTour(item) {
 /** تخصیص شده ولی در ستاد بدون بارگیری/حرکت — باید راه بیفتد */
 function assessDepartureAlert(item) {
   if (item.rowKind !== 'live_board') return null;
-  if (tourClosedAtBase(item)) return null;
 
   const st = String(item.status || '');
   if (st.includes('InTransit') || st.includes('حمل')) return null;
@@ -653,32 +680,64 @@ async function attachDestinationsAndMissionDays(items) {
 
   const missionRes = await pool.query(
     `
-    SELECT
-      fa.id,
-      dc.approved_mission_days AS calc_mission_days,
-      (
-        SELECT dr.expected_days
-        FROM freight_destinations fd
-        INNER JOIN dispatch_routes dr
-          ON dr.is_active = TRUE
-         AND REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(dr.city, ''), 'ي', 'ی'), 'ك', 'ک'), '‌', ''), ' ', '')
-           = REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(fd.city, ''), 'ي', 'ی'), 'ك', 'ک'), '‌', ''), ' ', '')
-        WHERE fd.freight_announcement_id = fa.id
-        ORDER BY COALESCE(dr.round_trip_km, 0) DESC NULLS LAST
-        LIMIT 1
-      ) AS route_mission_days
+    SELECT fa.id, dc.approved_mission_days AS calc_mission_days
     FROM freight_announcements fa
-    LEFT JOIN driver_calculations dc ON dc.announcement_id = fa.id
+    LEFT JOIN LATERAL (
+      SELECT approved_mission_days
+      FROM driver_calculations
+      WHERE announcement_id = fa.id
+      ORDER BY created_at DESC NULLS LAST
+      LIMIT 1
+    ) dc ON TRUE
     WHERE fa.id = ANY($1::varchar[])
     `,
     [ids]
   );
+  let routeRows = [];
+  try {
+    const rr = await pool.query(
+      `
+      SELECT city, expected_days, round_trip_km, is_active
+      FROM dispatch_routes
+      WHERE expected_days IS NOT NULL
+        AND TRIM(expected_days::text) <> ''
+      `
+    );
+    routeRows = rr.rows;
+  } catch (_) {
+    routeRows = [];
+  }
+
   const missionMap = new Map();
   for (const r of missionRes.rows) {
-    const calc = parseMissionDays(r.calc_mission_days);
-    const route = parseMissionDays(r.route_mission_days);
-    const approved = calc != null ? calc : route != null ? route : null;
-    missionMap.set(String(r.id), approved);
+    missionMap.set(String(r.id), parseMissionDays(r.calc_mission_days));
+  }
+  for (const it of items) {
+    if (String(it.announcementId).startsWith('gps:')) continue;
+    const id = String(it.announcementId);
+    if (missionMap.get(id) != null) continue;
+    const dests = destMap.get(id) || [];
+    let bestDays = null;
+    let bestKm = -1;
+    let bestActive = false;
+    for (const d of dests) {
+      for (const rt of routeRows) {
+        if (!citiesLooselyMatch(rt.city, d.city)) continue;
+        const days = parseMissionDays(rt.expected_days);
+        if (days == null) continue;
+        const km = Number(rt.round_trip_km) || 0;
+        const active = rt.is_active !== false;
+        if (active && !bestActive) {
+          bestDays = days;
+          bestKm = km;
+          bestActive = true;
+        } else if (active === bestActive && km >= bestKm) {
+          bestDays = days;
+          bestKm = km;
+        }
+      }
+    }
+    if (bestDays != null) missionMap.set(id, bestDays);
   }
 
   for (const it of items) {
@@ -1059,7 +1118,7 @@ async function getOpenFreightTours(req, res) {
 
     for (const row of rows) {
       const status = String(row.status || '');
-      const onLiveBoard = LIVE_STATUSES.includes(status);
+      const onLiveBoard = isLiveBoardStatus(status);
       const finalized = row.assignment_finalized_at != null;
       const hasGpsTour = row.tour_start != null;
 
@@ -1311,7 +1370,7 @@ async function getOpenFreightTours(req, res) {
       items: operationalItems,
       allItems: items,
       notes: [
-        `جدول (${fleetScope}): شرکتی = فقط ناوگان شرکتی در مسیر · شخصی = فقط پیگیری اعلام‌بار زنده.`,
+        `جدول (${fleetScope}): مبنای لیست = همان تابلو پیگیری اعلام‌بار زنده (تخصیص‌یافته/در حال حمل). آرشیو فقط اگر GPS هنوز به ستاد نرسیده.`,
         'نویز حصار: فقط انبار شخصی (امین‌زاده) شب — ورود/خروج زیر ۳ دقیقه حذف می‌شود؛ شیفت شب ستاد دست نخورده.',
         'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج بارگیری. پایان = برگشت ستاد بعد از مقصد — سفر بعدی قاطی نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
