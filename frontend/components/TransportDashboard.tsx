@@ -2463,10 +2463,14 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         </div>
                     )}
 
-                    {activeTab === 'openTours' && loadedTabs.has('openTours') && <OpenFreightToursTab />}
+                    {loadedTabs.has('openTours') && (
+                        <div className={activeTab === 'openTours' ? 'space-y-4' : 'hidden'}>
+                            <OpenFreightToursTab />
+                        </div>
+                    )}
 
-                    {activeTab === 'gpsLive' && loadedTabs.has('gpsLive') && (
-                        <div className="space-y-4">
+                    {loadedTabs.has('gpsLive') && (
+                        <div className={activeTab === 'gpsLive' ? 'space-y-4' : 'hidden'}>
                             <GpsLiveDashboardTab
                                 initialVehicleCode={gpsInitialVehicleCode}
                                 onInitialVehicleConsumed={() => setGpsInitialVehicleCode(null)}

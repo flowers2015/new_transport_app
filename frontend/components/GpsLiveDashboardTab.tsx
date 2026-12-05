@@ -1034,7 +1034,7 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
               </div>
               <div className="text-[10px] text-slate-500 mt-1">
                 {k === 'location_hq'
-                  ? 'متوقف یا موتور روشن داخل حصار ستاد/انبار'
+                    ? 'متوقف داخل حصار ستاد/انبار (بدون حرکت)'
                   : k === 'location_en_route'
                     ? 'همان «در حال حرکت» — سرعت بالای ۵'
                     : 'متوقف خارج حصارهای ستاد (مشتری، جاده، شهر، …)'}

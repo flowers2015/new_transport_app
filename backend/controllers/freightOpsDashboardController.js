@@ -686,18 +686,25 @@ async function getFreightOpsDashboard(req, res) {
   }
 }
 
+/** دوره‌های داشبورد عملیات از شهریور ۱۴۰۴ به بعد (۲۶–۲۵) */
+const OPS_PERIODS_FROM_JALALI = '1404/06/26';
+
 async function listOpsPeriods(req, res) {
   try {
     const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
-    const limit = Math.min(20, Math.max(1, parseInt(req.query.limit, 10) || 10));
+    const limit = Math.min(30, Math.max(1, parseInt(req.query.limit, 10) || 12));
     const { rows } = await pool.query(
       `SELECT id, period_name, start_date, end_date, status, closed_at
        FROM financial_periods
+       WHERE start_date >= $3
        ORDER BY start_date DESC
        OFFSET $1 LIMIT $2`,
-      [offset, limit]
+      [offset, limit, OPS_PERIODS_FROM_JALALI]
     );
-    const { rows: cnt } = await pool.query(`SELECT COUNT(*)::int AS n FROM financial_periods`);
+    const { rows: cnt } = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM financial_periods WHERE start_date >= $1`,
+      [OPS_PERIODS_FROM_JALALI]
+    );
     res.json({
       total: cnt[0]?.n || 0,
       offset,

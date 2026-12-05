@@ -38,6 +38,7 @@ type OpenTourRow = {
     hoursAssignedOpen?: number | null;
   } | null;
   destinationsLabel?: string;
+  rowKind?: string | null;
   warehouseLoading?: {
     status?: string | null;
     statusFa?: string;
@@ -156,6 +157,7 @@ const OpenFreightToursTab: React.FC = () => {
   const [filterOverApproved, setFilterOverApproved] = useState(false);
   const [filterTempDrop, setFilterTempDrop] = useState(false);
   const [filterStuckDepot, setFilterStuckDepot] = useState(false);
+  const [fleetScope, setFleetScope] = useState<'company' | 'noncompany'>('company');
   const [kingEventsMeta, setKingEventsMeta] = useState<KingEventsMeta | null>(null);
   const [zoneBackgroundSync, setZoneBackgroundSync] = useState(false);
   const loadGenRef = useRef(0);
@@ -179,6 +181,7 @@ const OpenFreightToursTab: React.FC = () => {
     }) => {
       const params = new URLSearchParams();
       if (lineFilter) params.set('lineType', lineFilter);
+      params.set('fleetScope', fleetScope);
       params.set('liveGps', 'true');
       params.set('refreshLive', opts.refreshLive ? 'true' : 'false');
       params.set('kingEvents', opts.kingEvents ? 'true' : 'false');
@@ -193,7 +196,7 @@ const OpenFreightToursTab: React.FC = () => {
       if (!res.ok) throw new Error(body.message || 'خطا در دریافت لیست');
       return body;
     },
-    [lineFilter]
+    [lineFilter, fleetScope]
   );
 
   const applyListBody = useCallback((body: Record<string, unknown>) => {
@@ -220,7 +223,11 @@ const OpenFreightToursTab: React.FC = () => {
       applyListBody(body1);
 
       const rows = Array.isArray(body1.items) ? (body1.items as OpenTourRow[]) : [];
-      const needsZones = rows.some((r) => !r.zoneVisits?.length);
+      const needsZones = rows.some(
+        (r) =>
+          !r.zoneVisits?.length ||
+          (!r.warehouseGps?.entry?.jalali && !r.warehouseGps?.exit?.jalali)
+      );
       if (needsZones) {
         setZoneBackgroundSync(true);
         try {
@@ -274,7 +281,7 @@ const OpenFreightToursTab: React.FC = () => {
         String(r.destinationsLabel || '').toLowerCase().includes(q)
       );
     });
-  }, [items, search, filterOverApproved, filterTempDrop]);
+  }, [items, search, filterOverApproved, filterTempDrop, filterStuckDepot]);
 
   const overApprovedRows = useMemo(
     () => items.filter((r) => r.daysOverApproved != null && r.daysOverApproved > 0),
@@ -309,8 +316,27 @@ const OpenFreightToursTab: React.FC = () => {
         <div>
           <h3 className="text-base font-bold text-slate-800">تورهای باز — عملیات در مسیر</h3>
           <p className="text-xs text-slate-500 mt-1 max-w-3xl">
-            زمان انبار (GPS) و بارگیری پاستوریزه (برنامه انبار) + وضعیت لحظه‌ای خودرو
+            شرکتی = تخصیص با کد خودرو و راننده از دیتابیس · غیرشرکتی = فقط تور GPS بدون اعلام‌بار باز
           </p>
+          <div className="flex gap-1 mt-2">
+            {(
+              [
+                ['company', 'شرکتی (تخصیص)'],
+                ['noncompany', 'غیرشرکتی (GPS تنها)'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setFleetScope(k)}
+                className={`text-xs px-2.5 py-1 rounded border ${
+                  fleetScope === k ? 'bg-sky-600 text-white border-sky-700' : 'bg-white text-slate-700'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
         <button
           type="button"
@@ -455,7 +481,9 @@ const OpenFreightToursTab: React.FC = () => {
               <th className="p-2 border-l">خودرو / راننده</th>
               <th className="p-2 border-l">لحظه‌ای</th>
               <th className="p-2 border-l">دمای یخچال</th>
-              <th className="p-2 border-l">حصارهای مسیر</th>
+              <th className="p-2 border-l" title="ورود/خروج حصارهای King — شامل مسیر بین‌شهری و مشتری">
+                رویداد حصار (مسیر/مشتری)
+              </th>
               <th className="p-2">نقشه</th>
             </tr>
           </thead>
@@ -482,7 +510,16 @@ const OpenFreightToursTab: React.FC = () => {
                   {r.loadingPlace || r.warehouseLoading?.originCity || '—'}
                 </td>
                 <td className="p-2 border-l">
-                  <TimeCell stack={r.warehouseGps?.entry} sub={r.warehouseGps?.entry?.zone} />
+                  {r.warehouseGps?.entry?.jalali ? (
+                    <TimeCell stack={r.warehouseGps.entry} sub={r.warehouseGps.entry?.zone} />
+                  ) : r.warehouseLoading?.startedDisplay?.jalali ? (
+                    <TimeCell
+                      stack={r.warehouseLoading.startedDisplay}
+                      sub="از زمان شروع بارگیری (حصار انبار نیامده)"
+                    />
+                  ) : (
+                    <TimeCell stack={null} sub={zoneEmptyHint(r) || undefined} />
+                  )}
                 </td>
                 <td className="p-2 border-l">
                   <TimeCell

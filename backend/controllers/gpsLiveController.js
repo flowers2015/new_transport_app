@@ -164,9 +164,8 @@ function mapLiveLocation(imei, loc, resource) {
   let statusLabel = 'توقف';
   if (noSignal) statusLabel = 'آفلاین/بدون سیگنال';
   else if (speed > 5) statusLabel = 'در حرکت';
-  else if (ignitionOn && rpm != null && rpm >= 350) statusLabel = 'توقف · موتور روشن';
-  else if (ignitionOn) statusLabel = 'توقف · سوییچ روشن';
-  else if (rpm != null && rpm >= 350) statusLabel = 'توقف · دور موتور';
+  else if (rpm != null && rpm >= 350) statusLabel = 'توقف · موتور روشن';
+  else if (ignitionOn) statusLabel = 'متوقف';
 
   const alerts = [];
   if (speed > 105) alerts.push({ type: 'overspeed', label: 'سرعت غیرمجاز', value: speed });
@@ -1621,7 +1620,7 @@ function classifyFleetBucket(live) {
     /no\s*signal/i.test(String(live.groupName || ''));
   if (noSig || live.lat == null || live.lng == null) return 'no_signal';
   if (speed > 5) return 'moving';
-  if (live.ignitionOn || rpm >= 350) return 'idle_engine';
+  if (rpm >= 350) return 'idle_engine';
   return 'stopped';
 }
 

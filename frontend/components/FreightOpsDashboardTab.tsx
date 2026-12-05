@@ -628,7 +628,7 @@ const FreightOpsDashboardTab: React.FC = () => {
 
     const loadPeriods = async (offset = 0) => {
         const token = localStorage.getItem('token');
-        const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard/periods?offset=${offset}&limit=10`), {
+        const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard/periods?offset=${offset}&limit=12`), {
             headers: { Authorization: `Bearer ${token}` },
         });
         const json = await res.json().catch(() => ({}));
@@ -818,12 +818,15 @@ const FreightOpsDashboardTab: React.FC = () => {
                         {pickedPeriods.length ? `${fa(pickedPeriods.length)} دوره انتخاب شده` : 'یک دوره = گزارش کامل · چند دوره = جدول مقایسه'}
                     </span>
                 </div>
-                <div className="grid grid-cols-2 md:grid-cols-5 gap-1">
+                <p className="text-[10px] text-slate-500 mb-1">
+                    فقط دوره‌های از شهریور ۱۴۰۴ · حداکثر {fa(12)} تا در هر صفحه (لیست اسکرول)
+                </p>
+                <div className="max-h-36 overflow-y-auto border rounded-md p-2 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1 bg-slate-50/50">
                     {periods.map((p) => {
                         const on = pickedPeriods.includes(p.id);
                         const open = p.status === 'open';
                         return (
-                            <label key={p.id} className={`border rounded px-2 py-1 text-[11px] cursor-pointer ${on ? 'border-sky-600 bg-sky-50' : ''}`}>
+                            <label key={p.id} className={`border rounded px-2 py-1 text-[11px] cursor-pointer bg-white ${on ? 'border-sky-600 bg-sky-50' : ''}`}>
                                 <input
                                     type="checkbox"
                                     className="ml-1"
@@ -838,14 +841,14 @@ const FreightOpsDashboardTab: React.FC = () => {
                         );
                     })}
                 </div>
-                <div className="flex flex-wrap gap-2 mt-2 text-xs">
-                    <button type="button" className="border rounded px-2" disabled={periodOffset <= 0} onClick={() => loadPeriods(Math.max(0, periodOffset - 10))}>
+                <div className="flex flex-wrap gap-2 mt-2 text-xs items-center">
+                    <button type="button" className="border rounded px-2" disabled={periodOffset <= 0} onClick={() => loadPeriods(Math.max(0, periodOffset - 12))}>
                         دوره‌های جدیدتر
                     </button>
                     <span>
-                        {fa(periodOffset + 1)}–{fa(Math.min(periodOffset + 10, periodTotal))} از {fa(periodTotal)}
+                        {fa(periodOffset + 1)}–{fa(Math.min(periodOffset + 12, periodTotal))} از {fa(periodTotal)}
                     </span>
-                    <button type="button" className="border rounded px-2" disabled={periodOffset + 10 >= periodTotal} onClick={() => loadPeriods(periodOffset + 10)}>
+                    <button type="button" className="border rounded px-2" disabled={periodOffset + 12 >= periodTotal} onClick={() => loadPeriods(periodOffset + 12)}>
                         دوره‌های قدیمی‌تر
                     </button>
                     <button
@@ -875,38 +878,60 @@ const FreightOpsDashboardTab: React.FC = () => {
             {compare && compare.length > 1 && (
                 <div className="bg-white border rounded-lg overflow-auto">
                     <h3 className="px-3 pt-3 font-medium">مقایسه اعزام دوره‌ها</h3>
-                    <table className="w-full text-[11px] text-center">
+                    <p className="px-3 text-[10px] text-slate-500 pb-2">
+                        شرکتی = ناوگان اختصاصی · شخصی = تخصیص شخصی/کرایه‌ای
+                    </p>
+                    <table className="w-full text-[11px] text-center min-w-[520px]">
                         <thead className="bg-slate-50">
                             <tr>
-                                <th className="p-1 border">لاین</th>
+                                <th className="p-1 border" rowSpan={2}>
+                                    لاین
+                                </th>
                                 {compare.map((c) => (
-                                    <th key={c.id} className="p-1 border">
+                                    <th key={c.id} className="p-1 border" colSpan={3}>
                                         {c.periodName}
-                                        <div className="font-normal text-slate-400">{c.companySource === 'archive' ? 'شرکتی بایگانی' : 'زنده'}</div>
+                                        <div className="font-normal text-slate-400 text-[10px]">
+                                            {c.companySource === 'archive' ? 'شرکتی از بایگانی' : 'زنده'}
+                                        </div>
                                     </th>
+                                ))}
+                            </tr>
+                            <tr>
+                                {compare.map((c) => (
+                                    <React.Fragment key={`${c.id}-sub`}>
+                                        <th className="p-1 border text-[10px]">جمع اعزام</th>
+                                        <th className="p-1 border text-[10px]">شرکتی</th>
+                                        <th className="p-1 border text-[10px]">شخصی</th>
+                                    </React.Fragment>
                                 ))}
                             </tr>
                         </thead>
                         <tbody>
                             {['IceCream', 'Dairy', 'Ambient'].map((key) => (
                                 <tr key={key}>
-                                    <td className="p-1 border">{compare[0]?.lines?.find((l: any) => l.lineKey === key)?.lineLabel}</td>
+                                    <td className="p-1 border text-right pr-2">
+                                        {compare[0]?.lines?.find((l: any) => l.lineKey === key)?.lineLabel}
+                                    </td>
                                     {compare.map((c) => {
                                         const l = (c.lines || []).find((x: any) => x.lineKey === key);
                                         return (
-                                            <td key={c.id} className="p-1 border">
-                                                {fa(l?.totalAssignments)} · ش {fa(l?.companyCount)} · خ {fa(l?.personalCount)}
-                                            </td>
+                                            <React.Fragment key={c.id}>
+                                                <td className="p-1 border tabular-nums">{fa(l?.totalAssignments)}</td>
+                                                <td className="p-1 border tabular-nums">{fa(l?.companyCount)}</td>
+                                                <td className="p-1 border tabular-nums">{fa(l?.personalCount)}</td>
+                                            </React.Fragment>
                                         );
                                     })}
                                 </tr>
                             ))}
                             <tr className="bg-sky-50 font-medium">
-                                <td className="p-1 border">جمع</td>
+                                <td className="p-1 border text-right pr-2">جمع کل</td>
                                 {compare.map((c) => (
-                                    <td key={c.id} className="p-1 border">
-                                        {fa(c.totals?.totalAssignments)} · ش {fa(c.totals?.companyCount)} · خ {fa(c.totals?.personalCount)}
-                                    </td>
+                                    <React.Fragment key={c.id}>
+                                        <td className="p-1 border tabular-nums">{fa(c.totals?.totalAssignments)}</td>
+                                        <td className="p-1 border tabular-nums">{fa(c.totals?.companyCount)}</td>
+                                        <td className="p-1 border tabular-nums">{fa(c.totals?.personalCount)}</td>
+                                    </React.Fragment>
                                 ))}
                             </tr>
                         </tbody>
