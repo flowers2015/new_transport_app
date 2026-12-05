@@ -48,9 +48,11 @@ type OpenTourRow = {
     hoursInLoading?: number | null;
     hoursSinceLoadingEnd?: number | null;
   } | null;
+  assignedDisplay?: TimeStack;
   warehouseGps?: {
     entry?: (TimeStack & { zone?: string }) | null;
     exit?: (TimeStack & { zone?: string; inferred?: boolean }) | null;
+    tourEnd?: (TimeStack & { zone?: string }) | null;
   };
   zoneVisits?: Array<{ type?: string; zone?: string } & TimeStack>;
   liveGps?: LiveGps | null;
@@ -100,10 +102,14 @@ const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTour
       ...r,
       zoneVisits: n.zoneVisits?.length ? n.zoneVisits : r.zoneVisits,
       zoneSource: n.zoneSource ?? r.zoneSource,
-      warehouseGps: {
-        entry: n.warehouseGps?.entry?.jalali ? n.warehouseGps.entry : r.warehouseGps?.entry,
-        exit: n.warehouseGps?.exit?.jalali ? n.warehouseGps.exit : r.warehouseGps?.exit,
-      },
+      warehouseGps:
+        n.warehouseGps?.entry?.jalali || n.warehouseGps?.exit?.jalali || n.warehouseGps?.tourEnd?.jalali
+          ? n.warehouseGps
+          : r.warehouseGps,
+      gpsTour: n.gpsTour ? { ...r.gpsTour, ...n.gpsTour } : r.gpsTour,
+      tourElapsedDays: n.tourElapsedDays ?? r.tourElapsedDays,
+      missionDaysDelta: n.missionDaysDelta ?? r.missionDaysDelta,
+      daysOverApproved: n.daysOverApproved ?? r.daysOverApproved,
     };
   });
 };
@@ -154,10 +160,11 @@ const OpenFreightToursTab: React.FC = () => {
   const [notes, setNotes] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [lineFilter, setLineFilter] = useState('');
+  const [personalLines, setPersonalLines] = useState<string[]>(['Dairy']);
   const [filterOverApproved, setFilterOverApproved] = useState(false);
   const [filterTempDrop, setFilterTempDrop] = useState(false);
   const [filterStuckDepot, setFilterStuckDepot] = useState(false);
-  const [fleetScope, setFleetScope] = useState<'company' | 'noncompany'>('company');
+  const [fleetScope, setFleetScope] = useState<'company' | 'personal'>('company');
   const [kingEventsMeta, setKingEventsMeta] = useState<KingEventsMeta | null>(null);
   const [zoneBackgroundSync, setZoneBackgroundSync] = useState(false);
   const loadGenRef = useRef(0);
@@ -180,7 +187,12 @@ const OpenFreightToursTab: React.FC = () => {
       kingEventsOffset?: number;
     }) => {
       const params = new URLSearchParams();
-      if (lineFilter) params.set('lineType', lineFilter);
+      if (fleetScope === 'personal') {
+        const lines = personalLines.length ? personalLines : ['Dairy'];
+        params.set('lineTypes', lines.join(','));
+      } else if (lineFilter) {
+        params.set('lineType', lineFilter);
+      }
       params.set('fleetScope', fleetScope);
       params.set('liveGps', 'true');
       params.set('refreshLive', opts.refreshLive ? 'true' : 'false');
@@ -196,7 +208,7 @@ const OpenFreightToursTab: React.FC = () => {
       if (!res.ok) throw new Error(body.message || 'خطا در دریافت لیست');
       return body;
     },
-    [lineFilter, fleetScope]
+    [lineFilter, fleetScope, personalLines]
   );
 
   const applyListBody = useCallback((body: Record<string, unknown>) => {
@@ -316,19 +328,22 @@ const OpenFreightToursTab: React.FC = () => {
         <div>
           <h3 className="text-base font-bold text-slate-800">تورهای باز — عملیات در مسیر</h3>
           <p className="text-xs text-slate-500 mt-1 max-w-3xl">
-            شرکتی = تخصیص با کد خودرو و راننده از دیتابیس · غیرشرکتی = فقط تور GPS بدون اعلام‌بار باز
+            شرکتی = فقط خودرو/تریلی شرکتی در مسیر · شخصی = فقط بارهای پیگیری زنده (پیش‌فرض پاستوریزه)
           </p>
           <div className="flex gap-1 mt-2">
             {(
               [
-                ['company', 'شرکتی (تخصیص)'],
-                ['noncompany', 'غیرشرکتی (GPS تنها)'],
+                ['company', 'شرکتی'],
+                ['personal', 'شخصی'],
               ] as const
             ).map(([k, label]) => (
               <button
                 key={k}
                 type="button"
-                onClick={() => setFleetScope(k)}
+                onClick={() => {
+                  setFleetScope(k);
+                  if (k === 'personal' && personalLines.length === 0) setPersonalLines(['Dairy']);
+                }}
                 className={`text-xs px-2.5 py-1 rounded border ${
                   fleetScope === k ? 'bg-sky-600 text-white border-sky-700' : 'bg-white text-slate-700'
                 }`}
@@ -439,16 +454,49 @@ const OpenFreightToursTab: React.FC = () => {
           placeholder="جستجو کد خودرو، راننده، مقصد…"
           className="border rounded-md px-3 py-2 text-sm flex-1 min-w-[180px]"
         />
-        <select
-          value={lineFilter}
-          onChange={(e) => setLineFilter(e.target.value)}
-          className="border rounded-md px-2 py-2 text-sm"
-        >
-          <option value="">همه لاین‌ها</option>
-          <option value="Dairy">پاستوریزه</option>
-          <option value="IceCream">بستنی</option>
-          <option value="Ambient">لبنیات</option>
-        </select>
+        {fleetScope === 'company' ? (
+          <select
+            value={lineFilter}
+            onChange={(e) => setLineFilter(e.target.value)}
+            className="border rounded-md px-2 py-2 text-sm"
+          >
+            <option value="">همه لاین‌ها</option>
+            <option value="Dairy">پاستوریزه</option>
+            <option value="IceCream">بستنی</option>
+            <option value="Ambient">لبنیات-فروتلند</option>
+          </select>
+        ) : (
+          <div className="flex flex-wrap gap-2 text-xs items-center">
+            {(
+              [
+                ['Dairy', 'پاستوریزه'],
+                ['IceCream', 'بستنی'],
+                ['Ambient', 'لبنیات-فروتلند'],
+              ] as const
+            ).map(([k, label]) => {
+              const on = personalLines.includes(k);
+              return (
+                <label key={k} className={`border rounded px-2 py-1 cursor-pointer ${on ? 'bg-sky-50 border-sky-600' : 'bg-white'}`}>
+                  <input
+                    type="checkbox"
+                    className="ml-1"
+                    checked={on}
+                    onChange={() => {
+                      setPersonalLines((cur) => {
+                        if (on) {
+                          const next = cur.filter((x) => x !== k);
+                          return next.length ? next : ['Dairy'];
+                        }
+                        return [...cur, k];
+                      });
+                    }}
+                  />
+                  {label}
+                </label>
+              );
+            })}
+          </div>
+        )}
         {(filterOverApproved || filterTempDrop || filterStuckDepot) && (
           <button
             type="button"
@@ -471,6 +519,7 @@ const OpenFreightToursTab: React.FC = () => {
               <th className="p-2 border-l">لاین</th>
               <th className="p-2 border-l">مقاصد تخصیص‌شده</th>
               <th className="p-2 border-l">محل بارگیری</th>
+              <th className="p-2 border-l">تاریخ تخصیص</th>
               <th className="p-2 border-l">ورود به محل بارگیری</th>
               <th className="p-2 border-l">شروع بارگیری</th>
               <th className="p-2 border-l">پایان بارگیری</th>
@@ -490,7 +539,7 @@ const OpenFreightToursTab: React.FC = () => {
           <tbody>
             {!filtered.length && (
               <tr>
-                <td colSpan={15} className="p-8 text-center text-slate-500">
+                <td colSpan={16} className="p-8 text-center text-slate-500">
                   {loading ? 'در حال دریافت…' : 'ردیفی نیست'}
                 </td>
               </tr>
@@ -508,6 +557,9 @@ const OpenFreightToursTab: React.FC = () => {
                 <td className="p-2 border-l max-w-[120px]">{r.destinationsLabel || '—'}</td>
                 <td className="p-2 border-l">
                   {r.loadingPlace || r.warehouseLoading?.originCity || '—'}
+                </td>
+                <td className="p-2 border-l">
+                  <TimeCell stack={r.assignedDisplay} />
                 </td>
                 <td className="p-2 border-l">
                   {r.warehouseGps?.entry?.jalali ? (
@@ -537,8 +589,18 @@ const OpenFreightToursTab: React.FC = () => {
                 <td className="p-2 border-l">{tourExitCell(r)}</td>
                 <td className="p-2 border-l">
                   <TimeCell
-                    stack={r.gpsTour?.endDisplay?.jalali ? r.gpsTour.endDisplay : null}
-                    sub={r.gpsTour?.endHub || (r.gpsTour ? 'تور باز' : undefined)}
+                    stack={
+                      r.warehouseGps?.tourEnd?.jalali
+                        ? r.warehouseGps.tourEnd
+                        : r.gpsTour?.endDisplay?.jalali
+                          ? r.gpsTour.endDisplay
+                          : null
+                    }
+                    sub={
+                      r.warehouseGps?.tourEnd?.zone ||
+                      r.gpsTour?.endHub ||
+                      (r.gpsTour ? 'تور باز' : undefined)
+                    }
                   />
                 </td>
                 <td className="p-2 border-l tabular-nums">

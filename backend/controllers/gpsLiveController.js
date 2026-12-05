@@ -1611,7 +1611,13 @@ async function lookupDriver(req, res) {
   }
 }
 
-function classifyFleetBucket(live) {
+function isFridgeTrailerRow(row) {
+  const code = String(row?.vehicle_code || '').trim();
+  if (/^T\d/i.test(code)) return true;
+  return String(row?.asset_kind || '') === 'semi_trailer';
+}
+
+function classifyFleetBucket(live, opts = {}) {
   if (!live) return 'no_signal';
   const speed = Number(live.speed) || 0;
   const rpm = live.engineRpm != null ? Number(live.engineRpm) : Number(live.canTaho) || 0;
@@ -1620,7 +1626,7 @@ function classifyFleetBucket(live) {
     /no\s*signal/i.test(String(live.groupName || ''));
   if (noSig || live.lat == null || live.lng == null) return 'no_signal';
   if (speed > 5) return 'moving';
-  if (rpm >= 350) return 'idle_engine';
+  if (!opts.trailer && rpm >= 350) return 'idle_engine';
   return 'stopped';
 }
 
@@ -1657,11 +1663,15 @@ async function getFleetSnapshot(req, res) {
     uniqueRows.push(row);
   }
 
+    const emptyBuckets = () => ({ moving: 0, stopped: 0, idle_engine: 0, no_signal: 0, total: 0 });
     const vehicles = [];
-    const counts = { moving: 0, stopped: 0, idle_engine: 0, no_signal: 0, total: uniqueRows.length };
+    const counts = emptyBuckets();
+    const countsVehicle = emptyBuckets();
+    const countsTrailer = emptyBuckets();
 
     for (const row of uniqueRows) {
       const imei = String(row.imei).trim();
+      const trailer = isFridgeTrailerRow(row);
       let live = null;
       try {
         const locMap = await getLocations(imei);
@@ -1674,23 +1684,34 @@ async function getFleetSnapshot(req, res) {
       } catch (_) {
         live = null;
       }
-      const bucket = classifyFleetBucket(live);
+      const bucket = classifyFleetBucket(live, { trailer });
       counts[bucket] = (counts[bucket] || 0) + 1;
+      counts.total += 1;
+      const sub = trailer ? countsTrailer : countsVehicle;
+      sub[bucket] = (sub[bucket] || 0) + 1;
+      sub.total += 1;
       vehicles.push({
         vehicleCode: row.vehicle_code,
         plateNumber: row.plate_number,
         imei,
-        assetKind: row.asset_kind,
+        assetKind: trailer ? 'semi_trailer' : row.asset_kind,
+        fleetClass: trailer ? 'trailer' : 'vehicle',
         gpsModelName: row.gps_model_name,
         brand: row.brand || null,
-        vehicleType: row.vehicle_type || null,
+        vehicleType: trailer ? 'تریلی یخچالی' : row.vehicle_type || null,
         vehicleTip: row.vehicle_tip || null,
         statusBucket: bucket,
-        statusLabel: live?.statusLabel || 'بدون داده',
+        statusLabel: trailer
+          ? bucket === 'moving'
+            ? 'در حال حرکت'
+            : bucket === 'no_signal'
+              ? 'بدون سیگنال'
+              : 'متوقف'
+          : live?.statusLabel || 'بدون داده',
         lat: live?.lat ?? null,
         lng: live?.lng ?? null,
         speed: live?.speed ?? null,
-        engineRpm: live?.engineRpm ?? live?.canTaho ?? null,
+        engineRpm: trailer ? null : (live?.engineRpm ?? live?.canTaho ?? null),
         odometer: live?.odometer ?? null,
         odometerSourceLabel: live?.odometerSourceLabel || null,
         nearestZoneName: live?.nearestZoneName || null,
@@ -1704,6 +1725,7 @@ async function getFleetSnapshot(req, res) {
       fetchedAt: new Date().toISOString(),
       fetchMs: Date.now() - t0,
       counts,
+      countsByClass: { vehicle: countsVehicle, trailer: countsTrailer },
       vehicles,
     });
   } catch (err) {

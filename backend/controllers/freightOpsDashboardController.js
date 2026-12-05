@@ -31,9 +31,13 @@ function toTons(rawKg) {
 }
 
 function vehicleCategory(raw) {
-  const t = String(raw || '').trim();
+  const t = String(raw || '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .trim();
   if (!t) return 'نامشخص';
   if (t.includes('ده چرخ') || t.includes('ده‌چرخ')) return 'ده‌چرخ';
+  if (t.includes('مینی') && (t.includes('تک') || t.includes('tak'))) return 'مینی تک';
   if (t.includes('مینی')) return 'مینی تریلی';
   if (t.includes('جفت')) return 'جفت';
   if (t === 'تک' || t.includes('تک ') || t.startsWith('تک') || t.endsWith(' تک')) return 'تک';

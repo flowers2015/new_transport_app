@@ -238,6 +238,7 @@ const normalizeStops = (t: NonNullable<AssignmentRow['gpsTour']>) => {
 type FleetVehicleRow = FleetMapVehicle & {
   imei?: string;
   assetKind?: string | null;
+  fleetClass?: 'vehicle' | 'trailer' | string | null;
   brand?: string | null;
   vehicleType?: string | null;
   vehicleTip?: string | null;
@@ -247,6 +248,14 @@ type FleetVehicleRow = FleetMapVehicle & {
   nearestZoneName?: string | null;
   lastEventDesc?: string | null;
   engineRpm?: number | null;
+};
+
+type FleetClassCounts = {
+  moving?: number;
+  stopped?: number;
+  idle_engine?: number;
+  no_signal?: number;
+  total?: number;
 };
 
 function fleetVehicleTypeLabel(v: FleetVehicleRow): string {
@@ -316,6 +325,10 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
   const [fleetError, setFleetError] = useState<string | null>(null);
   const [fleetVehicles, setFleetVehicles] = useState<FleetVehicleRow[]>([]);
   const [fleetCounts, setFleetCounts] = useState<Record<string, number>>({});
+  const [fleetCountsByClass, setFleetCountsByClass] = useState<{
+    vehicle?: FleetClassCounts;
+    trailer?: FleetClassCounts;
+  }>({});
   const [fleetFetchedAt, setFleetFetchedAt] = useState<string | null>(null);
   const [fleetDialogBucket, setFleetDialogBucket] = useState<string | null>(null);
   const [odometerDialogOpen, setOdometerDialogOpen] = useState(false);
@@ -379,6 +392,9 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
       if (!res.ok) throw new Error(body.message || 'خطا در دریافت ناوگان');
       setFleetVehicles(Array.isArray(body.vehicles) ? body.vehicles : []);
       setFleetCounts(body.counts && typeof body.counts === 'object' ? body.counts : {});
+      setFleetCountsByClass(
+        body.countsByClass && typeof body.countsByClass === 'object' ? body.countsByClass : {}
+      );
       setFleetFetchedAt(body.fetchedAt || null);
     } catch (e: any) {
       setFleetError(e?.message || 'خطا');
@@ -409,6 +425,20 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
       .filter((x) => x.value > 0);
   }, [fleetCounts]);
 
+  const derivedCountsByClass = useMemo(() => {
+    if (fleetCountsByClass.vehicle || fleetCountsByClass.trailer) return fleetCountsByClass;
+    const empty = () => ({ moving: 0, stopped: 0, idle_engine: 0, no_signal: 0, total: 0 });
+    const vehicle = empty();
+    const trailer = empty();
+    for (const v of fleetVehicles) {
+      const cls = /^T\d/i.test(String(v.vehicleCode || '')) || v.fleetClass === 'trailer' ? trailer : vehicle;
+      const b = (v.statusBucket || 'no_signal') as keyof ReturnType<typeof empty>;
+      if (b in cls) cls[b] += 1;
+      cls.total += 1;
+    }
+    return { vehicle, trailer };
+  }, [fleetCountsByClass, fleetVehicles]);
+
   const fleetTotal = Number(fleetCounts.total) || fleetVehicles.length || 0;
   const fleetPct = (n: number) => {
     if (!fleetTotal) return 0;
@@ -427,27 +457,40 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
     return { hq, enRoute, other };
   }, [fleetVehicles]);
 
+  const rowFleetClass = (v: FleetVehicleRow) =>
+    v.fleetClass === 'trailer' || /^T\d/i.test(String(v.vehicleCode || ''))
+      ? 'trailer'
+      : 'vehicle';
+
   const fleetDialogList = useMemo(() => {
     if (!fleetDialogBucket) return [];
-    if (fleetDialogBucket === 'location_hq') {
-      return fleetVehicles.filter(
+    const [clsMaybe, restMaybe] = fleetDialogBucket.includes(':')
+      ? (fleetDialogBucket.split(':') as [string, string])
+      : [null, fleetDialogBucket];
+    const cls = clsMaybe === 'vehicle' || clsMaybe === 'trailer' ? clsMaybe : null;
+    const bucket = cls ? restMaybe : fleetDialogBucket;
+    let list = fleetVehicles;
+    if (cls) list = list.filter((v) => rowFleetClass(v) === cls);
+    if (bucket === 'all' || bucket === 'total') return list;
+    if (bucket === 'location_hq') {
+      return list.filter(
         (v) =>
           v.statusBucket !== 'moving' &&
           (isHqHubZone(v.nearestZoneName) || isHqHubZone(v.lastEventDesc))
       );
     }
-    if (fleetDialogBucket === 'location_en_route') {
-      return fleetVehicles.filter((v) => v.statusBucket === 'moving');
+    if (bucket === 'location_en_route') {
+      return list.filter((v) => v.statusBucket === 'moving');
     }
-    if (fleetDialogBucket === 'location_other') {
-      return fleetVehicles.filter(
+    if (bucket === 'location_other') {
+      return list.filter(
         (v) =>
           v.statusBucket !== 'moving' &&
           !isHqHubZone(v.nearestZoneName) &&
           !isHqHubZone(v.lastEventDesc)
       );
     }
-    return fleetVehicles.filter((v) => v.statusBucket === fleetDialogBucket);
+    return list.filter((v) => v.statusBucket === bucket);
   }, [fleetDialogBucket, fleetVehicles]);
 
   const odometerFleetSummary = useMemo(
@@ -970,23 +1013,67 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             {fleetError}
           </div>
         )}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {(['moving', 'idle_engine', 'stopped', 'no_signal'] as const).map((k) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setFleetDialogBucket(k)}
-              className="text-right rounded-lg border p-3 hover:bg-slate-50 transition"
-            >
-              <div className="text-xs text-slate-500">{FLEET_BUCKET_FA[k]}</div>
-              <div className="text-2xl font-bold text-slate-900 tabular-nums">
-                {fmtEn(fleetCounts[k] ?? 0, 0)}{' '}
-                <span className="text-sm font-semibold text-slate-500">
-                  ({fmtEn(fleetPct(fleetCounts[k] ?? 0), 1)}%)
-                </span>
-              </div>
-            </button>
-          ))}
+        <div className="overflow-x-auto border rounded-lg">
+          <table className="w-full text-[11px] text-center min-w-[640px]">
+            <thead className="bg-slate-50">
+              <tr>
+                <th className="p-2 border text-right">دسته</th>
+                <th className="p-2 border">جمع</th>
+                <th className="p-2 border">در حال حرکت</th>
+                <th className="p-2 border">متوقف</th>
+                <th className="p-2 border">موتور روشن</th>
+                <th className="p-2 border">بدون سیگنال</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(
+                [
+                  ['vehicle', 'خودرو (کشنده/باری)', derivedCountsByClass.vehicle],
+                  ['trailer', 'تریلی یخچالی (کد T…)', derivedCountsByClass.trailer],
+                ] as const
+              ).map(([cls, label, c]) => (
+                <tr key={cls} className="hover:bg-slate-50">
+                  <td className="p-2 border text-right font-medium">{label}</td>
+                  {(
+                    [
+                      ['all', c?.total ?? 0],
+                      ['moving', c?.moving ?? 0],
+                      ['stopped', c?.stopped ?? 0],
+                      ['idle_engine', cls === 'trailer' ? null : c?.idle_engine ?? 0],
+                      ['no_signal', c?.no_signal ?? 0],
+                    ] as const
+                  ).map(([k, n]) => (
+                    <td key={k} className="p-2 border tabular-nums">
+                      {n == null ? (
+                        <span className="text-slate-400">—</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="text-sky-800 hover:underline"
+                          onClick={() => setFleetDialogBucket(`${cls}:${k}`)}
+                        >
+                          {fmtEn(n, 0)}
+                        </button>
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+              <tr className="bg-sky-50 font-medium">
+                <td className="p-2 border text-right">جمع کل</td>
+                {(['total', 'moving', 'stopped', 'idle_engine', 'no_signal'] as const).map((k) => (
+                  <td key={k} className="p-2 border tabular-nums">
+                    <button type="button" className="hover:underline" onClick={() => setFleetDialogBucket(k === 'total' ? 'moving' : k)}>
+                      {fmtEn(fleetCounts[k] ?? 0, 0)}
+                    </button>
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+          <p className="text-[10px] text-slate-500 px-2 py-1">
+            تریلی‌های کد T (مثل T122) دور موتور ندارند — فقط حرکت یا توقف. روی عدد کلیک کنید تا لیست همان دسته باز شود.
+          </p>
         </div>
         <p className="text-[10px] text-slate-500 -mt-1">
           ردیف بالا: وضعیت حرکت (موتور/سرعت). ردیف پایین: تقسیم موقعیت — هر خودرو دقیقاً یکی از در
@@ -1166,7 +1253,15 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b font-bold text-slate-800">
-              {FLEET_BUCKET_FA[fleetDialogBucket] || fleetDialogBucket}
+              {(() => {
+                const raw = fleetDialogBucket || '';
+                const [a, b] = raw.includes(':') ? raw.split(':') : [null, raw];
+                const cls = a === 'trailer' ? 'تریلی · ' : a === 'vehicle' ? 'خودرو · ' : '';
+                const key = b || raw;
+                const name =
+                  key === 'all' ? 'همه' : FLEET_BUCKET_FA[key] || key;
+                return `${cls}${name}`;
+              })()}
             </div>
             <div className="overflow-y-auto p-3 space-y-2">
               {fleetDialogList.map((v) => (

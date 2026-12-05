@@ -46,7 +46,9 @@ function toTehranDisplay(input) {
     const { gregorianToJalali } = require('../utils/jalali');
     const [jy, jm, jd] = gregorianToJalali(y, mo, da);
     const jalali = `${jy}/${String(jm).padStart(2, '0')}/${String(jd).padStart(2, '0')}`;
-    const time = `${get('hour')}:${get('minute')}:${get('second')}`;
+    let hh = get('hour');
+    if (hh === '24') hh = '00';
+    const time = `${hh}:${get('minute')}:${get('second')}`;
     return { jalali, time };
   } catch (_) {
     return { jalali: null, time: null };
@@ -121,62 +123,196 @@ function isPrivateLoadingNightSuspect(iso) {
   return mins < 6 * 60 || mins >= 23 * 60;
 }
 
-const PRIVATE_WAREHOUSE_FLICKER_MS = 3 * 60 * 1000;
+const ZONE_FLICKER_MS = 3 * 60 * 1000;
+const MIN_LOAD_STAY_MS = 25 * 60 * 1000;
+const TYPICAL_DEPART_MS = 2 * 86400000;
+const MAX_LOAD_LOOK_MS = 12 * 86400000;
 
-function cullPrivateWarehousePassByNoise(staffEvents) {
+function normZoneText(s) {
+  return String(s || '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/‌/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function isRouteFence(zoneName) {
+  const n = normZoneText(zoneName);
+  return n.startsWith('مسیر') || n.includes('جاده ') || n.includes('-چابهار') || n.includes('ایرانشهر-');
+}
+
+function isHqHomeDepot(zoneName) {
+  const n = normZoneText(zoneName);
+  return n.includes('انبار مرکزی') || n.includes('پخش تهران') || n.includes('شهر نوشیدنی');
+}
+
+function zoneMatchesPlace(zoneName, place) {
+  const z = normZoneText(zoneName);
+  const p = normZoneText(place);
+  if (!z || !p) return false;
+  if (z.includes(p) || p.includes(z)) return true;
+  const keys = ['شهرلبنیات', 'شهر لبنیات', 'امین زاد', 'پاندا', 'فروتلند', 'گلفام', 'انبار مرکزی'];
+  return keys.some((k) => z.includes(k) && p.includes(k));
+}
+
+function stampFromIso(iso, zone) {
+  return { ...toTehranDisplay(iso), zone, iso };
+}
+
+function parseFenceEvents(markers) {
+  const evs = [];
+  for (const m of markers || []) {
+    const zone = m.zone;
+    const type = String(m.type || m.rawType || '');
+    const isIn = /ورود|in/i.test(type);
+    const isOut = /خروج|out/i.test(type);
+    if (!zone || (!isIn && !isOut) || isRouteFence(zone)) continue;
+    const tms = new Date(m.time).getTime();
+    if (!Number.isFinite(tms)) continue;
+    evs.push({ zone, isIn, isOut, time: m.time, tms, staff: isStaffComplex(zone) });
+  }
+  evs.sort((a, b) => a.tms - b.tms);
   const drop = new Set();
-  for (let i = 0; i < staffEvents.length; i++) {
-    const a = staffEvents[i];
-    if (!isPrivateLoadingWarehouseZone(a.zone)) continue;
-    if (!isPrivateLoadingNightSuspect(a.time)) continue;
-    for (let j = i + 1; j < staffEvents.length; j++) {
-      const b = staffEvents[j];
-      if (b.tms - a.tms > PRIVATE_WAREHOUSE_FLICKER_MS) break;
-      if (!isPrivateLoadingWarehouseZone(b.zone) || b.zone !== a.zone) continue;
+  for (let i = 0; i < evs.length; i++) {
+    const a = evs[i];
+    for (let j = i + 1; j < evs.length; j++) {
+      const b = evs[j];
+      if (b.tms - a.tms > ZONE_FLICKER_MS) break;
+      if (a.zone !== b.zone) continue;
       if ((a.isIn && b.isOut) || (a.isOut && b.isIn)) {
         drop.add(i);
         drop.add(j);
       }
     }
+    if (
+      isPrivateLoadingWarehouseZone(a.zone) &&
+      isPrivateLoadingNightSuspect(a.time) &&
+      !drop.has(i)
+    ) {
+      const pair = evs.findIndex(
+        (b, j) =>
+          j > i &&
+          !drop.has(j) &&
+          b.zone === a.zone &&
+          b.tms - a.tms <= ZONE_FLICKER_MS &&
+          ((a.isIn && b.isOut) || (a.isOut && b.isIn))
+      );
+      if (pair >= 0) {
+        drop.add(i);
+        drop.add(pair);
+      }
+    }
   }
-  return staffEvents.filter((_, idx) => !drop.has(idx));
+  return evs.filter((_, idx) => !drop.has(idx));
 }
 
-function buildWarehouseGpsFromMarkers(markers, tourStart, startHub) {
-  const staffEvents = [];
-  for (const m of markers) {
-    const zone = m.zone;
-    const type = String(m.type || m.rawType || '');
-    const isIn = /ورود|in/i.test(type);
-    const isOut = /خروج|out/i.test(type);
-    if (!zone || (!isIn && !isOut)) continue;
-    const staff = isStaffComplex(zone);
-    const hubMatch =
-      startHub && String(zone).toLowerCase().includes(String(startHub).toLowerCase().slice(0, 6));
-    if (!staff && !hubMatch) continue;
-    const tms = new Date(m.time).getTime();
-    if (!Number.isFinite(tms)) continue;
-    staffEvents.push({ zone, isIn, isOut, time: m.time, tms });
+function collectZoneStays(events) {
+  const stays = [];
+  for (let i = 0; i < events.length; i++) {
+    const a = events[i];
+    if (!a.isIn) continue;
+    let out = null;
+    for (let j = i + 1; j < events.length; j++) {
+      const b = events[j];
+      if (b.zone === a.zone && b.isOut) {
+        out = b;
+        break;
+      }
+    }
+    const outMs = out ? out.tms : null;
+    stays.push({
+      zone: a.zone,
+      inEv: a,
+      outEv: out,
+      inMs: a.tms,
+      outMs,
+      dur: outMs != null ? outMs - a.tms : 0,
+      staff: a.staff,
+    });
   }
-  staffEvents.sort((a, b) => a.tms - b.tms);
-  const filtered = cullPrivateWarehousePassByNoise(staffEvents);
-  staffEvents.length = 0;
-  staffEvents.push(...filtered);
+  return stays;
+}
+
+function isDestLikeZone(zoneName, destCities) {
+  if (isRouteFence(zoneName) || isStaffComplex(zoneName)) {
+    const n = normZoneText(zoneName);
+    return (destCities || []).some((c) => {
+      const p = normZoneText(c);
+      return p.length >= 2 && (n.includes(p) || p.includes(n));
+    });
+  }
+  return true;
+}
+
+/**
+ * یک تور: بارگیری واقعی → خروج همان محل = شروع · برگشت ستاد بعد از مقصد = پایان
+ * آخرین خروج ستاد چند روز بعد (سفر بعدی) استفاده نمی‌شود.
+ */
+function inferTourWindows(markers, ctx = {}) {
+  const events = parseFenceEvents(markers);
+  const assignedMs = ctx.assignedAt ? new Date(ctx.assignedAt).getTime() : NaN;
+  const fromMs = Number.isFinite(assignedMs) ? assignedMs - 60 * 60 * 1000 : events[0]?.tms || 0;
+  const scoped = events.filter((e) => e.tms >= fromMs);
+  const stays = collectZoneStays(scoped).filter((s) => s.staff);
+
+  const typicalEnd = Number.isFinite(assignedMs) ? assignedMs + TYPICAL_DEPART_MS : Infinity;
+  const lookEnd = Number.isFinite(assignedMs) ? assignedMs + MAX_LOAD_LOOK_MS : Infinity;
+  const place = ctx.loadingPlace || '';
+
+  const matchPlace = stays.filter(
+    (s) => zoneMatchesPlace(s.zone, place) && s.inMs <= lookEnd && (s.dur >= 10 * 60 * 1000 || !s.outEv)
+  );
+  const typicalLong = stays.filter(
+    (s) => s.inMs <= typicalEnd && s.dur >= MIN_LOAD_STAY_MS && !isHqHomeDepot(s.zone)
+  );
+  const typicalAny = stays.filter((s) => s.inMs <= typicalEnd && s.dur >= MIN_LOAD_STAY_MS);
+  const lateLong = stays.filter((s) => s.inMs <= lookEnd && s.dur >= MIN_LOAD_STAY_MS);
+
+  let loadStay =
+    matchPlace.sort((a, b) => b.dur - a.dur)[0] ||
+    typicalLong.sort((a, b) => b.dur - a.dur)[0] ||
+    typicalAny.sort((a, b) => b.dur - a.dur)[0] ||
+    lateLong.sort((a, b) => a.inMs - b.inMs)[0] ||
+    null;
 
   let entry = null;
   let exit = null;
-  for (const ev of staffEvents) {
-    if (ev.isIn && !entry) {
-      entry = { ...toTehranDisplay(ev.time), zone: ev.zone, iso: ev.time };
-    }
-  }
-  const entryMs = entry ? new Date(entry.iso).getTime() : null;
-  for (const ev of staffEvents) {
-    if (!ev.isOut) continue;
-    if (entryMs != null && ev.tms < entryMs) continue;
-    exit = { ...toTehranDisplay(ev.time), zone: ev.zone, iso: ev.time };
+  if (loadStay) {
+    entry = stampFromIso(loadStay.inEv.time, loadStay.zone);
+    if (loadStay.outEv) exit = stampFromIso(loadStay.outEv.time, loadStay.zone);
   }
 
+  const startMs = exit ? new Date(exit.iso).getTime() : null;
+  let tourEnd = null;
+  if (startMs != null) {
+    const destCities = ctx.destCities || [];
+    for (const ev of scoped) {
+      if (!ev.isIn || ev.tms <= startMs) continue;
+      if (!ev.staff) continue;
+      if (loadStay && ev.zone === loadStay.zone && ev.tms - startMs < 3 * 3600000) continue;
+      const destVisited = scoped.some(
+        (x) => x.tms > startMs && x.tms < ev.tms && isDestLikeZone(x.zone, destCities)
+      );
+      const longAway = ev.tms - startMs >= 6 * 3600000;
+      if (destVisited || (longAway && isHqHomeDepot(ev.zone))) {
+        tourEnd = stampFromIso(ev.time, ev.zone);
+        break;
+      }
+    }
+  }
+
+  return { entry, exit, tourEnd };
+}
+
+function buildWarehouseGpsFromMarkers(markers, tourStart, startHub, ctx = {}) {
+  const inferred = inferTourWindows(markers, {
+    loadingPlace: ctx.loadingPlace || startHub,
+    assignedAt: ctx.assignedAt,
+    destCities: ctx.destCities,
+  });
+  let { entry, exit } = inferred;
   if (!exit && tourStart) {
     exit = {
       ...toTehranDisplay(tourStart),
@@ -185,13 +321,47 @@ function buildWarehouseGpsFromMarkers(markers, tourStart, startHub) {
       inferred: true,
     };
   }
-  return { entry, exit };
+  return { entry, exit, tourEnd: inferred.tourEnd };
 }
 
-function buildZoneVisitList(markers, limit = 14) {
+function applyInferredTourToItem(it) {
+  const markers = (it.zoneMarkerEvents || []).length
+    ? it.zoneMarkerEvents
+    : (it.zoneVisits || [])
+        .filter((v) => v.iso)
+        .map((v) => ({ type: v.type, zone: v.zone, time: v.iso }));
+  if (!markers.length) return;
+  const inferred = inferTourWindows(markers, {
+    loadingPlace: it.loadingPlace,
+    assignedAt: it.assignedAt,
+    destCities: (it.destinations || []).map((d) => d.city),
+  });
+  it.warehouseGps = {
+    entry: inferred.entry,
+    exit: inferred.exit,
+    tourEnd: inferred.tourEnd,
+  };
+  if (!inferred.exit?.iso && !inferred.entry?.iso) return;
+  const startIso = inferred.exit?.iso || it.gpsTour?.tourStart || null;
+  it.gpsTour = {
+    ...(it.gpsTour || {}),
+    tourStart: startIso,
+    tourEnd: inferred.tourEnd?.iso || null,
+    startHub: inferred.exit?.zone || it.gpsTour?.startHub || null,
+    endHub: inferred.tourEnd?.zone || null,
+    startDisplay: startIso ? toTehranDisplay(startIso) : it.gpsTour?.startDisplay,
+    endDisplay: inferred.tourEnd ? toTehranDisplay(inferred.tourEnd.iso) : { jalali: null, time: null },
+    endedAtStaff: Boolean(inferred.tourEnd),
+    mileageCan: it.gpsTour?.mileageCan ?? null,
+    odoStartCan: it.gpsTour?.odoStartCan ?? null,
+  };
+}
+
+function buildZoneVisitList(markers, limit = 24) {
   return markers.slice(0, limit).map((m) => ({
     type: String(m.type || m.rawType || '—'),
     zone: m.zone || '—',
+    iso: m.time,
     ...toTehranDisplay(m.time),
   }));
 }
@@ -209,8 +379,8 @@ function parseMissionDays(v) {
 
 function tourStartIsoForItem(it) {
   return (
-    it.gpsTour?.tourStart ||
     it.warehouseGps?.exit?.iso ||
+    it.gpsTour?.tourStart ||
     it.warehouseLoading?.endedAt ||
     null
   );
@@ -254,7 +424,9 @@ function attachTourMetrics(items, nowMs) {
       it.daysOverApproved = null;
       continue;
     }
-    const elapsedMs = Math.max(0, nowMs - startMs);
+    const endIso = it.gpsTour?.tourEnd || it.warehouseGps?.tourEnd?.iso;
+    const endMs = endIso ? new Date(endIso).getTime() : nowMs;
+    const elapsedMs = Math.max(0, (Number.isFinite(endMs) ? endMs : nowMs) - startMs);
     it.tourElapsedDays = Math.round((elapsedMs / 86400000) * 10) / 10;
     it.tourElapsedHours = Math.round((elapsedMs / 3600000) * 10) / 10;
     if (it.approvedMissionDays != null) {
@@ -269,32 +441,92 @@ function attachTourMetrics(items, nowMs) {
   }
 }
 
+function toEnDigits(s) {
+  return String(s || '')
+    .replace(/[۰-۹]/g, (ch) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(ch)))
+    .replace(/[٠-٩]/g, (ch) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(ch)));
+}
+
+function normalizeVehicleCode(code) {
+  let s = toEnDigits(code).trim();
+  if (!s) return '';
+  const tPrefix = /^T/i.test(s);
+  const core = s.replace(/^T/i, '').replace(/^0+/, '');
+  return tPrefix ? `T${core}` : core;
+}
+
+function vehicleCodeAliases(code) {
+  const raw = toEnDigits(code).trim();
+  const norm = normalizeVehicleCode(code);
+  const set = new Set();
+  if (raw) set.add(raw);
+  if (norm) set.add(norm);
+  if (norm && !/^T/i.test(norm)) set.add(`T${norm}`);
+  if (norm && /^T/i.test(norm)) set.add(norm.slice(1));
+  return [...set];
+}
+
+function lookupImei(imeiByCode, code) {
+  if (!code) return null;
+  for (const a of vehicleCodeAliases(code)) {
+    if (imeiByCode.has(a)) return imeiByCode.get(a);
+  }
+  const n = normalizeVehicleCode(code);
+  for (const [k, v] of imeiByCode) {
+    if (normalizeVehicleCode(k) === n) return v;
+  }
+  return null;
+}
+
+function lookupModel(modelByCode, code) {
+  if (!code) return null;
+  for (const a of vehicleCodeAliases(code)) {
+    if (modelByCode.has(a)) return modelByCode.get(a);
+  }
+  return null;
+}
+
 async function loadActiveGpsResources(codes) {
   if (!codes.length) return { imeiByCode: new Map(), modelByCode: new Map() };
+  const aliases = [...new Set(codes.flatMap((c) => vehicleCodeAliases(c)))];
   const { rows } = await pool.query(
     `
-    SELECT TRIM(r.vehicle_code::text) AS vehicle_code, r.imei, m.name AS gps_model_name
+    SELECT TRIM(r.vehicle_code::text) AS vehicle_code, r.imei, r.asset_kind, m.name AS gps_model_name
     FROM gps_resources r
     LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
     WHERE r.is_active = TRUE
       AND r.imei IS NOT NULL
-      AND TRIM(r.vehicle_code::text) = ANY($1::text[])
+      AND TRIM(r.imei) <> ''
+      AND (
+        TRIM(r.vehicle_code::text) = ANY($1::text[])
+        OR TRIM(BOTH '0' FROM TRIM(r.vehicle_code::text)) = ANY($1::text[])
+        OR REGEXP_REPLACE(UPPER(TRIM(r.vehicle_code::text)), '^T', '') = ANY($1::text[])
+      )
+    ORDER BY CASE WHEN r.asset_kind = 'tractor' THEN 0 ELSE 1 END, r.id
     `,
-    [codes]
+    [aliases]
   );
   const imeiByCode = new Map();
   const modelByCode = new Map();
+  const put = (key, imei, model) => {
+    if (!key || imeiByCode.has(key)) return;
+    imeiByCode.set(key, imei);
+    if (model) modelByCode.set(key, model);
+  };
   for (const r of rows) {
-    const c = String(r.vehicle_code);
-    imeiByCode.set(c, String(r.imei).trim());
-    if (r.gps_model_name) modelByCode.set(c, r.gps_model_name);
+    const imei = String(r.imei).trim();
+    const model = r.gps_model_name || null;
+    const raw = String(r.vehicle_code || '').trim();
+    put(raw, imei, model);
+    for (const a of vehicleCodeAliases(raw)) put(a, imei, model);
   }
   return { imeiByCode, modelByCode };
 }
 
 function tourClosedAtBase(item) {
-  const endHub = item.gpsTour?.endHub;
+  const endHub = item.gpsTour?.endHub || item.warehouseGps?.tourEnd?.zone;
   if (item.gpsTour?.endedAtStaff) return true;
+  if (item.warehouseGps?.tourEnd?.iso && isStaffComplex(item.warehouseGps.tourEnd.zone)) return true;
   if (item.gpsTour?.tourEnd && isStaffComplex(endHub)) return true;
   if (item.liveGps?.atStaffDepot && item.gpsTour?.tourEnd) return true;
   const st = String(item.status || '');
@@ -506,7 +738,14 @@ async function fetchGpsOnlyOpenRows(vehicleCodesWithAnn) {
       : null;
 
     const markers = parseZoneMarkersJson(row.zone_markers_json);
-    const warehouseGps = buildWarehouseGpsFromMarkers(markers, row.tour_start, row.start_hub);
+    const zoneMarkerEvents = markers.map((m) => ({
+      type: m.type || m.rawType,
+      zone: m.zone,
+      time: m.time,
+    }));
+    const warehouseGps = buildWarehouseGpsFromMarkers(markers, row.tour_start, row.start_hub, {
+      assignedAt: row.tour_start,
+    });
     const zoneVisits = buildZoneVisitList(markers);
 
     out.push({
@@ -547,6 +786,7 @@ async function fetchGpsOnlyOpenRows(vehicleCodesWithAnn) {
       destinationsLabel: '—',
       warehouseLoading: null,
       warehouseGps,
+      zoneMarkerEvents,
       zoneVisits,
       zoneSource: markers.length ? 'snapshot' : null,
       kmSinceTourStart: null,
@@ -559,11 +799,11 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
   if (!isKingGpsConfigured()) return;
   const codes = [
     ...new Set(items.map((i) => i.vehicleCode).filter(Boolean).map(String)),
-  ].slice(0, 80);
+  ];
 
   const liveByCode = new Map();
   for (const code of codes) {
-    const imei = imeiByCode.get(code);
+    const imei = lookupImei(imeiByCode, code);
     if (!imei) continue;
     try {
       const locMap = await getLocations(imei);
@@ -576,7 +816,7 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
       const temp1 = safeFloat(params.temp1 ?? params.io72);
       const lat = safeFloat(loc.lat ?? loc.latitude);
       const lng = safeFloat(loc.lng ?? loc.lon ?? loc.longitude);
-      const model = modelByCode.get(code);
+      const model = lookupModel(modelByCode, code);
       const odoNow = extractOdometerReading(params, model).value;
       const rpmLive = extractEngineRpm(params, model);
       let statusLabel = 'متوقف';
@@ -654,7 +894,7 @@ async function enrichZonesFromKingEvents(items, imeiByCode, modelByCode, opts = 
   let filled = 0;
   for (const it of targets) {
     const code = String(it.vehicleCode);
-    const imei = imeiByCode.get(code);
+    const imei = lookupImei(imeiByCode, code);
     if (!imei) {
       it.zoneSource = it.zoneSource || 'no_imei';
       continue;
@@ -667,47 +907,21 @@ async function enrichZonesFromKingEvents(items, imeiByCode, modelByCode, opts = 
     try {
       const events = await getEvents(imei, formatDt(new Date(from)), formatDt(new Date()));
       if (events && !Array.isArray(events)) continue;
-      const parsed = parseZoneEvents(events, modelByCode.get(code));
+      const parsed = parseZoneEvents(events, lookupModel(modelByCode, code));
       if (!parsed.length) {
         it.zoneSource = 'king_events_empty';
         continue;
       }
-      it.zoneVisits = parsed.slice(0, 14).map((ev) => ({
+      it.zoneMarkerEvents = parsed.map((e) => ({ type: e.type, zone: e.zone, time: e.time }));
+      it.zoneVisits = parsed.slice(0, 24).map((ev) => ({
         type: ev.type,
         zone: ev.zone,
+        iso: ev.time,
         ...toTehranDisplay(ev.time),
       }));
       it.zoneSource = 'king_events';
       filled += 1;
-      const hadSnapshotTour = Boolean(it.gpsTour?.tourStart);
-      const wh = buildWarehouseGpsFromMarkers(
-        parsed.map((e) => ({ type: e.type, zone: e.zone, time: e.time })),
-        it.gpsTour?.tourStart,
-        it.gpsTour?.startHub
-      );
-      const noSnapshotWh = !it.warehouseGps?.entry?.jalali && !it.warehouseGps?.exit?.jalali;
-      if (!hadSnapshotTour || noSnapshotWh) {
-        it.warehouseGps = { entry: wh.entry, exit: wh.exit };
-      } else {
-        it.warehouseGps = {
-          entry: it.warehouseGps?.entry?.jalali ? it.warehouseGps.entry : wh.entry,
-          exit: it.warehouseGps?.exit?.jalali ? it.warehouseGps.exit : wh.exit,
-        };
-      }
-      if (!hadSnapshotTour && (wh.exit?.iso || parsed[0]?.time)) {
-        const startIso = wh.exit?.iso || parsed[0].time;
-        it.gpsTour = {
-          tourStart: startIso,
-          tourEnd: null,
-          startHub: wh.exit?.zone || it.gpsTour?.startHub || null,
-          endHub: null,
-          startDisplay: toTehranDisplay(startIso),
-          endDisplay: toTehranDisplay(null),
-          mileageCan: null,
-          odoStartCan: it.gpsTour?.odoStartCan ?? null,
-          endedAtStaff: false,
-        };
-      }
+      applyInferredTourToItem(it);
     } catch (_) {
       /* skip */
     }
@@ -727,12 +941,24 @@ async function getOpenFreightTours(req, res) {
   try {
     const fleetScopeRaw = String(req.query.fleetScope || 'company').toLowerCase();
     const fleetScope =
-      fleetScopeRaw === 'noncompany' || fleetScopeRaw === 'gps'
-        ? 'noncompany'
+      fleetScopeRaw === 'personal' || fleetScopeRaw === 'noncompany'
+        ? 'personal'
         : fleetScopeRaw === 'all'
           ? 'all'
           : 'company';
-    const lineFilter = String(req.query.lineType || req.query.line || '').trim();
+    const lineRaw = String(req.query.lineTypes || req.query.lineType || req.query.line || '').trim();
+    const lineKeys = lineRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const LINE_ALIASES = {
+      IceCream: ['IceCream', 'بستنی'],
+      Dairy: ['Dairy', 'پاستوریزه'],
+      Ambient: ['Ambient', 'لبنیات', 'لبنیات-فروتلند', 'فروتلند'],
+    };
+    const lineAliases = [
+      ...new Set(lineKeys.flatMap((k) => LINE_ALIASES[k] || [k])),
+    ];
     const skipKing = ['0', 'no', 'off'].includes(
       String(req.query.liveGps ?? 'true').toLowerCase()
     ) || String(req.query.liveGps).toLowerCase() === 'false';
@@ -740,9 +966,9 @@ async function getOpenFreightTours(req, res) {
       !['0', 'no', 'off', 'false'].includes(String(req.query.refreshLive ?? 'true').toLowerCase());
     const params = [];
     let lineClause = '';
-    if (lineFilter) {
-      params.push(lineFilter);
-      lineClause = ` AND (fa.line_type = $${params.length} OR fa.line_type ILIKE $${params.length})`;
+    if (lineAliases.length) {
+      params.push(lineAliases);
+      lineClause = ` AND (fa.line_type = ANY($${params.length}::text[]) OR fa.line_type ILIKE ANY($${params.length}::text[]))`;
     }
 
     const queueSummary = await fetchQueueSummary();
@@ -823,7 +1049,7 @@ async function getOpenFreightTours(req, res) {
         )
         ${lineClause}
       ORDER BY COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC
-      LIMIT 800
+      LIMIT 250
       `,
       params
     );
@@ -840,18 +1066,25 @@ async function getOpenFreightTours(req, res) {
       let rowKind = null;
       let openReason = '';
 
+      const personalAnn =
+        /person|شخص/i.test(String(row.assignment_type || ''));
+      if (fleetScope === 'company' && personalAnn) continue;
+      if (fleetScope === 'personal' && !personalAnn) continue;
+
       if (onLiveBoard) {
         rowKind = 'live_board';
         openReason =
           'در پیگیری اعلام‌بار زنده (بار تخصیص شده؛ ممکن است شهری کم‌بار هم روی تابلو بماند)';
-      } else if (finalized && ARCHIVE_STATUSES.includes(status)) {
-        if (hasGpsTour && isStaffComplex(row.end_hub)) {
-          continue;
-        }
+      } else if (
+        fleetScope === 'company' &&
+        finalized &&
+        ARCHIVE_STATUSES.includes(status) &&
+        hasGpsTour &&
+        !isStaffComplex(row.end_hub)
+      ) {
         rowKind = 'archive_gps';
-        openReason = hasGpsTour
-          ? 'اتمام تخصیص/آرشیو اعلام‌بار؛ تور GPS هنوز به مجتمع/انبار ستاد ختم نشده (بر اساس end_hub)'
-          : 'تخصیص آرشیو بدون snapshot؛ حصار و زمان از GPS King از تاریخ تخصیص خوانده می‌شود';
+        openReason =
+          'اتمام تخصیص/آرشیو اعلام‌بار؛ تور GPS هنوز به مجتمع/انبار ستاد ختم نشده (بر اساس end_hub)';
       }
 
       if (!rowKind) continue;
@@ -865,11 +1098,15 @@ async function getOpenFreightTours(req, res) {
         Number.isFinite(refMs) ? Math.round(((now - refMs) / 86400000) * 10) / 10 : null;
 
       const markers = parseZoneMarkersJson(row.zone_markers_json);
-      const warehouseGps = buildWarehouseGpsFromMarkers(
-        markers,
-        row.tour_start,
-        row.start_hub
-      );
+      const zoneMarkerEvents = markers.map((m) => ({
+        type: m.type || m.rawType,
+        zone: m.zone,
+        time: m.time,
+      }));
+      const warehouseGps = buildWarehouseGpsFromMarkers(markers, row.tour_start, row.start_hub, {
+        loadingPlace: row.origin_city,
+        assignedAt: row.assigned_at || row.updated_at || row.created_at,
+      });
       const zoneVisits = buildZoneVisitList(markers);
 
       const loadingStatus = row.loading_status || null;
@@ -921,6 +1158,7 @@ async function getOpenFreightTours(req, res) {
         loadingDate: row.loading_date,
         warehouseLoading,
         warehouseGps,
+        zoneMarkerEvents,
         zoneVisits,
         zoneSource: markers.length ? 'snapshot' : null,
         kmSinceTourStart: null,
@@ -956,19 +1194,9 @@ async function getOpenFreightTours(req, res) {
     const vehicleCodesWithAnn = new Set(
       items.map((i) => i.vehicleCode).filter(Boolean).map(String)
     );
-    const boardItems = [...items];
-    let gpsOnly = [];
-    if (fleetScope !== 'company') {
-      gpsOnly = await fetchGpsOnlyOpenRows(vehicleCodesWithAnn);
-    }
-    if (fleetScope === 'noncompany') {
-      items.length = 0;
+    if (fleetScope === 'all') {
+      const gpsOnly = await fetchGpsOnlyOpenRows(vehicleCodesWithAnn);
       items.push(...gpsOnly);
-    } else if (fleetScope === 'all') {
-      items.push(...gpsOnly);
-    } else {
-      items.length = 0;
-      items.push(...boardItems);
     }
 
     items.sort((a, b) => {
@@ -978,10 +1206,11 @@ async function getOpenFreightTours(req, res) {
     });
 
     await attachDestinationsAndMissionDays(items);
+    for (const it of items) applyInferredTourToItem(it);
 
     const resourceCodes = [
       ...new Set(items.map((i) => i.vehicleCode).filter(Boolean).map(String)),
-    ].slice(0, 80);
+    ];
     const { imeiByCode, modelByCode } = await loadActiveGpsResources(resourceCodes);
 
     const skipKingEvents = ['0', 'no', 'off'].includes(
@@ -1023,6 +1252,7 @@ async function getOpenFreightTours(req, res) {
       }
     }
 
+    for (const it of items) applyInferredTourToItem(it);
     attachTourMetrics(items, now);
 
     for (const it of items) {
@@ -1081,10 +1311,9 @@ async function getOpenFreightTours(req, res) {
       items: operationalItems,
       allItems: items,
       notes: [
-        `جدول (${fleetScope}): بار باز تابلو زنده + در مسیر؛ تور بسته در ستاد / تحویل‌شده حذف می‌شود.`,
-        'غیرشرکتی = فقط تور GPS بدون اعلام‌بار باز.',
+        `جدول (${fleetScope}): شرکتی = فقط ناوگان شرکتی در مسیر · شخصی = فقط پیگیری اعلام‌بار زنده.`,
         'نویز حصار: فقط انبار شخصی (امین‌زاده) شب — ورود/خروج زیر ۳ دقیقه حذف می‌شود؛ شیفت شب ستاد دست نخورده.',
-        'تور شرکتی: اگر snapshot تور نبود، حصار و ورود/خروج از King از تاریخ تخصیص خوانده می‌شود.',
+        'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج بارگیری. پایان = برگشت ستاد بعد از مقصد — سفر بعدی قاطی نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
         'روز مصوب: محاسبه راننده یا مسیر dispatch_routes؛ بیش‌مصوب = مدت از شروع تور (GPS) منهای مصوب.',
