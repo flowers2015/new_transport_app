@@ -527,7 +527,6 @@ const OpenFreightToursTab: React.FC = () => {
               <th className="p-2 border-l">شروع بارگیری</th>
               <th className="p-2 border-l">پایان بارگیری</th>
               <th className="p-2 border-l">خروج و شروع تور</th>
-              <th className="p-2 border-l">اتمام تور</th>
               <th className="p-2 border-l">پیمایش از شروع تور</th>
               <th className="p-2 border-l">مدت (مصوب / گذشته)</th>
               <th className="p-2 border-l">خودرو / راننده</th>
@@ -542,7 +541,7 @@ const OpenFreightToursTab: React.FC = () => {
           <tbody>
             {!filtered.length && (
               <tr>
-                <td colSpan={16} className="p-8 text-center text-slate-500">
+                <td colSpan={15} className="p-8 text-center text-slate-500">
                   {loading ? 'در حال دریافت…' : 'ردیفی نیست'}
                 </td>
               </tr>
@@ -590,22 +589,6 @@ const OpenFreightToursTab: React.FC = () => {
                   <TimeCell stack={r.warehouseLoading?.endedDisplay} />
                 </td>
                 <td className="p-2 border-l">{tourExitCell(r)}</td>
-                <td className="p-2 border-l">
-                  <TimeCell
-                    stack={
-                      r.warehouseGps?.tourEnd?.jalali
-                        ? r.warehouseGps.tourEnd
-                        : r.gpsTour?.endDisplay?.jalali
-                          ? r.gpsTour.endDisplay
-                          : null
-                    }
-                    sub={
-                      r.warehouseGps?.tourEnd?.zone ||
-                      r.gpsTour?.endHub ||
-                      (r.gpsTour ? 'تور باز' : undefined)
-                    }
-                  />
-                </td>
                 <td className="p-2 border-l tabular-nums">
                   {r.kmSinceTourStart != null ? (
                     <div>
@@ -623,21 +606,14 @@ const OpenFreightToursTab: React.FC = () => {
                 </td>
                 <td className="p-2 border-l tabular-nums min-w-[88px]">
                   <div>
-                    مصوب{' '}
-                    {r.approvedMissionDays != null
-                      ? `${fmtEn(r.approvedMissionDays, 1)} d`
-                      : r.approvedMissionDaysLabel || '—'}
+                    مصوب {r.approvedMissionDays != null ? `${fmtEn(r.approvedMissionDays, 1)} روز` : '—'}
                   </div>
                   {r.lastDestinationCity ? (
                     <div className="text-[10px] text-slate-500">
                       آخرین مقصد: {r.lastDestinationCity}
-                      {r.approvedMissionRouteCity &&
-                      r.approvedMissionRouteCity !== r.lastDestinationCity
-                        ? ` ← ${r.approvedMissionRouteCity}`
-                        : ''}
                     </div>
                   ) : null}
-                  <div>از تور {fmtEn(r.tourElapsedDays, 1)} d</div>
+                  <div>واقعی تور {fmtEn(r.tourElapsedDays, 1)} روز</div>
                   {r.missionDaysDelta != null ? (
                     <div
                       className={

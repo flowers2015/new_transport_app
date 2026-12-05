@@ -165,8 +165,45 @@ function isRouteFence(zoneName) {
 }
 
 function isHqHomeDepot(zoneName) {
+  return isHqReturnOrWorkshop(zoneName);
+}
+
+/** کارخانه/محل بارگیری — تور اینجا تمام نمی‌شود */
+function isLoadingPlantZone(zoneName) {
   const n = normZoneText(zoneName);
-  return n.includes('انبار مرکزی') || n.includes('پخش تهران') || n.includes('شهر نوشیدنی');
+  return (
+    n.includes('شهرلبنیات') ||
+    n.includes('شهر لبنیات') ||
+    n.includes('فروتلند') ||
+    n.includes('پاندا') ||
+    n.includes('گلفام') ||
+    (n.includes('امین') && n.includes('زاد')) ||
+    n.includes('کارخانه میهن')
+  );
+}
+
+/** برگشت به انبار/تعمیرگاه ستاد = اتمام تور */
+function isHqReturnOrWorkshop(zoneName) {
+  const n = normZoneText(zoneName);
+  if (!n || isLoadingPlantZone(n)) return false;
+  if (n.includes('تعمیرگاه') || n.includes('workshop') || n.includes('fms')) return true;
+  if (n.includes('انبار مرکزی') || n.includes('پخش تهران') || n.includes('شهر نوشیدنی')) return true;
+  if (n.includes('ستاد') && (n.includes('انبار') || n.includes('مجتمع') || n.includes('تعمیر'))) {
+    return true;
+  }
+  return false;
+}
+
+/** King زمان بدون zone را UTC می‌فرستد؛ تهران ثابت UTC+03:30 است */
+function parseKingEventTime(t) {
+  if (!t) return null;
+  if (t instanceof Date) return Number.isNaN(t.getTime()) ? null : t;
+  const s = String(t).trim();
+  if (!s) return null;
+  const hasTz = /Z$/i.test(s) || /[+-]\d{2}:?\d{2}$/.test(s);
+  const normalized = s.includes('T') ? s : s.replace(' ', 'T');
+  const d = new Date(hasTz ? normalized : `${normalized}Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 function zoneMatchesPlace(zoneName, place) {
@@ -190,7 +227,8 @@ function parseFenceEvents(markers) {
     const isIn = /ورود|in/i.test(type);
     const isOut = /خروج|out/i.test(type);
     if (!zone || (!isIn && !isOut) || isRouteFence(zone)) continue;
-    const tms = new Date(m.time).getTime();
+    const parsedT = parseKingEventTime(m.time);
+    const tms = parsedT ? parsedT.getTime() : NaN;
     if (!Number.isFinite(tms)) continue;
     evs.push({ zone, isIn, isOut, time: m.time, tms, staff: isStaffComplex(zone) });
   }
@@ -274,9 +312,13 @@ function isDestLikeZone(zoneName, destCities) {
 function inferTourWindows(markers, ctx = {}) {
   const events = parseFenceEvents(markers);
   const assignedMs = ctx.assignedAt ? new Date(ctx.assignedAt).getTime() : NaN;
-  const fromMs = Number.isFinite(assignedMs) ? assignedMs - 60 * 60 * 1000 : events[0]?.tms || 0;
+  const loadStartMs = ctx.loadingStartedAt ? new Date(ctx.loadingStartedAt).getTime() : NaN;
+  const fromCandidates = [];
+  if (Number.isFinite(assignedMs)) fromCandidates.push(assignedMs - 24 * 3600000);
+  if (Number.isFinite(loadStartMs)) fromCandidates.push(loadStartMs - 8 * 3600000);
+  const fromMs = fromCandidates.length ? Math.min(...fromCandidates) : events[0]?.tms || 0;
   const scoped = events.filter((e) => e.tms >= fromMs);
-  const stays = collectZoneStays(scoped).filter((s) => s.staff);
+  const stays = collectZoneStays(scoped);
 
   const typicalEnd = Number.isFinite(assignedMs) ? assignedMs + TYPICAL_DEPART_MS : Infinity;
   const lookEnd = Number.isFinite(assignedMs) ? assignedMs + MAX_LOAD_LOOK_MS : Infinity;
@@ -285,14 +327,22 @@ function inferTourWindows(markers, ctx = {}) {
   const matchPlace = stays.filter(
     (s) => zoneMatchesPlace(s.zone, place) && s.inMs <= lookEnd && (s.dur >= 10 * 60 * 1000 || !s.outEv)
   );
-  const typicalLong = stays.filter(
-    (s) => s.inMs <= typicalEnd && s.dur >= MIN_LOAD_STAY_MS && !isHqHomeDepot(s.zone)
+  const plantLong = stays.filter(
+    (s) => isLoadingPlantZone(s.zone) && s.inMs <= lookEnd && s.dur >= MIN_LOAD_STAY_MS
   );
-  const typicalAny = stays.filter((s) => s.inMs <= typicalEnd && s.dur >= MIN_LOAD_STAY_MS);
-  const lateLong = stays.filter((s) => s.inMs <= lookEnd && s.dur >= MIN_LOAD_STAY_MS);
+  const typicalLong = stays.filter(
+    (s) => s.inMs <= typicalEnd && s.dur >= MIN_LOAD_STAY_MS && !isHqReturnOrWorkshop(s.zone)
+  );
+  const typicalAny = stays.filter(
+    (s) => s.inMs <= typicalEnd && s.dur >= MIN_LOAD_STAY_MS && !isHqReturnOrWorkshop(s.zone)
+  );
+  const lateLong = stays.filter(
+    (s) => s.inMs <= lookEnd && s.dur >= MIN_LOAD_STAY_MS && !isHqReturnOrWorkshop(s.zone)
+  );
 
   let loadStay =
     matchPlace.sort((a, b) => b.dur - a.dur)[0] ||
+    plantLong.sort((a, b) => b.dur - a.dur)[0] ||
     typicalLong.sort((a, b) => b.dur - a.dur)[0] ||
     typicalAny.sort((a, b) => b.dur - a.dur)[0] ||
     lateLong.sort((a, b) => a.inMs - b.inMs)[0] ||
@@ -301,8 +351,12 @@ function inferTourWindows(markers, ctx = {}) {
   let entry = null;
   let exit = null;
   if (loadStay) {
-    entry = stampFromIso(loadStay.inEv.time, loadStay.zone);
-    if (loadStay.outEv) exit = stampFromIso(loadStay.outEv.time, loadStay.zone);
+    const inIso = parseKingEventTime(loadStay.inEv.time) || loadStay.inEv.time;
+    entry = stampFromIso(inIso, loadStay.zone);
+    if (loadStay.outEv) {
+      const outIso = parseKingEventTime(loadStay.outEv.time) || loadStay.outEv.time;
+      exit = stampFromIso(outIso, loadStay.zone);
+    }
   }
 
   const startMs = exit ? new Date(exit.iso).getTime() : null;
@@ -311,14 +365,16 @@ function inferTourWindows(markers, ctx = {}) {
     const destCities = ctx.destCities || [];
     for (const ev of scoped) {
       if (!ev.isIn || ev.tms <= startMs) continue;
-      if (!ev.staff) continue;
-      if (loadStay && ev.zone === loadStay.zone && ev.tms - startMs < 3 * 3600000) continue;
+      if (!isHqReturnOrWorkshop(ev.zone)) continue;
+      if (loadStay && ev.zone === loadStay.zone) continue;
+      if (isLoadingPlantZone(ev.zone)) continue;
       const destVisited = scoped.some(
         (x) => x.tms > startMs && x.tms < ev.tms && isDestLikeZone(x.zone, destCities)
       );
-      const longAway = ev.tms - startMs >= 6 * 3600000;
-      if (destVisited || (longAway && isHqHomeDepot(ev.zone))) {
-        tourEnd = stampFromIso(ev.time, ev.zone);
+      const longAway = ev.tms - startMs >= 4 * 3600000;
+      if (destVisited || longAway) {
+        const endIso = parseKingEventTime(ev.time) || ev.time;
+        tourEnd = stampFromIso(endIso, ev.zone);
         break;
       }
     }
@@ -331,6 +387,7 @@ function buildWarehouseGpsFromMarkers(markers, tourStart, startHub, ctx = {}) {
   const inferred = inferTourWindows(markers, {
     loadingPlace: ctx.loadingPlace || startHub,
     assignedAt: ctx.assignedAt,
+    loadingStartedAt: ctx.loadingStartedAt,
     destCities: ctx.destCities,
   });
   let { entry, exit } = inferred;
@@ -355,6 +412,7 @@ function applyInferredTourToItem(it) {
   const inferred = inferTourWindows(markers, {
     loadingPlace: it.loadingPlace,
     assignedAt: it.assignedAt,
+    loadingStartedAt: it.warehouseLoading?.startedAt,
     destCities: (it.destinations || []).map((d) => d.city),
   });
   it.warehouseGps = {
@@ -379,17 +437,22 @@ function applyInferredTourToItem(it) {
 }
 
 function buildZoneVisitList(markers, limit = 24) {
-  return markers.slice(0, limit).map((m) => ({
-    type: String(m.type || m.rawType || '—'),
-    zone: m.zone || '—',
-    iso: m.time,
-    ...toTehranDisplay(m.time),
-  }));
+  return markers.slice(0, limit).map((m) => {
+    const dt = parseKingEventTime(m.time);
+    const iso = dt ? dt.toISOString() : m.time;
+    return {
+      type: String(m.type || m.rawType || '—'),
+      zone: m.zone || '—',
+      iso,
+      ...toTehranDisplay(iso),
+    };
+  });
 }
 
 function parseMissionDays(v) {
   if (v == null || v === '') return null;
   const s = toEnDigits(v).trim();
+  if (/نیست|نامشخص|ندارد/i.test(s)) return null;
   const direct = Number(s);
   if (Number.isFinite(direct) && direct > 0) return Math.round(direct * 10) / 10;
   const m = s.match(/\d+(\.\d+)?/);
@@ -597,15 +660,14 @@ async function loadActiveGpsResources(codes) {
 }
 
 function tourClosedAtBase(item) {
+  const moving = item.liveGps?.moving || (item.liveGps?.speed != null && item.liveGps.speed > 5);
+  if (item.liveGps?.atStaffDepot && !moving) return true;
   const endHub = item.gpsTour?.endHub || item.warehouseGps?.tourEnd?.zone;
   if (item.gpsTour?.endedAtStaff) return true;
-  if (item.warehouseGps?.tourEnd?.iso && isStaffComplex(item.warehouseGps.tourEnd.zone)) return true;
-  if (item.gpsTour?.tourEnd && isStaffComplex(endHub)) return true;
-  if (item.liveGps?.atStaffDepot && item.gpsTour?.tourEnd) return true;
-  const st = String(item.status || '');
-  if ((st.includes('Finalized') || st.includes('نهایی')) && isStaffComplex(endHub)) {
+  if (item.warehouseGps?.tourEnd?.iso && isHqReturnOrWorkshop(item.warehouseGps.tourEnd.zone)) {
     return true;
   }
+  if (item.gpsTour?.tourEnd && isHqReturnOrWorkshop(endHub)) return true;
   return false;
 }
 
@@ -658,17 +720,15 @@ function dedupeByVehicleCodeLatest(items) {
   return [...byCode.values(), ...noCode];
 }
 
-/** تابلو زنده همیشه نمایش؛ آرشیو فقط اگر GPS هنوز به ستاد ختم نشده */
+/** در مسیر: تور به انبار/تعمیرگاه ستاد ختم نشده؛ نشسته در ستاد هم نمی‌آید */
 function isOperationalOpenTour(item) {
   const st = String(item.status || '');
   if (st.includes('Delivered') || st.includes('تحویل شده')) return false;
-
+  if (tourClosedAtBase(item)) return false;
+  const loading = item.warehouseLoading?.status === 'in_progress';
+  if (item.liveGps?.atStaffDepot && !item.liveGps?.moving && !loading) return false;
   if (item.rowKind === 'live_board') return true;
-
-  if (item.rowKind === 'gps_only' || item.rowKind === 'archive_gps') {
-    return !tourClosedAtBase(item);
-  }
-
+  if (item.rowKind === 'gps_only' || item.rowKind === 'archive_gps') return true;
   return false;
 }
 
@@ -816,20 +876,20 @@ async function attachDestinationsAndMissionDays(items) {
     it.lastDestinationCity = lastDest?.city || null;
 
     let found = lastDest?.city ? pickBestCityRoute(routeRows, lastDest.city) : null;
-    if (!found) {
+    if (found?.days == null) {
       let farthest = null;
       for (const d of dests) {
         if (!d.city) continue;
         const hit = pickBestCityRoute(routeRows, d.city);
-        if (hit && (!farthest || hit.km > farthest.km)) farthest = hit;
+        if (hit?.days != null && (!farthest || hit.km > farthest.km)) farthest = hit;
       }
-      found = farthest;
+      if (farthest) found = farthest;
     }
 
     it.approvedMissionDays = found?.days ?? null;
-    it.approvedMissionDaysLabel = found?.raw || null;
-    it.approvedMissionRouteCity = found?.city || null;
-    if (it.approvedMissionDays != null || it.approvedMissionDaysLabel) missionFilled += 1;
+    it.approvedMissionDaysLabel = found?.days != null ? String(found.days) : null;
+    it.approvedMissionRouteCity = found?.days != null ? found.city : null;
+    if (it.approvedMissionDays != null) missionFilled += 1;
   }
 
   console.log('📊 [open-freight-tours] مدت مصوب از مدیریت شهرها', {
@@ -964,7 +1024,7 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
       else if (rpmLive != null && rpmLive >= 350) statusLabel = 'توقف · موتور روشن';
       liveByCode.set(code, {
         nearestZone: zone,
-        atStaffDepot: isStaffComplex(zone),
+        atStaffDepot: isHqReturnOrWorkshop(zone),
         speed,
         statusLabel,
         moving: speed > 5,
@@ -1052,13 +1112,20 @@ async function enrichZonesFromKingEvents(items, imeiByCode, modelByCode, opts = 
         it.zoneSource = 'king_events_empty';
         continue;
       }
-      it.zoneMarkerEvents = parsed.map((e) => ({ type: e.type, zone: e.zone, time: e.time }));
-      it.zoneVisits = parsed.slice(0, 24).map((ev) => ({
-        type: ev.type,
-        zone: ev.zone,
-        iso: ev.time,
-        ...toTehranDisplay(ev.time),
-      }));
+      it.zoneMarkerEvents = parsed.map((e) => {
+        const dt = parseKingEventTime(e.time);
+        return { type: e.type, zone: e.zone, time: dt ? dt.toISOString() : e.time };
+      });
+      it.zoneVisits = parsed.slice(0, 24).map((ev) => {
+        const dt = parseKingEventTime(ev.time);
+        const iso = dt ? dt.toISOString() : ev.time;
+        return {
+          type: ev.type,
+          zone: ev.zone,
+          iso,
+          ...toTehranDisplay(iso),
+        };
+      });
       it.zoneSource = 'king_events';
       filled += 1;
       applyInferredTourToItem(it);
@@ -1289,6 +1356,7 @@ async function getOpenFreightTours(req, res) {
       const warehouseGps = buildWarehouseGpsFromMarkers(markers, row.tour_start, row.start_hub, {
         loadingPlace: row.origin_city,
         assignedAt: row.assigned_at || row.updated_at || row.created_at,
+        loadingStartedAt: row.loading_started_at,
       });
       const zoneVisits = buildZoneVisitList(markers);
 
@@ -1529,7 +1597,9 @@ async function getOpenFreightTours(req, res) {
         'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج بارگیری. پایان = برگشت ستاد بعد از مقصد — سفر بعدی قاطی نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
-        'روز مصوب: همان ستون روزهای مورد انتظار در مدیریت شهرها (جدول dispatch_routes) برای آخرین مقصد؛ اگر آن شهر نبود دورترین مقصد هم‌نام.',
+        'روز مصوب: عدد روزهای مورد انتظار مدیریت شهرها برای آخرین مقصد؛ مقایسه با مدت واقعی از شروع تور (خروج محل بارگیری). متن بدون عدد (مثل مصوب ترابری نیست) استفاده نمی‌شود.',
+        'ساعت حصار King به‌صورت UTC خوانده و به تهران (UTC+03:30) تبدیل می‌شود.',
+        'اتمام تور: توقف در انبار مرکزی/پخش تهران/تعمیرگاه ستاد — این ردیف‌ها در جدول در مسیر نمی‌آیند.',
         'پیمایش از شروع تور: اختلاف کیلومتر CAN لحظه‌ای و odo_start تور (در صورت نبود CAN — خط تیره).',
         'نوبت اعلام‌بار: فقط خواندن dispatch_queue_entries — ثبت نوبت دست نخورده.',
       ],
