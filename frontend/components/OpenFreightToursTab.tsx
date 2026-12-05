@@ -111,6 +111,9 @@ const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTour
           ? n.warehouseGps
           : r.warehouseGps,
       gpsTour: n.gpsTour ? { ...r.gpsTour, ...n.gpsTour } : r.gpsTour,
+      departureAlert: n.departureAlert ?? null,
+      approvedMissionDays: n.approvedMissionDays ?? r.approvedMissionDays,
+      approvedMissionDaysLabel: n.approvedMissionDaysLabel ?? r.approvedMissionDaysLabel,
       tourElapsedDays: n.tourElapsedDays ?? r.tourElapsedDays,
       missionDaysDelta: n.missionDaysDelta ?? r.missionDaysDelta,
       daysOverApproved: n.daysOverApproved ?? r.daysOverApproved,
@@ -149,9 +152,10 @@ const timeKey = (stack?: TimeStack | null) =>
   stack?.jalali ? `${stack.jalali} ${stack.time || ''}` : '';
 
 const missionLabel = (r: OpenTourRow) => {
-  if (r.approvedMissionDays != null) return `${fmtEn(r.approvedMissionDays, 1)} روز`;
-  const raw = (r.approvedMissionDaysLabel || '').trim();
-  return raw || '—';
+  if (r.approvedMissionDays != null && Number.isFinite(r.approvedMissionDays)) {
+    return `${fmtEn(r.approvedMissionDays, 1)} روز`;
+  }
+  return '—';
 };
 
 const sortValue = (r: OpenTourRow, key: SortKey): string | number | null => {
@@ -200,7 +204,8 @@ const tourExitCell = (r: OpenTourRow) => {
       />
     );
   }
-  return <TimeCell stack={r.gpsTour?.startDisplay} sub={r.gpsTour?.startHub || 'شروع تور GPS'} />;
+  if (!r.gpsTour?.startDisplay?.jalali) return <TimeCell stack={null} />;
+  return <TimeCell stack={r.gpsTour.startDisplay} sub={r.gpsTour.startHub || null} />;
 };
 
 const TimeCell: React.FC<{ stack?: TimeStack | null; sub?: string | null }> = ({ stack, sub }) => (
