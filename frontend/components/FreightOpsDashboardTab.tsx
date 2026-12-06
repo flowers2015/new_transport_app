@@ -1773,7 +1773,7 @@ const FreightOpsDashboardTab: React.FC = () => {
                                 const cityRows = rankFn(mapPoints, fleet, cat, 'city');
                                 const fmtOpt = (r: { name: string; count: number; pct: number; placeTotal?: number }) =>
                                     vehicleRankTab === 'local'
-                                        ? `${r.name} · ${fa(r.count)} ${cat} از ${fa(r.placeTotal ?? 0)} بار · ${fa(r.pct)}٪ محلی`
+                                        ? `${r.name} · ${fa(r.count)} ${cat} از ${fa(r.placeTotal ?? 0)} بار · ${fa(r.pct)}٪`
                                         : `${r.name} · ${fa(r.count)} بار · ${fa(r.pct)}٪ از کل ${cat}`;
                                 return (
                                     <div key={cat} className="border rounded-lg p-2 bg-slate-50/50">
