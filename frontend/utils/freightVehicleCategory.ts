@@ -101,12 +101,24 @@ export function vehicleMixByLine(
         }));
 }
 
-export function rankPlacesForVehicleCat(
+export type VehicleRankRow = {
+    name: string;
+    count: number;
+    pct: number;
+    /** کل بار همان استان/شهر — فقط در رتبهٔ سهم محلی */
+    placeTotal?: number;
+};
+
+/** حداقل کل بار در استان/شهر برای ورود به رتبهٔ سهم محلی */
+export const VEHICLE_RANK_MIN_PLACE_TOTAL = 5;
+
+/** سهم این دسته از کل بارهای همان استان/شهر در کشور (مرتب: بیشترین تعداد) */
+export function rankPlacesForVehicleCatNationalShare(
     points: FreightMapPoint[],
     fleet: FleetFilter,
     vehicleCat: string,
     grain: 'province' | 'city'
-): { name: string; count: number; pct: number }[] {
+): VehicleRankRow[] {
     const mergedTarget = mergeFreightVehicleCategory(vehicleCat);
     const map = new Map<string, number>();
     let total = 0;
@@ -124,6 +136,50 @@ export function rankPlacesForVehicleCat(
             pct: total ? Math.round((count / total) * 1000) / 10 : 0,
         }))
         .sort((a, b) => b.count - a.count);
+}
+
+/** چند درصد از بارهای همان استان/شهر این دسته است — مرتب: بیشترین درصد محلی */
+export function rankPlacesForVehicleCatLocalShare(
+    points: FreightMapPoint[],
+    fleet: FleetFilter,
+    vehicleCat: string,
+    grain: 'province' | 'city',
+    minPlaceTotal = VEHICLE_RANK_MIN_PLACE_TOTAL
+): VehicleRankRow[] {
+    const mergedTarget = mergeFreightVehicleCategory(vehicleCat);
+    const placeTotals = new Map<string, number>();
+    const catCounts = new Map<string, number>();
+    for (const p of points || []) {
+        if (!fleetOk(fleet, p.kind)) continue;
+        const name = grain === 'province' ? p.province : p.city;
+        placeTotals.set(name, (placeTotals.get(name) || 0) + p.count);
+        if (mergeFreightVehicleCategory(p.vehicleCat) === mergedTarget) {
+            catCounts.set(name, (catCounts.get(name) || 0) + p.count);
+        }
+    }
+    return [...placeTotals.entries()]
+        .filter(([, placeTotal]) => placeTotal >= minPlaceTotal)
+        .map(([name, placeTotal]) => {
+            const count = catCounts.get(name) || 0;
+            return {
+                name,
+                count,
+                placeTotal,
+                pct: placeTotal ? Math.round((count / placeTotal) * 1000) / 10 : 0,
+            };
+        })
+        .filter((r) => r.count > 0)
+        .sort((a, b) => b.pct - a.pct || b.count - a.count);
+}
+
+/** @deprecated استفاده از rankPlacesForVehicleCatNationalShare */
+export function rankPlacesForVehicleCat(
+    points: FreightMapPoint[],
+    fleet: FleetFilter,
+    vehicleCat: string,
+    grain: 'province' | 'city'
+): VehicleRankRow[] {
+    return rankPlacesForVehicleCatNationalShare(points, fleet, vehicleCat, grain);
 }
 
 export function distinctMergedVehicleCats(points: FreightMapPoint[]): string[] {

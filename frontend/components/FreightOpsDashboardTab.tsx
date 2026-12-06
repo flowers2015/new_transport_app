@@ -14,7 +14,9 @@ import {
     breakdownPlaceVehicles,
     distinctMergedVehicleCats,
     mergeFreightVehicleCategory,
-    rankPlacesForVehicleCat,
+    rankPlacesForVehicleCatLocalShare,
+    rankPlacesForVehicleCatNationalShare,
+    VEHICLE_RANK_MIN_PLACE_TOTAL,
     vehicleMixByLine,
     VEHICLE_MIX_COLORS,
     catalogVehicleCategories,
@@ -879,6 +881,7 @@ const FreightOpsDashboardTab: React.FC = () => {
     const [catSort, setCatSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'vehicleCat', dir: 'asc' });
     const [uiPrefs, setUiPrefs] = useState<FreightOpsUiPrefs>(() => loadFreightOpsUiPrefs());
     const [prefsOpen, setPrefsOpen] = useState(false);
+    const [vehicleRankTab, setVehicleRankTab] = useState<'local' | 'national'>('local');
 
     const setUiHidePref = (key: keyof FreightOpsUiPrefs, hide: boolean) => {
         setUiPrefs((prev) => {
@@ -1730,12 +1733,48 @@ const FreightOpsDashboardTab: React.FC = () => {
                     </div>
 
                     <div className="bg-white border rounded-lg p-3">
-                        <h3 className="font-medium text-sm text-slate-800 mb-1">رتبهٔ استان و شهر · بر حسب دسته خودرو</h3>
-                        <p className="text-[11px] text-slate-500 mb-3">لیست کشویی مرتب‌شده از بیشتر به کمتر · تریلی شامل کشنده و مینی‌تریلی</p>
+                        <h3 className="font-medium text-sm text-slate-800 mb-2">رتبهٔ استان و شهر · بر حسب دسته خودرو</h3>
+                        <div className="flex flex-wrap items-center gap-2 mb-2">
+                            <div className="flex rounded-lg border overflow-hidden text-[11px]">
+                                <button
+                                    type="button"
+                                    className={`px-3 py-1.5 ${vehicleRankTab === 'local' ? 'bg-sky-600 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'}`}
+                                    onClick={() => setVehicleRankTab('local')}
+                                >
+                                    سهم در خود استان/شهر
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`px-3 py-1.5 border-r ${vehicleRankTab === 'national' ? 'bg-sky-600 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'}`}
+                                    onClick={() => setVehicleRankTab('national')}
+                                >
+                                    سهم از کل کشور
+                                </button>
+                            </div>
+                            <p className="text-[10px] text-slate-500 flex-1 min-w-[12rem]">
+                                {vehicleRankTab === 'local' ? (
+                                    <>
+                                        مثلاً اگر ۹۰٪ بارهای سیستان تریلی باشد، بالای لیست تریلی می‌آید · حداقل{' '}
+                                        {fa(VEHICLE_RANK_MIN_PLACE_TOTAL)} بار در استان/شهر
+                                    </>
+                                ) : (
+                                    <>بیشترین تعداد این دسته نسبت به کل همان دسته در کل کشور · مرتب از زیاد به کم</>
+                                )}{' '}
+                                · تریلی = کشنده + مینی‌تریلی + تریلی
+                            </p>
+                        </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                             {mergedVehicleCats.map((cat) => {
-                                const provRows = rankPlacesForVehicleCat(mapPoints, fleet, cat, 'province');
-                                const cityRows = rankPlacesForVehicleCat(mapPoints, fleet, cat, 'city');
+                                const rankFn =
+                                    vehicleRankTab === 'local'
+                                        ? rankPlacesForVehicleCatLocalShare
+                                        : rankPlacesForVehicleCatNationalShare;
+                                const provRows = rankFn(mapPoints, fleet, cat, 'province');
+                                const cityRows = rankFn(mapPoints, fleet, cat, 'city');
+                                const fmtOpt = (r: { name: string; count: number; pct: number; placeTotal?: number }) =>
+                                    vehicleRankTab === 'local'
+                                        ? `${r.name} · ${fa(r.count)} ${cat} از ${fa(r.placeTotal ?? 0)} بار · ${fa(r.pct)}٪ محلی`
+                                        : `${r.name} · ${fa(r.count)} بار · ${fa(r.pct)}٪ از کل ${cat}`;
                                 return (
                                     <div key={cat} className="border rounded-lg p-2 bg-slate-50/50">
                                         <h4 className="text-[12px] font-semibold text-slate-800 mb-2">{cat}</h4>
@@ -1748,7 +1787,7 @@ const FreightOpsDashboardTab: React.FC = () => {
                                                     ) : (
                                                         provRows.map((r) => (
                                                             <option key={r.name} value={r.name}>
-                                                                {r.name} · {fa(r.count)} بار · {fa(r.pct)}٪
+                                                                {fmtOpt(r)}
                                                             </option>
                                                         ))
                                                     )}
@@ -1762,7 +1801,7 @@ const FreightOpsDashboardTab: React.FC = () => {
                                                     ) : (
                                                         cityRows.map((r) => (
                                                             <option key={r.name} value={r.name}>
-                                                                {r.name} · {fa(r.count)} بار · {fa(r.pct)}٪
+                                                                {fmtOpt(r)}
                                                             </option>
                                                         ))
                                                     )}
