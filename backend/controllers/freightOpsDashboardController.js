@@ -46,6 +46,30 @@ function vehicleCategory(raw) {
   return t;
 }
 
+/** گروه نمایشی داشبورد: کشنده + مینی‌تریلی + تریلی */
+function parseDestinationsJson(raw) {
+  if (!raw) return [];
+  const arr = Array.isArray(raw) ? raw : [];
+  return arr.map((d) => ({
+    city: d.city || '',
+    representativeName: d.representative_name || d.representativeName || '',
+    representativeType: d.representative_type || d.representativeType || null,
+    lisCode: d.lis_code || d.lisCode || '',
+    brandType: d.brand_type || d.brandType || '',
+    deliveryDate: d.delivery_date || d.deliveryDate || '',
+    unloadTime: d.unload_time || d.unloadTime || '',
+    tonnage: d.tonnage,
+  }));
+}
+
+function mergeVehicleCatGroup(cat) {
+  const t = String(cat || '').trim();
+  if (!t || t === 'نامشخص') return 'نامشخص';
+  if (t.includes('مینی تک')) return 'مینی تک';
+  if (t.includes('کشنده') || t.includes('مینی تریلی') || t === 'تریلی' || t.includes('تریلی')) return 'تریلی';
+  return t;
+}
+
 function quartiles(values) {
   const a = values.filter((n) => Number.isFinite(n) && n > 0).sort((x, y) => x - y);
   if (!a.length) return null;
@@ -216,7 +240,13 @@ async function fetchAnnouncementRows(client, startDate, endDate, archivePeriodId
         last_dest.city AS last_city,
         COALESCE(last_dest.tonnage, 0)::float AS last_tonnage,
         dr.province,
-        COALESCE(dr.round_trip_km, 0)::float AS round_trip_km
+        COALESCE(dr.round_trip_km, 0)::float AS round_trip_km,
+        NULLIF(TRIM(fa.origin_city), '') AS origin_city,
+        NULLIF(TRIM(fa.representative_name), '') AS representative_name,
+        fa.representative_type,
+        dest_agg.dest_cities,
+        dest_json.destinations_json,
+        dispatch_first.city AS dispatch_dest_city
       FROM freight_announcements fa
       LEFT JOIN vehicles v ON v.id = fa.assigned_vehicle_id
       ${
@@ -259,6 +289,41 @@ async function fetchAnnouncementRows(client, startDate, endDate, archivePeriodId
         ORDER BY COALESCE(dr.round_trip_km, 0) DESC NULLS LAST
         LIMIT 1
       ) dr ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT STRING_AGG(DISTINCT TRIM(fd.city), '، ') AS dest_cities
+        FROM freight_destinations fd
+        WHERE fd.freight_announcement_id = fa.id
+          AND TRIM(COALESCE(fd.city, '')) <> ''
+      ) dest_agg ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(
+          json_agg(
+            json_build_object(
+              'city', NULLIF(TRIM(fd.city), ''),
+              'representative_name', NULLIF(TRIM(fd.representative_name), ''),
+              'representative_type', fd.representative_type,
+              'lis_code', NULLIF(TRIM(fd.lis_code), ''),
+              'brand_type', NULLIF(TRIM(fd.brand_type::text), ''),
+              'delivery_date', NULLIF(TRIM(fd.delivery_date), ''),
+              'unload_time', NULLIF(TRIM(COALESCE(fd.unload_time, fd.platform_arrival_time)::text), ''),
+              'tonnage', fd.tonnage
+            )
+            ORDER BY COALESCE(fd.sort_order, 999999), fd.created_at ASC
+          ),
+          '[]'::json
+        ) AS destinations_json
+        FROM freight_destinations fd
+        WHERE fd.freight_announcement_id = fa.id
+      ) dest_json ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT TRIM(fd.city) AS city
+        FROM dispatch_assignments da
+        INNER JOIN freight_destinations fd ON fd.id = da.freight_destination_id
+        WHERE da.freight_announcement_id = fa.id
+          AND (da.is_cancelled IS NULL OR da.is_cancelled = FALSE)
+        ORDER BY da.created_at ASC
+        LIMIT 1
+      ) dispatch_first ON TRUE
       WHERE fa.status = 'Finalized'
         AND fa.assignment_finalized_at IS NOT NULL
         AND COALESCE(fa.finance_disposition, '') <> 'rejected'
@@ -362,6 +427,12 @@ async function getFreightOpsDashboard(req, res) {
         vehicleCat: vehicleCategory(r.vehicle_type),
         lastCity: String(r.last_city || '').trim() || 'نامشخص',
         province: String(r.province || '').trim() || 'نامشخص',
+        originCity: String(r.origin_city || '').trim() || 'نامشخص',
+        destinationCities: String(r.dest_cities || '').trim() || '',
+        representativeName: String(r.representative_name || '').trim() || '',
+        representativeType: r.representative_type || null,
+        destinations: parseDestinationsJson(r.destinations_json),
+        dispatchDestCity: String(r.dispatch_dest_city || '').trim() || '',
         loadingDate: loading,
         freight,
         cargoValue: Number(r.cargo_value) || 0,
@@ -658,6 +729,61 @@ async function getFreightOpsDashboard(req, res) {
       mapAgg.get(k).count += 1;
     }
 
+    const loadingOriginMap = new Map();
+    for (const t of tours) {
+      if (!t.lineKey) continue;
+      const origin = t.originCity || 'نامشخص';
+      const cat = mergeVehicleCatGroup(t.vehicleCat);
+      const rowKey = `${origin}::${cat}`;
+      if (!loadingOriginMap.has(rowKey)) {
+        loadingOriginMap.set(rowKey, { origin, vehicleCat: cat, count: 0 });
+      }
+      loadingOriginMap.get(rowKey).count += 1;
+    }
+    const loadingByOrigin = new Map();
+    for (const row of loadingOriginMap.values()) {
+      if (!loadingByOrigin.has(row.origin)) {
+        loadingByOrigin.set(row.origin, { origin: row.origin, total: 0, byCat: [] });
+      }
+      const bucket = loadingByOrigin.get(row.origin);
+      bucket.total += row.count;
+      bucket.byCat.push({ vehicleCat: row.vehicleCat, count: row.count });
+    }
+    const loadingOrigins = [...loadingByOrigin.values()]
+      .map((o) => {
+        const byCat = o.byCat
+          .map((c) => ({
+            vehicleCat: c.vehicleCat,
+            count: c.count,
+            percent: o.total ? Math.round((c.count / o.total) * 1000) / 10 : 0,
+          }))
+          .sort((a, b) => b.count - a.count);
+        return { origin: o.origin, total: o.total, byCat };
+      })
+      .sort((a, b) => b.total - a.total);
+
+    const drillRows = tours
+      .filter((t) => t.lineKey)
+      .map((t) => {
+        const firstDestCity =
+          (t.destinations && t.destinations.find((d) => String(d.city || '').trim())?.city) ||
+          t.lastCity ||
+          '';
+        const sortCity = String(firstDestCity || t.lastCity || '').trim() || 'نامشخص';
+        return {
+          lineKey: t.lineKey,
+          lineLabel: t.lineLabel,
+          loadingDate: t.loadingDate,
+          originCity: t.originCity,
+          vehicleCat: mergeVehicleCatGroup(t.vehicleCat),
+          representativeName: t.representativeName,
+          representativeType: t.representativeType,
+          destinations: t.destinations,
+          sortCity,
+          personal: t.personal,
+        };
+      });
+
     res.json({
       fromJalali: startJalali,
       toJalali: endJalali,
@@ -681,6 +807,8 @@ async function getFreightOpsDashboard(req, res) {
       vehicleCats,
       charts,
       mapPoints: [...mapAgg.values()],
+      loadingOrigins,
+      drillRows,
       details,
       tourCount: tours.length,
     });
