@@ -51,6 +51,7 @@ function odometerSourceLabel(source) {
   if (!source) return 'ندارد';
   if (source === 'can_odo') return 'CAN';
   if (source === 'io192') return 'IO192';
+  if (source === 'io196') return 'IO196';
   if (source === 'io16') return 'IO16';
   if (source === 'odo' || source === 'odor') return 'ODO';
   if (source === 'io12') return 'IO12';
@@ -65,7 +66,7 @@ function tryKey(params, key) {
     const km = normalizeCanOdoKm(raw);
     return km != null ? { value: km, source: key } : null;
   }
-  if (key === 'io192' || key === 'io16') {
+  if (key === 'io192' || key === 'io16' || key === 'io196') {
     const km = normalizeIoDistanceKm(raw);
     return km != null ? { value: km, source: key } : null;
   }

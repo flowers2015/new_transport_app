@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import GpsFleetLiveMap, { FleetMapVehicle } from './GpsFleetLiveMap';
 
 type TimeStack = { jalali?: string | null; time?: string | null };
@@ -32,6 +32,13 @@ type OpenTourRow = {
   tourElapsedHours?: number | null;
   missionDaysDelta?: number | null;
   kmSinceTourStart?: number | null;
+  tourResolution?: {
+    status?: 'open' | 'closed' | 'uncertain';
+    statusFa?: string;
+    score?: number;
+    reasons?: string[];
+    fakeExit?: boolean;
+  } | null;
   loadingPlace?: string | null;
   zoneSource?: string | null;
   departureAlert?: {
@@ -80,9 +87,7 @@ type KingEventsMeta = {
   nextOffset?: number;
 };
 
-const authHeaders = () => ({
-  Authorization: `Bearer ${localStorage.getItem('token')}`,
-});
+const authHeaders = () => getAuthHeaders();
 
 const lineLabel = (line?: string) => {
   if (!line) return '—';
@@ -117,6 +122,8 @@ const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTour
       tourElapsedDays: n.tourElapsedDays ?? r.tourElapsedDays,
       missionDaysDelta: n.missionDaysDelta ?? r.missionDaysDelta,
       daysOverApproved: n.daysOverApproved ?? r.daysOverApproved,
+      kmSinceTourStart: n.kmSinceTourStart ?? r.kmSinceTourStart,
+      tourResolution: n.tourResolution ?? r.tourResolution,
     };
   });
 };
@@ -718,7 +725,7 @@ const OpenFreightToursTab: React.FC = () => {
                   {r.kmSinceTourStart != null ? (
                     <div>
                       <div className="font-medium">{fmtEn(r.kmSinceTourStart, 1)} km</div>
-                      <div className="text-[10px] text-slate-500">CAN از شروع تور</div>
+                      <div className="text-[10px] text-slate-500">از شروع تور (CAN/IO192)</div>
                     </div>
                   ) : r.gpsTour?.mileageCan != null ? (
                     <div>
@@ -728,6 +735,14 @@ const OpenFreightToursTab: React.FC = () => {
                   ) : (
                     '—'
                   )}
+                  {r.tourResolution?.status === 'uncertain' && r.tourResolution.reasons?.length ? (
+                    <div
+                      className="mt-1 text-[10px] text-slate-600 leading-snug"
+                      title={r.tourResolution.reasons.join(' · ')}
+                    >
+                      GPS: {r.tourResolution.statusFa || 'نامشخص'}
+                    </div>
+                  ) : null}
                 </td>
                 <td className="p-2 border-l tabular-nums min-w-[88px]">
                   <div>

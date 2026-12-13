@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import { getDefaultJalaliCycleRange } from '../utils/jalaliCycleRange';
 import {
   DEFAULT_FREIGHT_OPS_UI_PREFS,
@@ -916,7 +916,6 @@ const FreightOpsDashboardTab: React.FC = () => {
         try {
             setLoading(true);
             setError(null);
-            const token = localStorage.getItem('token');
             const params = new URLSearchParams();
             if (periodId) {
                 params.set('periodId', periodId);
@@ -931,7 +930,7 @@ const FreightOpsDashboardTab: React.FC = () => {
                 params.set('endDay', String(e.day));
             }
             const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard?${params}`), {
-                headers: { Authorization: `Bearer ${token}` },
+                headers: getAuthHeaders(),
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(json.message || 'خطا در دریافت گزارش');
@@ -946,9 +945,8 @@ const FreightOpsDashboardTab: React.FC = () => {
     };
 
     const loadPeriods = async (offset = 0) => {
-        const token = localStorage.getItem('token');
         const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard/periods?offset=${offset}&limit=12`), {
-            headers: { Authorization: `Bearer ${token}` },
+            headers: getAuthHeaders(),
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) return;
@@ -962,9 +960,8 @@ const FreightOpsDashboardTab: React.FC = () => {
             setCompare(null);
             return;
         }
-        const token = localStorage.getItem('token');
         const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard/compare?ids=${ids.join(',')}`), {
-            headers: { Authorization: `Bearer ${token}` },
+            headers: getAuthHeaders(),
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) {

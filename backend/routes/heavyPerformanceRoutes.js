@@ -10,6 +10,10 @@ const {
   postSyncFms,
 } = require('../controllers/heavyPerformanceController');
 const { authenticateToken, authorizeRole } = require('../middleware/authMiddleware');
+const {
+  authenticateTokenOrDashboardShare,
+  authorizeRoleOrShare,
+} = require('../middleware/dashboardShareAuth');
 
 const readRoles = [
   'admin',
@@ -26,11 +30,16 @@ const readRoles = [
 ];
 const adminRoles = ['admin', 'ادمین'];
 
-router.get('/meta', authenticateToken, authorizeRole(readRoles), getMeta);
-router.get('/fleet', authenticateToken, authorizeRole(readRoles), getFleet);
-router.get('/compare', authenticateToken, authorizeRole(readRoles), getCompare);
-router.get('/drivers/:employeeId/periods/:periodId/tours', authenticateToken, authorizeRole(readRoles), getDriverPeriodTours);
-router.get('/drivers/:employeeId', authenticateToken, authorizeRole(readRoles), getDriverProfile);
+const hpShare = [
+  authenticateTokenOrDashboardShare(['heavyFleet']),
+  authorizeRoleOrShare(readRoles),
+];
+
+router.get('/meta', ...hpShare, getMeta);
+router.get('/fleet', ...hpShare, getFleet);
+router.get('/compare', ...hpShare, getCompare);
+router.get('/drivers/:employeeId/periods/:periodId/tours', ...hpShare, getDriverPeriodTours);
+router.get('/drivers/:employeeId', ...hpShare, getDriverProfile);
 router.post('/rebuild', authenticateToken, authorizeRole(adminRoles), postRebuild);
 router.post('/sync-fms', authenticateToken, authorizeRole(readRoles), postSyncFms);
 

@@ -16,6 +16,12 @@ const {
   statusMatchesAny,
 } = require('../utils/freightEnums');
 const { fetchDispatchBoardEntries } = require('../services/dispatch/dispatchBoard');
+const {
+  isHqCoords,
+  isHqZoneName,
+  loadingZonesForOrigin,
+} = require('../services/openTourGeoSites');
+const { assessTourResolution } = require('../services/openTourResolution');
 
 const DRIVER_NAME_JOINS = `
   LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
@@ -109,6 +115,118 @@ function parseZoneMarkersJson(raw) {
   }
 }
 
+function zoneMarkerFromRecord(m) {
+  if (!m) return null;
+  return {
+    type: m.type || m.rawType,
+    zone: m.zone,
+    time: m.time,
+    odometer: safeFloat(m.odometer),
+    odometerCan: safeFloat(m.odometerCan),
+    odometerSource: m.odometerSource || null,
+  };
+}
+
+function markerTimeMs(m) {
+  const dt = parseKingEventTime(m?.time);
+  if (dt) return dt.getTime();
+  const d = m?.time ? new Date(m.time) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.getTime() : NaN;
+}
+
+function isZoneExitType(t) {
+  const s = String(t || '');
+  return s.includes('خروج') || /zone_out/i.test(s);
+}
+
+function isZoneEnterType(t) {
+  const s = String(t || '');
+  return s.includes('ورود') || /zone_in/i.test(s);
+}
+
+function pickMarkerOdoKm(m) {
+  if (!m) return null;
+  const odo = safeFloat(m.odometer);
+  if (odo != null && odo >= 0) return Math.round(odo * 10) / 10;
+  return null;
+}
+
+function applyTourResolutionToItem(it) {
+  if (!it) return;
+  it.tourResolution = assessTourResolution(it);
+}
+
+/** پیمایش از شروع تور: odo_start ذخیره‌شده، یا ورود/خروج حصار نزدیک خروج بارگیری، منهای CAN/io192 لحظه‌ای */
+function applyKmSinceTourStart(it) {
+  if (!it) return;
+  let odoStart = safeFloat(it.gpsTour?.odoStartCan);
+  let odoEnd = it.liveGps?.odoCanNow != null ? safeFloat(it.liveGps.odoCanNow) : null;
+
+  const markers = (it.zoneMarkerEvents || [])
+    .map(zoneMarkerFromRecord)
+    .filter(Boolean);
+
+  const tourStartIso = it.warehouseGps?.exit?.iso || it.gpsTour?.tourStart;
+  const tourStartMs = tourStartIso ? new Date(tourStartIso).getTime() : NaN;
+  const assignMs = it.assignedAt ? new Date(it.assignedAt).getTime() : NaN;
+  const refMs = Number.isFinite(tourStartMs) ? tourStartMs : assignMs;
+
+  if (odoStart == null && Number.isFinite(refMs) && markers.length) {
+    const WINDOW_MS = 4 * 3600000;
+    const candidates = [];
+    for (const m of markers) {
+      const odo = pickMarkerOdoKm(m);
+      const tms = markerTimeMs(m);
+      if (odo == null || !Number.isFinite(tms)) continue;
+      if (tms < refMs - WINDOW_MS) continue;
+      if (tms > refMs + WINDOW_MS) continue;
+      candidates.push({
+        odo,
+        tms,
+        dt: Math.abs(tms - refMs),
+        exit: isZoneExitType(m.type),
+        enter: isZoneEnterType(m.type),
+      });
+    }
+    candidates.sort((a, b) => {
+      if (a.exit !== b.exit) return a.exit ? -1 : 1;
+      if (a.enter !== b.enter) return a.enter ? 1 : -1;
+      return a.dt - b.dt;
+    });
+    if (candidates.length) odoStart = candidates[0].odo;
+    else {
+      const afterAssign = markers
+        .map((m) => ({ odo: pickMarkerOdoKm(m), tms: markerTimeMs(m), exit: isZoneExitType(m.type) }))
+        .filter((x) => x.odo != null && Number.isFinite(x.tms) && x.tms >= (assignMs || 0) - 600000)
+        .sort((a, b) => {
+          if (a.exit !== b.exit) return a.exit ? -1 : 1;
+          return a.tms - b.tms;
+        });
+      odoStart = afterAssign[0]?.odo ?? null;
+    }
+  }
+
+  if (odoEnd == null && Number.isFinite(refMs) && markers.length) {
+    const latest = markers
+      .map((m) => ({ odo: pickMarkerOdoKm(m), tms: markerTimeMs(m) }))
+      .filter((x) => x.odo != null && Number.isFinite(x.tms) && x.tms >= refMs - 120000)
+      .sort((a, b) => b.tms - a.tms);
+    odoEnd = latest[0]?.odo ?? null;
+  }
+
+  if (odoStart != null && odoEnd != null) {
+    const delta = odoEnd - odoStart;
+    if (Number.isFinite(delta) && delta >= 0 && delta <= 25000) {
+      it.kmSinceTourStart = Math.round(delta * 10) / 10;
+      return;
+    }
+  }
+
+  if (odoStart != null && odoEnd != null && odoEnd < odoStart) {
+    it.kmSinceTourStart = null;
+  }
+}
+
 function tehranMinutesOfDay(iso) {
   if (!iso) return null;
   const d = iso instanceof Date ? iso : new Date(iso);
@@ -190,8 +308,9 @@ function isLoadingPlantZone(zoneName) {
 
 /** برگشت به انبار/تعمیرگاه ستاد = اتمام تور */
 function isHqReturnOrWorkshop(zoneName) {
+  if (isHqZoneName(zoneName)) return true;
   const n = normZoneText(zoneName);
-  if (!n || isLoadingPlantZone(n)) return false;
+  if (!n || isLoadingPlantZone(zoneName)) return false;
   if (n.includes('تعمیرگاه') || n.includes('workshop') || n.includes('fms')) return true;
   if (n.includes('انبار مرکزی') || n.includes('پخش تهران') || n.includes('شهر نوشیدنی')) return true;
   if (n.includes('ستاد') && (n.includes('انبار') || n.includes('مجتمع') || n.includes('تعمیر'))) {
@@ -219,6 +338,14 @@ function zoneMatchesPlace(zoneName, place) {
   if (z.includes(p) || p.includes(z)) return true;
   const keys = ['شهرلبنیات', 'شهر لبنیات', 'امین زاد', 'پاندا', 'فروتلند', 'گلفام', 'انبار مرکزی'];
   return keys.some((k) => z.includes(k) && p.includes(k));
+}
+
+function stayMatchesLoadingOrigin(stay, place) {
+  if (!stay || !place) return false;
+  if (isHqReturnOrWorkshop(stay.zone)) return false;
+  if (zoneMatchesPlace(stay.zone, place)) return true;
+  const aliases = loadingZonesForOrigin(place);
+  return aliases.some((a) => zoneMatchesPlace(stay.zone, a));
 }
 
 function stampFromIso(iso, zone) {
@@ -330,9 +457,7 @@ function inferTourWindows(markers, ctx = {}) {
   const lookEnd = Number.isFinite(assignedMs) ? assignedMs + MAX_LOAD_LOOK_MS : Infinity;
   const place = ctx.loadingPlace || '';
 
-  const matchPlace = stays.filter(
-    (s) => zoneMatchesPlace(s.zone, place) && s.inMs <= lookEnd && (s.dur >= 10 * 60 * 1000 || !s.outEv)
-  );
+  const hasPlace = Boolean(String(place || '').trim());
   const plantLong = stays.filter(
     (s) => isLoadingPlantZone(s.zone) && s.inMs <= lookEnd && s.dur >= MIN_LOAD_STAY_MS
   );
@@ -346,13 +471,25 @@ function inferTourWindows(markers, ctx = {}) {
     (s) => s.inMs <= lookEnd && s.dur >= MIN_LOAD_STAY_MS && !isHqReturnOrWorkshop(s.zone)
   );
 
-  let loadStay =
-    matchPlace.sort((a, b) => a.inMs - b.inMs)[0] ||
-    plantLong.sort((a, b) => a.inMs - b.inMs)[0] ||
-    typicalLong.sort((a, b) => a.inMs - b.inMs)[0] ||
-    typicalAny.sort((a, b) => a.inMs - b.inMs)[0] ||
-    lateLong.sort((a, b) => a.inMs - b.inMs)[0] ||
-    null;
+  let loadStay = null;
+  if (hasPlace) {
+    loadStay =
+      stays
+        .filter(
+          (s) =>
+            stayMatchesLoadingOrigin(s, place) &&
+            s.inMs <= lookEnd &&
+            (s.dur >= 10 * 60 * 1000 || !s.outEv)
+        )
+        .sort((a, b) => a.inMs - b.inMs)[0] || null;
+  } else {
+    loadStay =
+      plantLong.sort((a, b) => a.inMs - b.inMs)[0] ||
+      typicalLong.sort((a, b) => a.inMs - b.inMs)[0] ||
+      typicalAny.sort((a, b) => a.inMs - b.inMs)[0] ||
+      lateLong.sort((a, b) => a.inMs - b.inMs)[0] ||
+      null;
+  }
 
   let entry = null;
   let exit = null;
@@ -725,6 +862,7 @@ async function loadActiveGpsResources(codes) {
 }
 
 function tourClosedAtBase(item) {
+  if (item.tourResolution?.status === 'closed') return true;
   const speed = item.liveGps?.speed;
   const moving = speed != null && speed > 15;
   if (item.liveGps?.atStaffDepot && !moving) return true;
@@ -788,6 +926,8 @@ function dedupeByVehicleCodeLatest(items) {
 
 /** تور از نگاه GPS تمام شده یا رسوب کرده — از جدول داشبورد خارج می‌شود (تابلو اعلام بار دست نخورده) */
 function isOpenTourResolved(item) {
+  if (item.tourResolution?.status === 'closed') return true;
+  if (item.tourResolution?.status === 'open') return false;
   if (destinationVisited(item) && returnedToHqAfterExit(item)) return true;
   if (item.gpsTour?.endedAtStaff || item.warehouseGps?.tourEnd?.iso) return true;
   if (!tourHasExited(item)) return false;
@@ -901,6 +1041,15 @@ function assessDepartureAlert(item) {
   if (item.rowKind !== 'live_board' && item.rowKind !== 'dispatch_board') return null;
   if (!tourHasExited(item)) return null;
   if (destinationVisited(item) && returnedToHqAfterExit(item)) return null;
+
+  if (item.tourResolution?.fakeExit) {
+    return {
+      level: 'critical',
+      code: 'fake_fence_exit',
+      message:
+        'خروج حصار ثبت شده ولی پیمایش کم است و خودرو هنوز در محدوده ستاد/پارکینگ مانده',
+    };
+  }
 
   const atStaff = stalledAtStaffAfterExit(item);
   const atStaffOrParked =
@@ -1097,11 +1246,7 @@ async function fetchGpsOnlyOpenRows(vehicleCodesWithAnn) {
       : null;
 
     const markers = parseZoneMarkersJson(row.zone_markers_json);
-    const zoneMarkerEvents = markers.map((m) => ({
-      type: m.type || m.rawType,
-      zone: m.zone,
-      time: m.time,
-    }));
+    const zoneMarkerEvents = markers.map((m) => zoneMarkerFromRecord(m)).filter(Boolean);
     const warehouseGps = buildWarehouseGpsFromMarkers(markers, row.tour_start, row.start_hub, {
       assignedAt: row.tour_start,
     });
@@ -1181,9 +1326,12 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
       let statusLabel = 'متوقف';
       if (speed > 5) statusLabel = 'در حال حرکت';
       else if (rpmLive != null && rpmLive >= 350) statusLabel = 'توقف · موتور روشن';
+      const atStaffDepot =
+        isHqReturnOrWorkshop(zone) ||
+        (lat != null && lng != null && isHqCoords(lat, lng));
       liveByCode.set(code, {
         nearestZone: zone,
-        atStaffDepot: isHqReturnOrWorkshop(zone),
+        atStaffDepot,
         speed,
         statusLabel,
         moving: speed > 15,
@@ -1202,12 +1350,7 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
     const code = it.vehicleCode ? String(it.vehicleCode) : null;
     const live = code ? liveByCode.get(code) : null;
     it.liveGps = live || null;
-    if (live?.odoCanNow != null && it.gpsTour?.odoStartCan != null) {
-      const delta = live.odoCanNow - it.gpsTour.odoStartCan;
-      if (Number.isFinite(delta) && delta >= 0) {
-        it.kmSinceTourStart = Math.round(delta * 10) / 10;
-      }
-    }
+    applyKmSinceTourStart(it);
   }
 }
 
@@ -1273,7 +1416,14 @@ async function enrichZonesFromKingEvents(items, imeiByCode, modelByCode, opts = 
       }
       it.zoneMarkerEvents = parsed.map((e) => {
         const dt = parseKingEventTime(e.time);
-        return { type: e.type, zone: e.zone, time: dt ? dt.toISOString() : e.time };
+        return {
+          type: e.type,
+          zone: e.zone,
+          time: dt ? dt.toISOString() : e.time,
+          odometer: e.odometer,
+          odometerCan: e.odometerCan,
+          odometerSource: e.odometerSource,
+        };
       });
       it.zoneVisits = buildZoneVisitList(
         parsed.map((ev) => ({ type: ev.type, zone: ev.zone, time: ev.time }))
@@ -1558,11 +1708,7 @@ async function getOpenFreightTours(req, res) {
             : null;
 
       const markers = parseZoneMarkersJson(row.zone_markers_json);
-      const zoneMarkerEvents = markers.map((m) => ({
-        type: m.type || m.rawType,
-        zone: m.zone,
-        time: m.time,
-      }));
+      const zoneMarkerEvents = markers.map((m) => zoneMarkerFromRecord(m)).filter(Boolean);
       const warehouseGps = buildWarehouseGpsFromMarkers(markers, row.tour_start, row.start_hub, {
         loadingPlace: row.origin_city,
         assignedAt: row.assigned_at || row.updated_at || row.created_at,
@@ -1726,6 +1872,10 @@ async function getOpenFreightTours(req, res) {
     }
 
     for (const it of items) applyInferredTourToItem(it);
+    for (const it of items) {
+      applyKmSinceTourStart(it);
+      applyTourResolutionToItem(it);
+    }
     attachTourMetrics(items, now);
 
     for (const it of items) {
@@ -1829,7 +1979,8 @@ async function getOpenFreightTours(req, res) {
         'اخطار: خروج بارگیری ولی عازم مقصد نشده در ستاد؛ یا خروج و برگشت انبار بدون رسیدن به مقصد (مثل چابهار). بدون خروج = بدون قرمز.',
         'ساعت حصار King به‌صورت UTC خوانده و به تهران (UTC+03:30) تبدیل می‌شود.',
         'اتمام تور: توقف در انبار مرکزی/پخش تهران/تعمیرگاه ستاد — این ردیف‌ها در جدول در مسیر نمی‌آیند.',
-        'پیمایش از شروع تور: اختلاف کیلومتر CAN لحظه‌ای و odo_start تور (در صورت نبود CAN — خط تیره).',
+        'پیمایش از شروع تور: فقط CAN یا IO192 لحظه‌ای منهای odo_start تور یا کیلومتر لحظهٔ ورود/خروج حصار نزدیک شروع تور.',
+        'تشخیص باز/تمام تور: امتیاز شواهد (ستاد GPS، پیمایش، مقصد، خروج جعلی حصار) — فقط همین API داشبورد.',
         'نوبت اعلام‌بار: فقط خواندن dispatch_queue_entries — ثبت نوبت دست نخورده.',
       ],
     });

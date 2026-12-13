@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { User, FreightLineType } from '../types';
 import TransportDashboard from './TransportDashboard';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import { gregorianToJalali, jalaliToGregorian } from '../utils/jalali';
 
 /** هم‌تراز با TransportDashboard.tsx — مخفی‌کردن تب‌های آمار قدیمی (فقط UI) */
@@ -9,6 +9,8 @@ const SHOW_LEGACY_STAT_TABS = false;
 
 interface TransportDashboardContainerProps {
     currentUser: User;
+    shareMode?: boolean;
+    allowedTabs?: string[] | null;
 }
 
 interface StatisticsData {
@@ -199,7 +201,11 @@ interface AssignmentStatisticsResponse {
     };
 }
 
-const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = ({ currentUser }) => {
+const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = ({
+    currentUser,
+    shareMode = false,
+    allowedTabs = null,
+}) => {
     // Statistics for each line separately
     const [iceCreamStats, setIceCreamStats] = useState<StatisticsData[]>([]);
     const [dairyStats, setDairyStats] = useState<StatisticsData[]>([]);
@@ -306,11 +312,7 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
     };
 
     const fetchStatisticsForLine = async (lineType: string) => {
-        const token = localStorage.getItem('token');
-        const headers: HeadersInit = {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-        };
+        const headers: HeadersInit = getAuthHeaders();
 
         const params = new URLSearchParams();
         // برای آمار روزانه (timeRange = 'day'):
@@ -377,11 +379,7 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
 
     const fetchRepresentativeFilterOptions = async () => {
         try {
-            const token = localStorage.getItem('token');
-            const headers: HeadersInit = {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            };
+            const headers: HeadersInit = getAuthHeaders();
             const res = await fetch(getApiUrl('freight-announcements/representative-filter-options'), { headers });
             if (!res.ok) return;
             const data = await res.json();
@@ -408,11 +406,7 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
             setRepresentativeStatsLoading(true);
             setRepresentativeStatsError(null);
             
-            const token = localStorage.getItem('token');
-            const headers: HeadersInit = {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            };
+            const headers: HeadersInit = getAuthHeaders();
 
             const params = new URLSearchParams();
             params.append('startDate', representativeStartDate);
@@ -474,11 +468,7 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
 
     const fetchRepresentativeDetails = async (city: string, lineType?: string): Promise<RepresentativeDetailData[]> => {
         try {
-            const token = localStorage.getItem('token');
-            const headers: HeadersInit = {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            };
+            const headers: HeadersInit = getAuthHeaders();
 
             const params = new URLSearchParams();
             params.append('city', city);
@@ -539,11 +529,7 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
             setAssignmentStatisticsLoading(true);
             setAssignmentStatisticsError(null);
 
-            const token = localStorage.getItem('token');
-            const headers: HeadersInit = {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            };
+            const headers: HeadersInit = getAuthHeaders();
 
             // Fetch from assignment-statistics endpoint (new endpoint for finalized assignments)
             const assignmentParams = new URLSearchParams();
@@ -613,11 +599,7 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
             setLineAnalyticsLoading(true);
             setLineAnalyticsError(null);
 
-            const token = localStorage.getItem('token');
-            const headers: HeadersInit = {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            };
+            const headers: HeadersInit = getAuthHeaders();
 
             const detectedTimeRange = detectTimeRange(analyticsStartDate, analyticsEndDate);
 
@@ -658,6 +640,8 @@ const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = 
     return (
         <TransportDashboard
             currentUser={currentUser}
+            shareMode={shareMode}
+            allowedTabs={allowedTabs}
                 iceCreamStats={iceCreamStats}
                 dairyStats={dairyStats}
                 ambientStats={ambientStats}

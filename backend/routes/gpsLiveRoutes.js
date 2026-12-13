@@ -1,6 +1,10 @@
 const express = require('express');
 const { authenticateToken, authorizeRole } = require('../middleware/authMiddleware');
 const {
+  authenticateTokenOrDashboardShare,
+  authorizeRoleOrShare,
+} = require('../middleware/dashboardShareAuth');
+const {
   getStatus,
   searchDrivers,
   lookupVehicle,
@@ -43,37 +47,38 @@ const LIVE_ROLES = [
   'auditor',
 ];
 
-router.get('/status', authenticateToken, authorizeRole(LIVE_ROLES), getStatus);
+const liveAuth = (tabs) => [
+  authenticateTokenOrDashboardShare(tabs),
+  authorizeRoleOrShare(LIVE_ROLES),
+];
 
-router.get('/fleet-snapshot', authenticateToken, authorizeRole(LIVE_ROLES), getFleetSnapshot);
+router.get('/status', ...liveAuth(['gpsLive', 'openTours']), getStatus);
+
+router.get('/fleet-snapshot', ...liveAuth(['gpsLive']), getFleetSnapshot);
 
 router.get(
   '/fms-uncleared-repairs',
-  authenticateToken,
-  authorizeRole(LIVE_ROLES),
+  ...liveAuth(['gpsLive']),
   getFmsUnclearedRepairs
 );
 
-router.get('/open-freight-tours', authenticateToken, authorizeRole(LIVE_ROLES), getOpenFreightTours);
+router.get('/open-freight-tours', ...liveAuth(['openTours']), getOpenFreightTours);
 
 router.get(
   '/search-drivers',
-  authenticateToken,
-  authorizeRole(LIVE_ROLES),
+  ...liveAuth(['gpsLive']),
   searchDrivers
 );
 
 router.post(
   '/lookup-vehicle',
-  authenticateToken,
-  authorizeRole(LIVE_ROLES),
+  ...liveAuth(['gpsLive']),
   lookupVehicle
 );
 
 router.post(
   '/lookup-driver',
-  authenticateToken,
-  authorizeRole(LIVE_ROLES),
+  ...liveAuth(['gpsLive']),
   lookupDriver
 );
 

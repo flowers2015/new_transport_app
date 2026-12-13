@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const { authenticateToken, authorizeRole } = require('../middleware/authMiddleware');
+const { authenticateTokenOrDashboardShare } = require('../middleware/dashboardShareAuth');
+const dashShare = (tabs) => authenticateTokenOrDashboardShare(tabs);
 const {
   getFreightAnnouncements,
   getFreightAnnouncementById,
@@ -89,29 +91,29 @@ router.get('/history', authenticateToken, getFreightHistory);
 router.get('/bill-of-lading-duplicates', authenticateToken, checkDuplicateBillOfLading);
 
 // Get transport statistics for dashboard
-router.get('/statistics', authenticateToken, getTransportStatistics);
+router.get('/statistics', dashShare(['daily', 'lines']), getTransportStatistics);
 
 // Get assignment statistics (detailed statistics for finalized assignments)
-router.get('/assignment-statistics', authenticateToken, getAssignmentStatistics);
+router.get('/assignment-statistics', dashShare(['lines']), getAssignmentStatistics);
 
 // Get performance index (شاخص عملکرد)
-router.get('/performance-index', authenticateToken, getPerformanceIndex);
-router.get('/personal-performance-index', authenticateToken, getPersonalPerformanceIndex);
-router.get('/company-driver-performance', authenticateToken, getCompanyDriverPerformance);
-router.get('/dispatch-line-stats', authenticateToken, getDispatchLineStats);
-router.get('/freight-ops-dashboard', authenticateToken, getFreightOpsDashboard);
-router.get('/freight-ops-dashboard/periods', authenticateToken, listOpsPeriods);
-router.get('/freight-ops-dashboard/compare', authenticateToken, compareOpsPeriods);
+router.get('/performance-index', dashShare(['performance']), getPerformanceIndex);
+router.get('/personal-performance-index', dashShare(['performance']), getPersonalPerformanceIndex);
+router.get('/company-driver-performance', dashShare(['performance']), getCompanyDriverPerformance);
+router.get('/dispatch-line-stats', dashShare(['performance']), getDispatchLineStats);
+router.get('/freight-ops-dashboard', dashShare(['freightOps']), getFreightOpsDashboard);
+router.get('/freight-ops-dashboard/periods', dashShare(['freightOps']), listOpsPeriods);
+router.get('/freight-ops-dashboard/compare', dashShare(['freightOps']), compareOpsPeriods);
 
 // Get representative statistics (for transport dashboard)
-router.get('/representative-statistics', authenticateToken, getRepresentativeStatistics);
-router.get('/representative-filter-options', authenticateToken, getRepresentativeFilterOptions);
+router.get('/representative-statistics', dashShare(['representatives']), getRepresentativeStatistics);
+router.get('/representative-filter-options', dashShare(['representatives']), getRepresentativeFilterOptions);
 
 // Get representative details (vehicle assignments for a specific representative)
-router.get('/representative-details', authenticateToken, getRepresentativeDetails);
+router.get('/representative-details', dashShare(['representatives']), getRepresentativeDetails);
 
 // Get line analytics (per line/vehicle/destination medians)
-router.get('/line-analytics', authenticateToken, getLineAnalytics);
+router.get('/line-analytics', dashShare(['analytics']), getLineAnalytics);
 
 router.get(
   '/routes/search',
@@ -166,10 +168,10 @@ router.post(
 );
 
 // Get city statistics (for transport dashboard)
-router.get('/city-statistics', authenticateToken, getCityStatistics);
+router.get('/city-statistics', dashShare(['daily', 'representatives', 'analytics']), getCityStatistics);
 
 // Get city details (vehicle assignments for a specific city)
-router.get('/city-details', authenticateToken, getCityDetails);
+router.get('/city-details', dashShare(['daily', 'representatives', 'analytics']), getCityDetails);
 
 // Finalize assignments - اتمام تخصیص
 router.post(

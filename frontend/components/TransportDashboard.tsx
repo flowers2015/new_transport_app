@@ -4,7 +4,7 @@ import { FreightLineType, User, View } from '../types';
 import { formatJalali, gregorianToJalali } from '../utils/jalali';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import WorkflowRules from './WorkflowRules';
 import { BookOpenIcon } from './icons/BookOpenIcon';
 import PerformanceIndexTab from './PerformanceIndexTab';
@@ -230,6 +230,8 @@ interface LineAnalyticsMeta {
 
 interface TransportDashboardProps {
     currentUser: User;
+    shareMode?: boolean;
+    allowedTabs?: string[] | null;
     iceCreamStats: StatisticsData[];
     dairyStats: StatisticsData[];
     ambientStats: StatisticsData[];
@@ -1209,6 +1211,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     onFetchLineStatistics,
     onFetchRepresentativeStatistics,
     onFetchLineAnalytics,
+    shareMode = false,
+    allowedTabs = null,
 }) => {
     const [isRulesOpen, setIsRulesOpen] = useState(false);
     const [dailyStatsIndex, setDailyStatsIndex] = useState(0);
@@ -1216,8 +1220,30 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     const [vehicleTypeSearch, setVehicleTypeSearch] = useState('');
     const [monthlySummaryPage, setMonthlySummaryPage] = useState(1);
     const [dailySummaryPage, setDailySummaryPage] = useState(1);
-    const [activeTab, setActiveTab] = useState<DashTab>(DEFAULT_DASH_TAB);
-    const [loadedTabs, setLoadedTabs] = useState<Set<DashTab>>(new Set([DEFAULT_DASH_TAB]));
+    const tabOn = (id: DashTab) => {
+        if (allowedTabs && allowedTabs.length) return allowedTabs.includes(id);
+        if (id === 'daily' || id === 'lines' || id === 'representatives' || id === 'analytics') {
+            return SHOW_LEGACY_STAT_TABS;
+        }
+        return true;
+    };
+    const firstAllowedTab = ((): DashTab => {
+        const order: DashTab[] = [
+            'freightOps',
+            'heavyFleet',
+            'openTours',
+            'gpsLive',
+            'performance',
+            'daily',
+            'lines',
+            'representatives',
+            'analytics',
+        ];
+        const hit = order.find((t) => tabOn(t));
+        return hit || DEFAULT_DASH_TAB;
+    })();
+    const [activeTab, setActiveTab] = useState<DashTab>(firstAllowedTab);
+    const [loadedTabs, setLoadedTabs] = useState<Set<DashTab>>(new Set([firstAllowedTab]));
     const [gpsInitialVehicleCode, setGpsInitialVehicleCode] = useState<string | null>(null);
     const [dailyStats, setDailyStats] = useState<{
         iceCream: StatisticsData[];
@@ -1304,11 +1330,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
         setDailyStatsLoading(true);
         try {
             const today = getTodayJalali();
-            const token = localStorage.getItem('token');
-            const headers: HeadersInit = {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-            };
+            const headers: HeadersInit = getAuthHeaders();
 
             const params = (lineType: string) => {
                 const p = new URLSearchParams();
@@ -1471,9 +1493,11 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
             <div className="bg-white rounded-lg shadow p-4 flex items-center justify-between">
                 <h1 className="text-2xl font-bold text-slate-800">داشبورد ترابری</h1>
                 <div className="flex items-center gap-2">
+                    {!shareMode && (
                     <button onClick={() => setIsRulesOpen(true)} className="p-2 rounded-md hover:bg-slate-100" title="قوانین کارتابل">
                         <BookOpenIcon className="w-5 h-5 text-slate-600"/>
                     </button>
+                    )}
                     {(!SHOW_LEGACY_STAT_TABS || activeTab !== 'daily') && (
                         <button
                             onClick={handleExportPDF}
@@ -1492,8 +1516,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
             {/* Tabs Navigation */}
             <div className="bg-white rounded-lg shadow">
                 <div className="flex border-b border-slate-200 overflow-x-auto">
-                    {SHOW_LEGACY_STAT_TABS && (
-                        <>
+                    {tabOn('daily') && (
                             <button
                                 onClick={() => handleTabChange('daily')}
                                 className={`flex-1 min-w-[120px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1504,6 +1527,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                             >
                                 آمار روزانه
                             </button>
+                    )}
+                    {tabOn('lines') && (
                             <button
                                 onClick={() => handleTabChange('lines')}
                                 className={`flex-1 min-w-[120px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1514,6 +1539,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                             >
                                 آمار تخصیص
                             </button>
+                    )}
+                    {tabOn('representatives') && (
                             <button
                                 onClick={() => handleTabChange('representatives')}
                                 className={`flex-1 min-w-[140px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1524,6 +1551,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                             >
                                 آمار کرایه پخش/نماینده
                             </button>
+                    )}
+                    {tabOn('analytics') && (
                             <button
                                 onClick={() => handleTabChange('analytics')}
                                 className={`flex-1 min-w-[120px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1534,8 +1563,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                             >
                                 آنالیز کرایه
                             </button>
-                        </>
                     )}
+                    {tabOn('freightOps') && (
                     <button
                         onClick={() => handleTabChange('freightOps')}
                         className={`flex-1 min-w-[130px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1546,6 +1575,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     >
                         تخصیص و کرایه
                     </button>
+                    )}
+                    {tabOn('heavyFleet') && (
                     <button
                         onClick={() => handleTabChange('heavyFleet')}
                         className={`flex-1 min-w-[150px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1556,6 +1587,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     >
                         عملکرد ترابری سنگین
                     </button>
+                    )}
+                    {tabOn('openTours') && (
                     <button
                         onClick={() => handleTabChange('openTours')}
                         className={`flex-1 min-w-[110px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1566,6 +1599,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     >
                         تورهای باز
                     </button>
+                    )}
+                    {tabOn('gpsLive') && (
                     <button
                         onClick={() => handleTabChange('gpsLive')}
                         className={`flex-1 min-w-[140px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1576,6 +1611,8 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     >
                         داشبورد لحظه‌ای GPS
                     </button>
+                    )}
+                    {tabOn('performance') && (
                     <button
                         onClick={() => handleTabChange('performance')}
                         className={`flex-1 min-w-[120px] px-4 py-4 text-sm font-semibold transition-colors ${
@@ -1586,6 +1623,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     >
                         شاخص عملکرد
                     </button>
+                    )}
                 </div>
 
                 {/* Tab Content */}
@@ -2481,7 +2519,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
             </div>
 
             {/* WorkflowRules Dialog */}
-            {isRulesOpen && (
+            {!shareMode && isRulesOpen && (
                 <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" onClick={() => setIsRulesOpen(false)}>
                     <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl p-4" onClick={e => e.stopPropagation()}>
                         <WorkflowRules view={View.TransportDashboard} userRole={currentUser.role} />

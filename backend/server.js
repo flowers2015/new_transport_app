@@ -92,7 +92,7 @@ app.use(cors({
   origin: corsOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Dashboard-Share']
 })); // Enable CORS for all routes
 
 app.use(express.json({ limit: '4mb' })); // گزارش بله (تصویر base64) و payloadهای بزرگ‌تر
@@ -184,6 +184,7 @@ app.use('/api/v1/integrations', integrationRoutes);
 app.use('/api/v1/gps-resources', require('./routes/gpsResourceRoutes'));
 app.use('/api/v1/gps-finance', require('./routes/gpsFinanceRoutes'));
 app.use('/api/v1/gps-live', require('./routes/gpsLiveRoutes'));
+app.use('/api/v1/dashboard-share', require('./routes/dashboardShareRoutes'));
 
 // Serve uploaded files - با پشتیبانی از پوشه‌های شعبه
 app.use('/uploads/freight-transactions', express.static(path.join(__dirname, 'uploads', 'freight-transactions')));
@@ -234,6 +235,7 @@ async function runStartupMigrations() {
     { name: 'lis_remittance_receivers', fn: require('./migrations/create_lis_remittance_receivers') },
     { name: 'bale_category_load_baskets', fn: require('./migrations/create_bale_category_load_baskets') },
     { name: 'branch_finance_manager_auditor_roles', fn: require('./migrations/add_branch_finance_manager_and_auditor_roles') },
+    { name: 'dashboard_share_links', fn: require('./migrations/create_dashboard_share_table').createDashboardShareTable },
   ];
 
   for (const step of steps) {

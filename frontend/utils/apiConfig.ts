@@ -111,12 +111,48 @@ export const getFileUrl = (filePath: string): string => {
   return `${baseUrl}/${cleanPath}`;
 };
 
+const DASHBOARD_SHARE_STORAGE = 'dashboardShareKey';
+
+export function readDashboardShareKeyFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const fromSearch = new URLSearchParams(window.location.search);
+  const s = (fromSearch.get('k') || fromSearch.get('key') || '').trim();
+  if (s) return s;
+  const hash = window.location.hash || '';
+  if (!hash.includes('share/dashboard')) return null;
+  const qi = hash.indexOf('?');
+  const hs = new URLSearchParams(qi >= 0 ? hash.slice(qi + 1) : '');
+  return (hs.get('k') || hs.get('key') || '').trim() || null;
+}
+
+export function isDashboardShareLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname || '';
+  const hash = window.location.hash || '';
+  if (path.includes('/share/dashboard')) return true;
+  if (hash.includes('/share/dashboard')) return true;
+  return Boolean(readDashboardShareKeyFromUrl());
+}
+
+export function persistDashboardShareKey(key: string) {
+  sessionStorage.setItem(DASHBOARD_SHARE_STORAGE, key);
+}
+
+export function getDashboardShareKey(): string | null {
+  if (typeof window === 'undefined') return null;
+  const stored = sessionStorage.getItem(DASHBOARD_SHARE_STORAGE);
+  if (stored) return stored;
+  return readDashboardShareKeyFromUrl();
+}
+
 export const getAuthHeaders = (
   extra: Record<string, string> = {},
   body?: BodyInit | null
 ): Record<string, string> => {
-  const token = localStorage.getItem('token');
+  const share = getDashboardShareKey();
+  const token = share ? null : localStorage.getItem('token');
   const headers: Record<string, string> = {
+    ...(share ? { 'X-Dashboard-Share': share } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...extra,
   };
@@ -133,6 +169,7 @@ export const handleAuthError = (
   { redirect = true }: { redirect?: boolean } = {}
 ): Response => {
   if (!isAuthFailureStatus(res.status)) return res;
+  if (getDashboardShareKey()) return res;
   localStorage.removeItem('token');
   localStorage.removeItem('user');
   if (redirect) {

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import { getDefaultJalaliCycleRange } from '../utils/jalaliCycleRange';
 import CompanyDriverPerformanceTab from './CompanyDriverPerformanceTab';
 
@@ -51,7 +51,6 @@ const DispatchAssignmentStatsPanel: React.FC = () => {
             setError(null);
             const startParts = parseJalaliDate(startDate);
             const endParts = parseJalaliDate(endDate);
-            const token = localStorage.getItem('token');
             const params = new URLSearchParams({
                 startYear: String(startParts.year),
                 startMonth: String(startParts.month),
@@ -61,10 +60,7 @@ const DispatchAssignmentStatsPanel: React.FC = () => {
                 endDay: String(endParts.day),
             });
             const res = await fetch(getApiUrl(`freight-announcements/dispatch-line-stats?${params}`), {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    'Content-Type': 'application/json',
-                },
+                headers: getAuthHeaders(),
             });
             if (!res.ok) throw new Error(await res.text());
             const json = (await res.json()) as DispatchLineStatsResponse;

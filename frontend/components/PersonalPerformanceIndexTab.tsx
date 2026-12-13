@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 
 interface PersonalPerformanceIndexData {
     month: string; // YYYY/MM
@@ -70,7 +70,6 @@ const PersonalPerformanceIndexTab: React.FC = () => {
             const startParts = parseJalaliDate(startDate);
             const endParts = parseJalaliDate(endDate);
             
-            const token = localStorage.getItem('token');
             const params = new URLSearchParams({
                 startYear: startParts.year.toString(),
                 startMonth: startParts.month.toString(),
@@ -81,10 +80,7 @@ const PersonalPerformanceIndexTab: React.FC = () => {
             });
             
             const response = await fetch(getApiUrl(`freight-announcements/personal-performance-index?${params}`), {
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'application/json'
-                }
+                headers: getAuthHeaders(),
             });
             
             if (!response.ok) {

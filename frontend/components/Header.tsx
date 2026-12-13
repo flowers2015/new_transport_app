@@ -171,6 +171,7 @@ const Header: React.FC<HeaderProps> = ({
       { view: View.BaleAdminSettings, label: 'تنظیمات بله', icon: '🤖' },
       { view: View.WarehouseManagement, label: 'مدیریت انبارها', icon: '📦' },
       { view: View.TransportReports, label: 'گزارش‌ها (Metabase)', icon: '📊' },
+      { view: View.DashboardShareAdmin, label: 'لینک داشبورد FMS', icon: '🔗' },
       { view: View.SupportTickets, label: 'مدیریت تیکت‌ها', icon: '🎫' },
     ];
 

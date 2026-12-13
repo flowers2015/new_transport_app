@@ -10,7 +10,7 @@ import {
     XAxis,
     YAxis,
 } from 'recharts';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders, getDashboardShareKey } from '../utils/apiConfig';
 
 type FleetPeriodRow = {
     periodId: string;
@@ -283,8 +283,7 @@ function bandClass(band: string | null) {
 }
 
 function authHeaders(): HeadersInit {
-    const token = localStorage.getItem('token');
-    return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    return getAuthHeaders();
 }
 
 const HeavyFleetPerformanceTab: React.FC = () => {
@@ -437,6 +436,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     <button type="button" onClick={selectAll} className="px-2 py-1 text-xs bg-white border rounded">
                         همه
                     </button>
+                    {!getDashboardShareKey() && (
                     <button
                         type="button"
                         className="px-2 py-1 text-xs bg-amber-600 text-white rounded"
@@ -491,6 +491,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     >
                         همگام‌سازی تعمیرات و حوادث
                     </button>
+                    )}
                     <span className="text-xs text-slate-500 self-center">
                         {selectedIds.length.toLocaleString('fa-IR')} دوره انتخاب شده
                     </span>

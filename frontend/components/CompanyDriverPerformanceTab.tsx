@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import { getDefaultJalaliCycleRange } from '../utils/jalaliCycleRange';
 
 type CalcBasis = 'assignment' | 'finance';
@@ -99,14 +99,10 @@ const CompanyDriverPerformanceTab: React.FC = () => {
         try {
             setLoading(true);
             setError(null);
-            const token = localStorage.getItem('token');
             const res = await fetch(
                 getApiUrl(`freight-announcements/company-driver-performance?${buildParams()}`),
                 {
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                        'Content-Type': 'application/json',
-                    },
+                    headers: getAuthHeaders(),
                 }
             );
             if (!res.ok) throw new Error(await res.text());
@@ -125,7 +121,6 @@ const CompanyDriverPerformanceTab: React.FC = () => {
         setDetailLoading(true);
         setDetailDriver({ ...row, trips: row.trips || [] });
         try {
-            const token = localStorage.getItem('token');
             const res = await fetch(
                 getApiUrl(
                     `freight-announcements/company-driver-performance?${buildParams({
@@ -134,10 +129,7 @@ const CompanyDriverPerformanceTab: React.FC = () => {
                     })}`
                 ),
                 {
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                        'Content-Type': 'application/json',
-                    },
+                    headers: getAuthHeaders(),
                 }
             );
             if (!res.ok) throw new Error(await res.text());

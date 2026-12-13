@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { View, UserRole, User, Branch, Driver } from './types';
-import { getApiUrl, handleAuthError } from './utils/apiConfig';
+import { getApiUrl, handleAuthError, isDashboardShareLocation } from './utils/apiConfig';
 import { performanceMonitor } from './utils/performanceMonitor';
 
 /**
@@ -73,6 +73,8 @@ const DebugDriverCalculations = React.lazy(() => import('./components/DebugDrive
 const ViewerPortal = React.lazy(() => import('./viewer/ViewerPortal'));
 const TransportUpcomingFreight = React.lazy(() => import('./transport/TransportUpcomingFreight'));
 const WarehouseManagement = React.lazy(() => import('./components/WarehouseManagement'));
+const DashboardShareAdmin = React.lazy(() => import('./components/DashboardShareAdmin'));
+const SharedTransportDashboard = React.lazy(() => import('./components/SharedTransportDashboard'));
 
 const getDefaultViewForRole = (role?: UserRole | null): View => {
     switch (role) {
@@ -723,6 +725,12 @@ const App: React.FC = () => {
             case View.TransportDashboard:
                 console.log('[App] Render view:', View.TransportDashboard);
                 return <TransportDashboardContainer currentUser={currentUser} />;
+            case View.DashboardShareAdmin:
+                if (!currentUser) return <div>لطفاً ابتدا وارد شوید</div>;
+                if (currentUser.role !== UserRole.Admin) {
+                    return <div className="p-8 text-center text-red-600">فقط ادمین سامانه.</div>;
+                }
+                return <DashboardShareAdmin />;
             case View.AuditTrail:
                 console.log('[App] Render view:', View.AuditTrail);
                 return <AuditTrailView />;
@@ -798,6 +806,20 @@ const App: React.FC = () => {
     };
 
     const defaultDashboardView = getDefaultViewForRole(currentUser?.role);
+
+    if (isDashboardShareLocation()) {
+        return (
+            <Suspense
+                fallback={
+                    <div dir="rtl" className="flex items-center justify-center h-screen text-lg">
+                        در حال بارگذاری داشبورد...
+                    </div>
+                }
+            >
+                <SharedTransportDashboard />
+            </Suspense>
+        );
+    }
 
     if (currentUser?.role === UserRole.Viewer) {
         return (

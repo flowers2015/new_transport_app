@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
-import { getApiUrl } from '../utils/apiConfig';
+import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import GpsFleetLiveMap, { FleetMapVehicle } from './GpsFleetLiveMap';
 
 type LiveData = {
@@ -100,10 +100,7 @@ type AssignmentRow = {
   } | null;
 };
 
-const authHeaders = () => ({
-  Authorization: `Bearer ${localStorage.getItem('token')}`,
-  'Content-Type': 'application/json',
-});
+const authHeaders = () => getAuthHeaders();
 
 const val = (v: unknown, suffix = '') => {
   if (v === null || v === undefined || v === '') return 'ندارد';

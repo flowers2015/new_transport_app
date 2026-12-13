@@ -59,6 +59,7 @@ export enum View {
     PlanningManagerApprovalPermissionManagement = 'planning-manager-approval-permission-management',
     DebugDriverCalculations = 'debug-driver-calculations',
     WarehouseManagement = 'warehouse-management',
+    DashboardShareAdmin = 'dashboard-share-admin',
 }
 
 export enum UserRole {
