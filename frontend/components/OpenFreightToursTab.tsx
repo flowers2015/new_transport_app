@@ -104,28 +104,36 @@ const fmtEn = (n: number | null | undefined, digits = 1) => {
 
 const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTourRow[] => {
   const byId = new Map(next.map((r) => [r.announcementId, r]));
-  return prev.map((r) => {
-    const n = byId.get(r.announcementId);
-    if (!n) return r;
-    return {
-      ...r,
-      zoneVisits: n.zoneVisits?.length ? n.zoneVisits : r.zoneVisits,
-      zoneSource: n.zoneSource ?? r.zoneSource,
-      warehouseGps:
-        n.warehouseGps?.entry?.jalali || n.warehouseGps?.exit?.jalali || n.warehouseGps?.tourEnd?.jalali
-          ? n.warehouseGps
-          : r.warehouseGps,
-      gpsTour: n.gpsTour ? { ...r.gpsTour, ...n.gpsTour } : r.gpsTour,
-      departureAlert: n.departureAlert ?? null,
-      approvedMissionDays: n.approvedMissionDays ?? r.approvedMissionDays,
-      approvedMissionDaysLabel: n.approvedMissionDaysLabel ?? r.approvedMissionDaysLabel,
-      tourElapsedDays: n.tourElapsedDays ?? r.tourElapsedDays,
-      missionDaysDelta: n.missionDaysDelta ?? r.missionDaysDelta,
-      daysOverApproved: n.daysOverApproved ?? r.daysOverApproved,
-      kmSinceTourStart: n.kmSinceTourStart ?? r.kmSinceTourStart,
-      tourResolution: n.tourResolution ?? r.tourResolution,
-    };
-  });
+  const nextIds = new Set(byId.keys());
+  const prevIds = new Set(prev.map((r) => r.announcementId));
+  const merged = prev
+    .filter((r) => nextIds.has(r.announcementId))
+    .map((r) => {
+      const n = byId.get(r.announcementId);
+      if (!n) return r;
+      const hasLive = Boolean(n.liveGps);
+      return {
+        ...r,
+        zoneVisits: n.zoneVisits?.length ? n.zoneVisits : r.zoneVisits,
+        zoneSource: n.zoneSource ?? r.zoneSource,
+        warehouseGps:
+          n.warehouseGps?.entry?.jalali || n.warehouseGps?.exit?.jalali || n.warehouseGps?.tourEnd?.jalali
+            ? n.warehouseGps
+            : r.warehouseGps,
+        gpsTour: n.gpsTour ? { ...r.gpsTour, ...n.gpsTour } : r.gpsTour,
+        liveGps: n.liveGps || r.liveGps,
+        departureAlert: hasLive ? n.departureAlert ?? null : r.departureAlert,
+        approvedMissionDays: n.approvedMissionDays ?? r.approvedMissionDays,
+        approvedMissionDaysLabel: n.approvedMissionDaysLabel ?? r.approvedMissionDaysLabel,
+        tourElapsedDays: n.tourElapsedDays ?? r.tourElapsedDays,
+        missionDaysDelta: n.missionDaysDelta ?? r.missionDaysDelta,
+        daysOverApproved: n.daysOverApproved ?? r.daysOverApproved,
+        kmSinceTourStart: n.kmSinceTourStart ?? r.kmSinceTourStart,
+        tourResolution: hasLive ? n.tourResolution ?? r.tourResolution : r.tourResolution,
+      };
+    });
+  const added = next.filter((r) => !prevIds.has(r.announcementId));
+  return [...merged, ...added];
 };
 
 const zoneEmptyHint = (r: OpenTourRow) => {
@@ -419,6 +427,7 @@ const OpenFreightToursTab: React.FC = () => {
       ),
     [items]
   );
+  const stuckDepotCount = stuckDepotRows.length;
 
   const mapVehicle: FleetMapVehicle | null = useMemo(() => {
     if (dialog?.type !== 'map') return null;
@@ -544,7 +553,7 @@ const OpenFreightToursTab: React.FC = () => {
         >
           <div className="text-xs text-red-950 font-semibold">توقف در ستاد — باید حرکت کند</div>
           <div className="text-2xl font-bold tabular-nums text-red-900">
-            {fmtEn(counts.stuckAtDepotCritical ?? 0, 0)}
+            {fmtEn(stuckDepotCount, 0)}
           </div>
         </button>
       </div>

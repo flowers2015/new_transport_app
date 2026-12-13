@@ -114,6 +114,27 @@ function pastApprovedWindow(item) {
   return elapsed >= days;
 }
 
+/** ساعت از پایان بارگیری، وگرنه از تخصیص */
+function hoursSinceLoadOrAssign(item) {
+  const loadEnd = parseMs(item.warehouseLoading?.endedAt);
+  const assign = parseMs(item.assignedAt);
+  const start = Number.isFinite(loadEnd) ? loadEnd : assign;
+  if (!Number.isFinite(start)) return null;
+  return (Date.now() - start) / 3600000;
+}
+
+/**
+ * در مجموعه ستاد ایستاده و از پایان بارگیری (یا تخصیص اگر بارگیری انبار نیست)
+ * حداقل ۶۰٪ مدت مصوب گذشته → تمام، حتی اگر کل مصوب تمام نشده باشد
+ */
+function settledHomeWithoutEvidence(item) {
+  if (item.warehouseLoading?.status === 'in_progress') return false;
+  const approved = approvedDaysOf(item);
+  const hours = hoursSinceLoadOrAssign(item);
+  if (approved == null || hours == null) return false;
+  return hours >= 0.6 * approved * 24;
+}
+
 function assessTourResolution(item) {
   const reasons = [];
   const loading = item.warehouseLoading?.status === 'in_progress';
@@ -191,6 +212,21 @@ function assessTourResolution(item) {
     };
   }
 
+  if (campus && stopped && settledHomeWithoutEvidence(item)) {
+    const hours = hoursSinceLoadOrAssign(item);
+    const approved = approvedDaysOf(item);
+    reasons.push(
+      `از پایان بارگیری/تخصیص ${Math.round((hours || 0) * 10) / 10} ساعت گذشته (≥۶۰٪ مصوب ${approved} روز) و در مجموعه ستاد ایستاده`
+    );
+    return {
+      status: 'closed',
+      score: 0.8,
+      reasons,
+      fakeExit: false,
+      statusFa: 'تمام / در ستاد',
+    };
+  }
+
   if (pastApprovedWindow(item) && campus && stopped) {
     const elapsed = elapsedMissionDays(item);
     const approved = approvedDaysOf(item);
@@ -207,7 +243,7 @@ function assessTourResolution(item) {
   }
 
   if (campus && stopped && !pastApprovedWindow(item)) {
-    reasons.push('داخل مجموعه ستاد ایستاده — مصوب هنوز تمام نشده (هشدار حرکت‌نکردن)');
+    reasons.push('داخل مجموعه ستاد ایستاده — تازه است؛ هشدار حرکت‌نکردن');
     return {
       status: 'uncertain',
       score: 0.5,
@@ -244,6 +280,8 @@ module.exports = {
   atHqNow,
   atStaffCampusNow,
   pastApprovedWindow,
+  settledHomeWithoutEvidence,
+  hoursSinceLoadOrAssign,
   MIN_REAL_MOVE_KM,
   FAKE_EXIT_MAX_KM,
 };

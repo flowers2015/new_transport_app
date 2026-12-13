@@ -23,7 +23,11 @@ const {
   isStaffCampusCoords,
   loadingZonesForOrigin,
 } = require('../services/openTourGeoSites');
-const { assessTourResolution, pastApprovedWindow } = require('../services/openTourResolution');
+const {
+  assessTourResolution,
+  pastApprovedWindow,
+  settledHomeWithoutEvidence,
+} = require('../services/openTourResolution');
 
 const DRIVER_NAME_JOINS = `
   LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
@@ -1086,6 +1090,7 @@ function assessDepartureAlert(item) {
 
   if (!tourHasExited(item)) {
     if (loading) return null;
+    if (settledHomeWithoutEvidence(item) && campusStopped) return null;
     if (campusStopped && !pastApprovedWindow(item)) {
       return {
         level: 'warning',
