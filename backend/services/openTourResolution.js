@@ -66,12 +66,22 @@ function destVisitedLegacy(item) {
 }
 
 function hqReturnAfterExit(item) {
+  if (tourEndIso(item)) return true;
+  const visits = item.zoneVisits || [];
+  const destTimes = visits
+    .filter((v) => destVisitedLegacy({ ...item, zoneVisits: [v] }))
+    .map((v) => parseMs(v.iso || v.time))
+    .filter((t) => Number.isFinite(t));
+  const hqEnters = visits.filter((v) => {
+    if (!/ورود|in/i.test(String(v.type || ''))) return false;
+    return isHqZoneName(v.zone);
+  });
+  if (destTimes.length && hqEnters.some((v) => parseMs(v.iso || v.time) > Math.min(...destTimes) + 20 * 60 * 1000)) {
+    return true;
+  }
   const exitMs = parseMs(exitedIso(item));
   if (!Number.isFinite(exitMs)) return false;
-  if (tourEndIso(item)) return true;
-  return (item.zoneVisits || []).some((v) => {
-    if (!/ورود|in/i.test(String(v.type || ''))) return false;
-    if (!isHqZoneName(v.zone)) return false;
+  return hqEnters.some((v) => {
     const ms = parseMs(v.iso || v.time);
     return Number.isFinite(ms) && ms > exitMs + 45 * 60 * 1000;
   });

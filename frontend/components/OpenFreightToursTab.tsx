@@ -78,6 +78,15 @@ type OpenTourRow = {
 
 type QueueSummary = { total: number; byCategory: Array<{ label: string; count: number }> };
 type EnRouteSlice = { key: string; label: string; count: number };
+type EarlyReturnRow = {
+  announcementId: string;
+  vehicleCode?: string | null;
+  driverName?: string | null;
+  destinationsLabel?: string;
+  tourElapsedDays?: number | null;
+  approvedMissionDays?: number | null;
+  lastDestinationCity?: string | null;
+};
 type KingEventsMeta = {
   limit?: number;
   offset?: number;
@@ -238,6 +247,7 @@ const OpenFreightToursTab: React.FC = () => {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [queueSummary, setQueueSummary] = useState<QueueSummary | null>(null);
   const [enRouteByLoading, setEnRouteByLoading] = useState<EnRouteSlice[]>([]);
+  const [earlyReturnItems, setEarlyReturnItems] = useState<EarlyReturnRow[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [lineFilter, setLineFilter] = useState('');
@@ -258,6 +268,7 @@ const OpenFreightToursTab: React.FC = () => {
     | { type: 'queue' }
     | { type: 'en_route' }
     | { type: 'over_approved' }
+    | { type: 'early_return' }
     | { type: 'temp_drop' }
     | { type: 'stuck_depot' }
     | { type: 'notes' }
@@ -303,6 +314,9 @@ const OpenFreightToursTab: React.FC = () => {
     setEnRouteByLoading(
       Array.isArray(body.enRouteByLoading) ? (body.enRouteByLoading as EnRouteSlice[]) : []
     );
+    setEarlyReturnItems(
+      Array.isArray(body.earlyReturnItems) ? (body.earlyReturnItems as EarlyReturnRow[]) : []
+    );
     setNotes(Array.isArray(body.notes) ? (body.notes as string[]) : []);
     const km = body.kingEvents;
     if (km && typeof km === 'object') setKingEventsMeta(km as KingEventsMeta);
@@ -341,6 +355,12 @@ const OpenFreightToursTab: React.FC = () => {
             setItems((prev) => mergeZoneFromServer(prev, fresh));
             const km = body2.kingEvents as KingEventsMeta | undefined;
             if (km && typeof km === 'object') setKingEventsMeta(km);
+            if (Array.isArray(body2.earlyReturnItems)) {
+              setEarlyReturnItems(body2.earlyReturnItems as EarlyReturnRow[]);
+            }
+            if (body2.counts && typeof body2.counts === 'object') {
+              setCounts((c) => ({ ...c, ...(body2.counts as Record<string, number>) }));
+            }
             const pending = km?.pendingTotal ?? 0;
             if (pending <= 0) break;
             const next = km?.nextOffset ?? 0;
@@ -487,7 +507,7 @@ const OpenFreightToursTab: React.FC = () => {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2">
         <button
           type="button"
           onClick={() => setDialog({ type: 'queue' })}
@@ -524,6 +544,22 @@ const OpenFreightToursTab: React.FC = () => {
           <div className="text-xs text-rose-900">بیش از روز مصوب</div>
           <div className="text-2xl font-bold tabular-nums">
             {fmtEn(counts.overApprovedDays ?? 0, 0)}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setFilterOverApproved(false);
+            setFilterTempDrop(false);
+            setFilterStuckDepot(false);
+            setFilterPathKey(null);
+            setDialog({ type: 'early_return' });
+          }}
+          className="text-right border rounded-lg p-3 bg-emerald-50 hover:bg-emerald-100 border-emerald-200"
+        >
+          <div className="text-xs text-emerald-900">کمتر از مصوب (برگشت زود)</div>
+          <div className="text-2xl font-bold tabular-nums">
+            {fmtEn(earlyReturnItems.length || counts.earlyReturns || 0, 0)}
           </div>
         </button>
         <button
@@ -880,6 +916,7 @@ const OpenFreightToursTab: React.FC = () => {
               {dialog.type === 'queue' && 'خودروهای در نوبت اعلام‌بار'}
               {dialog.type === 'en_route' && 'وضعیت بار / مسیر'}
               {dialog.type === 'over_approved' && 'بیش از روز مصوب مأموریت'}
+              {dialog.type === 'early_return' && 'برگشت زودتر از مصوب (تور تمام)'}
               {dialog.type === 'temp_drop' && 'هشدار افت دما (temp1 از King)'}
               {dialog.type === 'stuck_depot' && 'اخطار جدی — توقف در ستاد (باید حرکت کند)'}
               {dialog.type === 'notes' && 'راهنمای منطق جدول تورهای باز'}
@@ -955,6 +992,22 @@ const OpenFreightToursTab: React.FC = () => {
                       <div className="tabular-nums text-rose-800">
                         از تور {fmtEn(r.tourElapsedDays, 1)} d / مصوب{' '}
                         {fmtEn(r.approvedMissionDays, 0)} (+{fmtEn(r.daysOverApproved, 1)})
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">موردی نیست</div>
+                ))}
+              {dialog.type === 'early_return' &&
+                (earlyReturnItems.length ? (
+                  earlyReturnItems.map((r) => (
+                    <div key={r.announcementId} className="border-b py-1 text-xs">
+                      <div>
+                        کد {r.vehicleCode} — {r.driverName}
+                      </div>
+                      <div className="text-slate-600">{r.destinationsLabel}</div>
+                      <div className="tabular-nums text-emerald-800">
+                        از تور {fmtEn(r.tourElapsedDays, 1)} روز / مصوب {fmtEn(r.approvedMissionDays, 0)}
                       </div>
                     </div>
                   ))
