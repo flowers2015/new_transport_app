@@ -237,6 +237,7 @@ const OpenFreightToursTab: React.FC = () => {
   const [filterOverApproved, setFilterOverApproved] = useState(false);
   const [filterTempDrop, setFilterTempDrop] = useState(false);
   const [filterStuckDepot, setFilterStuckDepot] = useState(false);
+  const [filterPathKey, setFilterPathKey] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [fleetScope, setFleetScope] = useState<'company' | 'personal'>('company');
@@ -369,7 +370,20 @@ const OpenFreightToursTab: React.FC = () => {
     const rows = items.filter((r) => {
       if (filterOverApproved && !(r.daysOverApproved != null && r.daysOverApproved > 0)) return false;
       if (filterTempDrop && !r.liveGps?.fridgeAlert) return false;
-      if (filterStuckDepot && r.departureAlert?.level !== 'critical') return false;
+      if (
+        filterStuckDepot &&
+        r.departureAlert?.level !== 'critical' &&
+        r.departureAlert?.level !== 'warning'
+      ) {
+        return false;
+      }
+      if (filterPathKey === 'tour_not_started') {
+        if (r.warehouseGps?.exit?.jalali || r.gpsTour?.startDisplay?.jalali) return false;
+      } else if (filterPathKey === 'in_progress') {
+        if (r.warehouseLoading?.status !== 'in_progress') return false;
+      } else if (filterPathKey === 'completed') {
+        if (r.warehouseLoading?.status !== 'completed') return false;
+      }
       if (!q) return true;
       return (
         String(r.vehicleCode || '').toLowerCase().includes(q) ||
@@ -391,7 +405,7 @@ const OpenFreightToursTab: React.FC = () => {
       if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
       return String(va).localeCompare(String(vb), 'fa') * dir;
     });
-  }, [items, search, filterOverApproved, filterTempDrop, filterStuckDepot, sortKey, sortDir]);
+  }, [items, search, filterOverApproved, filterTempDrop, filterStuckDepot, filterPathKey, sortKey, sortDir]);
 
   const overApprovedRows = useMemo(
     () => items.filter((r) => r.daysOverApproved != null && r.daysOverApproved > 0),
@@ -399,7 +413,10 @@ const OpenFreightToursTab: React.FC = () => {
   );
   const tempDropRows = useMemo(() => items.filter((r) => r.liveGps?.fridgeAlert), [items]);
   const stuckDepotRows = useMemo(
-    () => items.filter((r) => r.departureAlert?.level === 'critical'),
+    () =>
+      items.filter(
+        (r) => r.departureAlert?.level === 'critical' || r.departureAlert?.level === 'warning'
+      ),
     [items]
   );
 
@@ -490,6 +507,7 @@ const OpenFreightToursTab: React.FC = () => {
             setFilterOverApproved(true);
             setFilterTempDrop(false);
             setFilterStuckDepot(false);
+            setFilterPathKey(null);
             setDialog({ type: 'over_approved' });
           }}
           className="text-right border rounded-lg p-3 bg-rose-50 hover:bg-rose-100 border-rose-200"
@@ -505,6 +523,7 @@ const OpenFreightToursTab: React.FC = () => {
             setFilterTempDrop(true);
             setFilterOverApproved(false);
             setFilterStuckDepot(false);
+            setFilterPathKey(null);
             setDialog({ type: 'temp_drop' });
           }}
           className="text-right border rounded-lg p-3 bg-violet-50 hover:bg-violet-100 border-violet-200"
@@ -518,6 +537,7 @@ const OpenFreightToursTab: React.FC = () => {
             setFilterStuckDepot(true);
             setFilterOverApproved(false);
             setFilterTempDrop(false);
+            setFilterPathKey(null);
             setDialog({ type: 'stuck_depot' });
           }}
           className="text-right border rounded-lg p-3 bg-red-100 hover:bg-red-200 border-red-400 ring-1 ring-red-300"
@@ -603,7 +623,7 @@ const OpenFreightToursTab: React.FC = () => {
             })}
           </div>
         )}
-        {(filterOverApproved || filterTempDrop || filterStuckDepot) && (
+        {(filterOverApproved || filterTempDrop || filterStuckDepot || filterPathKey) && (
           <button
             type="button"
             className="text-xs border rounded px-2 py-1"
@@ -611,6 +631,7 @@ const OpenFreightToursTab: React.FC = () => {
               setFilterOverApproved(false);
               setFilterTempDrop(false);
               setFilterStuckDepot(false);
+              setFilterPathKey(null);
             }}
           >
             حذف فیلتر کارت
@@ -877,10 +898,21 @@ const OpenFreightToursTab: React.FC = () => {
                     «حرکت واقعی» زیرمجموعه‌ای است که GPS نشان می‌دهد از ستاد/تعمیرگاه خارج شده.
                   </p>
                   {enRouteByLoading.map((s) => (
-                    <div key={s.key} className="flex justify-between border-b py-1 tabular-nums">
+                    <button
+                      type="button"
+                      key={s.key}
+                      className="w-full flex justify-between border-b py-2 tabular-nums text-right hover:bg-sky-50"
+                      onClick={() => {
+                        setFilterPathKey(s.key);
+                        setFilterOverApproved(false);
+                        setFilterTempDrop(false);
+                        setFilterStuckDepot(false);
+                        setDialog(null);
+                      }}
+                    >
                       <span>{s.label}</span>
                       <span className="font-bold">{fmtEn(s.count, 0)}</span>
-                    </div>
+                    </button>
                   ))}
                   {notes.length > 0 ? (
                     <div className="mt-4 pt-3 border-t">

@@ -19,7 +19,13 @@ const SITES = [
     role: 'hq',
     center: [35.5383, 51.1725],
     radiusM: 520,
-    labels: ['انبار مرکزی میهن', 'پارکینگ انبار مرکزی میهن', 'تعمیرگاه انبار مرکزی میهن', 'سکو'],
+    labels: [
+      'انبار مرکزی میهن',
+      'پارکینگ انبار مرکزی میهن',
+      'تعمیرگاه انبار مرکزی میهن',
+      'سکو شیر انبار مرکزی',
+      'سکو شیر',
+    ],
     originKeys: [],
   },
   {
@@ -142,6 +148,16 @@ function isHqCoords(lat, lng) {
   return s?.role === 'hq';
 }
 
+/** مجموعه تهران (فایل مناطق، به‌جز قم): ستاد و نقطهٔ صفر — محل بارگیری هم می‌تواند باشد */
+function isStaffCampusName(zoneName) {
+  if (findSiteForZoneName(zoneName)) return true;
+  return isHqZoneName(zoneName);
+}
+
+function isStaffCampusCoords(lat, lng) {
+  return Boolean(findSiteAtCoords(lat, lng));
+}
+
 function isHqZoneName(zoneName) {
   const s = findSiteForZoneName(zoneName);
   if (s?.role === 'hq') return true;
@@ -170,6 +186,8 @@ module.exports = {
   loadingZoneMatchesOrigin,
   isHqCoords,
   isHqZoneName,
+  isStaffCampusName,
+  isStaffCampusCoords,
   zoneMatchesSite,
   haversineM,
 };

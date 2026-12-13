@@ -19,9 +19,11 @@ const { fetchDispatchBoardEntries } = require('../services/dispatch/dispatchBoar
 const {
   isHqCoords,
   isHqZoneName,
+  isStaffCampusName,
+  isStaffCampusCoords,
   loadingZonesForOrigin,
 } = require('../services/openTourGeoSites');
-const { assessTourResolution } = require('../services/openTourResolution');
+const { assessTourResolution, pastApprovedWindow } = require('../services/openTourResolution');
 
 const DRIVER_NAME_JOINS = `
   LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
@@ -446,6 +448,7 @@ function inferTourWindows(markers, ctx = {}) {
   const events = parseFenceEvents(markers);
   const assignedMs = ctx.assignedAt ? new Date(ctx.assignedAt).getTime() : NaN;
   const loadStartMs = ctx.loadingStartedAt ? new Date(ctx.loadingStartedAt).getTime() : NaN;
+  const loadEndMs = ctx.loadingEndedAt ? new Date(ctx.loadingEndedAt).getTime() : NaN;
   const fromCandidates = [];
   if (Number.isFinite(assignedMs)) fromCandidates.push(assignedMs - 24 * 3600000);
   if (Number.isFinite(loadStartMs)) fromCandidates.push(loadStartMs - 8 * 3600000);
@@ -471,17 +474,30 @@ function inferTourWindows(markers, ctx = {}) {
     (s) => s.inMs <= lookEnd && s.dur >= MIN_LOAD_STAY_MS && !isHqReturnOrWorkshop(s.zone)
   );
 
+  function pickLastOriginStay(list) {
+    const matches = list.filter(
+      (s) => stayMatchesLoadingOrigin(s, place) && s.inMs <= lookEnd && (s.dur >= 10 * 60 * 1000 || !s.outEv)
+    );
+    if (!matches.length) return null;
+    if (Number.isFinite(loadEndMs)) {
+      const covering = matches.filter((s) => {
+        const out = s.outMs != null ? s.outMs : Infinity;
+        return s.inMs <= loadEndMs && out >= loadEndMs - 10 * 60 * 1000;
+      });
+      if (covering.length) {
+        return covering.sort((a, b) => (b.outMs || 0) - (a.outMs || 0))[0];
+      }
+      const afterEnd = matches.filter((s) => (s.outMs != null ? s.outMs : s.inMs) >= loadEndMs);
+      if (afterEnd.length) {
+        return afterEnd.sort((a, b) => (a.outMs || a.inMs) - (b.outMs || b.inMs))[0];
+      }
+    }
+    return matches.sort((a, b) => (b.outMs || b.inMs) - (a.outMs || a.inMs))[0];
+  }
+
   let loadStay = null;
   if (hasPlace) {
-    loadStay =
-      stays
-        .filter(
-          (s) =>
-            stayMatchesLoadingOrigin(s, place) &&
-            s.inMs <= lookEnd &&
-            (s.dur >= 10 * 60 * 1000 || !s.outEv)
-        )
-        .sort((a, b) => a.inMs - b.inMs)[0] || null;
+    loadStay = pickLastOriginStay(stays);
   } else {
     loadStay =
       plantLong.sort((a, b) => a.inMs - b.inMs)[0] ||
@@ -499,6 +515,26 @@ function inferTourWindows(markers, ctx = {}) {
     if (loadStay.outEv) {
       const outIso = parseKingEventTime(loadStay.outEv.time) || loadStay.outEv.time;
       exit = stampFromIso(outIso, loadStay.zone);
+    }
+  }
+
+  if (!exit && hasPlace) {
+    const originOuts = scoped.filter(
+      (e) => e.isOut && stayMatchesLoadingOrigin({ zone: e.zone }, place)
+    );
+    let pick = null;
+    if (Number.isFinite(loadEndMs)) {
+      pick =
+        originOuts
+          .filter((e) => e.tms >= loadEndMs - 15 * 60 * 1000)
+          .sort((a, b) => a.tms - b.tms)[0] || null;
+    }
+    if (!pick && originOuts.length) {
+      pick = originOuts.sort((a, b) => b.tms - a.tms)[0];
+    }
+    if (pick) {
+      const outIso = parseKingEventTime(pick.time) || pick.time;
+      exit = stampFromIso(outIso, pick.zone);
     }
   }
 
@@ -531,6 +567,7 @@ function buildWarehouseGpsFromMarkers(markers, tourStart, startHub, ctx = {}) {
     loadingPlace: ctx.loadingPlace || startHub,
     assignedAt: ctx.assignedAt,
     loadingStartedAt: ctx.loadingStartedAt,
+    loadingEndedAt: ctx.loadingEndedAt,
     destCities: ctx.destCities,
   });
   let { entry, exit } = inferred;
@@ -556,6 +593,7 @@ function applyInferredTourToItem(it) {
     loadingPlace: it.loadingPlace,
     assignedAt: it.assignedAt,
     loadingStartedAt: it.warehouseLoading?.startedAt,
+    loadingEndedAt: it.warehouseLoading?.endedAt,
     destCities: (it.destinations || []).map((d) => d.city),
   });
   it.warehouseGps = {
@@ -1039,7 +1077,25 @@ function stalledAtStaffAfterExit(item) {
  */
 function assessDepartureAlert(item) {
   if (item.rowKind !== 'live_board' && item.rowKind !== 'dispatch_board') return null;
-  if (!tourHasExited(item)) return null;
+  if (item.tourResolution?.status === 'closed') return null;
+  const loading = item.warehouseLoading?.status === 'in_progress';
+  const campusStopped =
+    item.liveGps?.atStaffDepot &&
+    !item.liveGps?.moving &&
+    (item.liveGps?.speed == null || item.liveGps.speed <= 8);
+
+  if (!tourHasExited(item)) {
+    if (loading) return null;
+    if (campusStopped && !pastApprovedWindow(item)) {
+      return {
+        level: 'warning',
+        code: 'still_at_campus_no_tour_start',
+        message: 'شروع تور ثبت نشده و خودرو هنوز در مجموعه ستاد ایستاده — حرکت نکرده',
+      };
+    }
+    return null;
+  }
+
   if (destinationVisited(item) && returnedToHqAfterExit(item)) return null;
 
   if (item.tourResolution?.fakeExit) {
@@ -1327,8 +1383,9 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
       if (speed > 5) statusLabel = 'در حال حرکت';
       else if (rpmLive != null && rpmLive >= 350) statusLabel = 'توقف · موتور روشن';
       const atStaffDepot =
+        isStaffCampusName(zone) ||
         isHqReturnOrWorkshop(zone) ||
-        (lat != null && lng != null && isHqCoords(lat, lng));
+        (lat != null && lng != null && (isStaffCampusCoords(lat, lng) || isHqCoords(lat, lng)));
       liveByCode.set(code, {
         nearestZone: zone,
         atStaffDepot,
@@ -1903,7 +1960,7 @@ async function getOpenFreightTours(req, res) {
       enRoute: boardItems.length,
       physicallyEnRoute: physicallyEnRoute.length,
       stuckAtDepotCritical: boardItems.filter(
-        (i) => i.departureAlert?.level === 'critical'
+        (i) => i.departureAlert?.level === 'critical' || i.departureAlert?.level === 'warning'
       ).length,
       loadingInProgress: boardItems.filter(
         (i) => i.warehouseLoading?.status === 'in_progress'
@@ -1919,23 +1976,25 @@ async function getOpenFreightTours(req, res) {
       needsReview: boardItems.filter((i) => i.dataReview).length,
     };
 
+    const tourNotStartedCount = boardItems.filter(
+      (i) => !i.warehouseGps?.exit?.iso && !i.gpsTour?.tourStart
+    ).length;
+
     const enRouteByLoading = [
       {
+        key: 'tour_not_started',
+        label: 'شروع تور انجام نشده',
+        count: tourNotStartedCount,
+      },
+      {
         key: 'in_progress',
-        label: 'در حال بارگیری (انبار)',
+        label: 'در حال بارگیری (انبار — پاستوریزه)',
         count: counts.loadingInProgress,
       },
       {
         key: 'completed',
-        label: 'بارگیری تمام — در مسیر/انتظار',
+        label: 'بارگیری انبار تمام شده',
         count: counts.loadingCompleted,
-      },
-      {
-        key: 'not_started',
-        label: 'بارگیری شروع نشده',
-        count: boardItems.filter(
-          (i) => !i.warehouseLoading?.status || i.warehouseLoading.status === ''
-        ).length,
       },
     ];
 
@@ -1975,8 +2034,9 @@ async function getOpenFreightTours(req, res) {
         'اخطار «باید راه بیفتد» فقط وقتی است که ستون خروج و شروع تور خالی باشد. اگر خروج خورده یا از روی حصار برگشته به انبار مرکزی، این اخطار نمی‌آید.',
         'رویداد حصار: دالان جاده‌ای (نام چند شهر با خط تیره، مثل کرمان-جیرفت-بندرعباس) نشان داده نمی‌شود؛ فقط ورود/خروج مشتری و ستاد.',
         'مدت مصوب = ستون approved_allowance (حق ماموریت مصوب) در dispatch_routes؛ بین مقاصد شهر با بیشترین کیلومتر. اگر خالی بود از عدد داخل expected_days.',
-        'از جدول داشبورد خارج می‌شود اگر: مقصد دیده و برگشت انبار، یا تور تمام GPS، یا تخصیص قدیمی (≥۲ روز) با خروج و برگشت انبار (رسوب). تابلو اعلام بار جدا است.',
-        'اخطار: خروج بارگیری ولی عازم مقصد نشده در ستاد؛ یا خروج و برگشت انبار بدون رسیدن به مقصد (مثل چابهار). بدون خروج = بدون قرمز.',
+        'از جدول خارج می‌شود اگر حصار/مقصد/کیلومتر تمام بودن را نشان دهد؛ اگر نه: مصوب گذشته و الان در مجموعه تهران (انبار، تعمیرگاه، آریا دیزل، شهرلبنیات، پاندا، امین‌زاده، کارخانه میهن، … به‌جز قم) ایستاده باشد.',
+        'اگر مصوب تمام نشده و در همان مجموعه ایستاده: ردیف می‌ماند و هشدار حرکت‌نکردن می‌آید. شروع تور = خروج محل بارگیری بعد از پایان بارگیری انبار؛ اگر ورود نباشد همان خروج مبدأ.',
+        'اخطار: خروج بارگیری ولی عازم نشده؛ یا شروع تور نشده و در ستاد مانده (داخل پنجره مصوب).',
         'ساعت حصار King به‌صورت UTC خوانده و به تهران (UTC+03:30) تبدیل می‌شود.',
         'اتمام تور: توقف در انبار مرکزی/پخش تهران/تعمیرگاه ستاد — این ردیف‌ها در جدول در مسیر نمی‌آیند.',
         'پیمایش از شروع تور: فقط CAN یا IO192 لحظه‌ای منهای odo_start تور یا کیلومتر لحظهٔ ورود/خروج حصار نزدیک شروع تور.',
