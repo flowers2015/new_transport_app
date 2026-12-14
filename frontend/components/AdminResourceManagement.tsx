@@ -112,7 +112,7 @@ interface PersonalVehicle {
   updatedAt?: string;
 }
 
-type TabType = 'company-drivers' | 'company-vehicles' | 'personal-drivers' | 'personal-vehicles';
+type TabType = 'company-drivers' | 'company-vehicles' | 'personal-drivers' | 'personal-vehicles' | 'hr-excel';
 
 // ============================================
 // Main Component
@@ -451,6 +451,7 @@ const AdminResourceManagement: React.FC = () => {
   };
 
   const tabs = [
+    { key: 'hr-excel' as TabType, label: 'منابع انسانی (اکسل)', count: 0 },
     { key: 'company-drivers' as TabType, label: 'رانندگان شرکتی', count: companyDrivers.length },
     { key: 'company-vehicles' as TabType, label: 'خودروهای شرکتی', count: companyVehicles.length },
     { key: 'personal-drivers' as TabType, label: 'رانندگان شخصی', count: personalDrivers.length },
@@ -816,7 +817,12 @@ const AdminResourceManagement: React.FC = () => {
             ))}
           </div>
 
-          {/* Search & Add */}
+          {activeTab === 'hr-excel' ? (
+            <div className="text-sm text-gray-600 bg-amber-50 border border-amber-200 rounded-lg p-3">
+              فایل خروجی Power Query با شیت <strong>HR</strong> را اینجا بارگذاری کنید. جدول پرسنل در پایگاه داده
+              جایگزین می‌شود؛ داشبورد ترابری → تب منابع انسانی به‌روز می‌شود.
+            </div>
+          ) : (
           <div className="flex flex-wrap gap-4 items-center">
             <div className="flex-1 min-w-[200px]">
               <input
@@ -845,6 +851,12 @@ const AdminResourceManagement: React.FC = () => {
               {loading ? 'در حال بارگذاری...' : '🔄 بازخوانی'}
             </button>
           </div>
+          )}
+          {activeTab === 'hr-excel' && (
+            <div className="mt-4">
+              <ImportExcelButton type="hr-excel" onImportSuccess={async () => undefined} />
+            </div>
+          )}
         </div>
 
         {/* Error */}
@@ -856,7 +868,9 @@ const AdminResourceManagement: React.FC = () => {
 
         {/* Content */}
         <div className="p-4">
-          {loading ? (
+          {activeTab === 'hr-excel' ? (
+            <p className="text-center text-gray-500 py-8">پس از Import، آمار را در داشبورد ترابری → منابع انسانی ببینید.</p>
+          ) : loading ? (
             <div className="text-center py-10 text-gray-500">در حال بارگذاری...</div>
           ) : filteredData.length === 0 ? (
             <div className="text-center py-10 text-gray-500">هیچ رکوردی یافت نشد</div>
@@ -1384,7 +1398,7 @@ const PersonalVehicleForm: React.FC<{
 // Import Excel Component
 // ============================================
 const ImportExcelButton: React.FC<{
-  type: 'company-drivers' | 'company-vehicles' | 'personal-drivers' | 'personal-vehicles';
+  type: 'company-drivers' | 'company-vehicles' | 'personal-drivers' | 'personal-vehicles' | 'hr-excel';
   onImportSuccess: () => void;
 }> = ({ type, onImportSuccess }) => {
   const [showDialog, setShowDialog] = useState(false);
@@ -1429,6 +1443,9 @@ const ImportExcelButton: React.FC<{
         case 'personal-vehicles':
           endpoint = 'personal-vehicles/import-excel';
           break;
+        case 'hr-excel':
+          endpoint = 'hr/import-excel';
+          break;
         default:
           throw new Error('نوع نامعتبر');
       }
@@ -1471,7 +1488,16 @@ const ImportExcelButton: React.FC<{
       console.log('✅ [ImportExcel] Parsed data:', data);
       
       // Backend response structure: { message, results: { total, success, updated, skipped, errors: [] } }
-      const results = data.results || data; // اگر results وجود داشت استفاده کن، وگرنه خود data
+      if (type === 'hr-excel') {
+        setResult({ total: data.inserted, success: data.inserted, skipped: data.skippedErrors || 0 });
+        alert(`✅ منابع انسانی: ${data.inserted} نفر بارگذاری شد`);
+        setFile(null);
+        setShowDialog(false);
+        setUploading(false);
+        return;
+      }
+
+      const results = data.results || data;
       setResult(results);
       
       const successCount = results.success || 0;
@@ -1528,6 +1554,7 @@ const ImportExcelButton: React.FC<{
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-bold">
                 Import {
+                  type === 'hr-excel' ? 'منابع انسانی (Dim_Employee)' :
                   type === 'company-drivers' ? 'رانندگان شرکتی' :
                   type === 'company-vehicles' ? 'خودروهای شرکتی' :
                   type === 'personal-drivers' ? 'رانندگان شخصی' : 'خودروهای شخصی'
@@ -1559,6 +1586,13 @@ const ImportExcelButton: React.FC<{
                   </p>
                 )}
               </div>
+
+              {type === 'hr-excel' && (
+                <div className="bg-blue-50 p-3 rounded-lg text-sm text-blue-800">
+                  شیت <strong>HR</strong> با ستون‌های <code className="text-xs">Dim_Employee.*</code> (همان خروجی Power Query).
+                  راننده: پست شامل «راننده» در سنگین/واحد ترابری (یا سبک)؛ کارشناس همان واحد → اداری.
+                </div>
+              )}
 
               {type === 'company-drivers' && (
                 <div className="bg-blue-50 p-3 rounded-lg text-sm text-blue-800">

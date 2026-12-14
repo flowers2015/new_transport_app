@@ -12,6 +12,7 @@ import GpsLiveDashboardTab from './GpsLiveDashboardTab';
 import OpenFreightToursTab from './OpenFreightToursTab';
 import HeavyFleetPerformanceTab from './HeavyFleetPerformanceTab';
 import FreightOpsDashboardTab from './FreightOpsDashboardTab';
+import HrResourcesDashboardTab from './HrResourcesDashboardTab';
 
 type DashTab =
   | 'daily'
@@ -22,7 +23,8 @@ type DashTab =
   | 'performance'
   | 'gpsLive'
   | 'openTours'
-  | 'heavyFleet';
+  | 'heavyFleet'
+  | 'hrResources';
 
 /** تب‌های آمار قدیمی — فقط UI؛ برای برگرداندن به true کنید */
 const SHOW_LEGACY_STAT_TABS = false;
@@ -1229,6 +1231,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     };
     const firstAllowedTab = ((): DashTab => {
         const order: DashTab[] = [
+            'hrResources',
             'freightOps',
             'heavyFleet',
             'openTours',
@@ -1563,6 +1566,18 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                             >
                                 آنالیز کرایه
                             </button>
+                    )}
+                    {tabOn('hrResources') && (
+                    <button
+                        onClick={() => handleTabChange('hrResources')}
+                        className={`flex-1 min-w-[130px] px-4 py-4 text-sm font-semibold transition-colors ${
+                            activeTab === 'hrResources'
+                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
+                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        منابع انسانی
+                    </button>
                     )}
                     {tabOn('freightOps') && (
                     <button
@@ -2514,6 +2529,10 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                                 onInitialVehicleConsumed={() => setGpsInitialVehicleCode(null)}
                             />
                         </div>
+                    )}
+
+                    {activeTab === 'hrResources' && loadedTabs.has('hrResources') && (
+                        <HrResourcesDashboardTab />
                     )}
                 </div>
             </div>

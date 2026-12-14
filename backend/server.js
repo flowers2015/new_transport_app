@@ -185,6 +185,7 @@ app.use('/api/v1/gps-resources', require('./routes/gpsResourceRoutes'));
 app.use('/api/v1/gps-finance', require('./routes/gpsFinanceRoutes'));
 app.use('/api/v1/gps-live', require('./routes/gpsLiveRoutes'));
 app.use('/api/v1/dashboard-share', require('./routes/dashboardShareRoutes'));
+app.use('/api/v1/hr', require('./routes/hrRoutes'));
 
 // Serve uploaded files - با پشتیبانی از پوشه‌های شعبه
 app.use('/uploads/freight-transactions', express.static(path.join(__dirname, 'uploads', 'freight-transactions')));
@@ -236,6 +237,7 @@ async function runStartupMigrations() {
     { name: 'bale_category_load_baskets', fn: require('./migrations/create_bale_category_load_baskets') },
     { name: 'branch_finance_manager_auditor_roles', fn: require('./migrations/add_branch_finance_manager_and_auditor_roles') },
     { name: 'dashboard_share_links', fn: require('./migrations/create_dashboard_share_table').createDashboardShareTable },
+    { name: 'hr_employees', fn: require('./migrations/create_hr_employees_table').createHrEmployeesTable },
   ];
 
   for (const step of steps) {
