@@ -241,9 +241,6 @@ const HrResourcesDashboardTab: React.FC = () => {
           <div className="text-sm text-slate-600 tabular-nums">
             تاریخ آپدیت{' '}
             <strong className="text-slate-800">{formatJalali(meta.meta.imported_at)}</strong>
-            {meta.meta.source_filename ? (
-              <span className="text-xs text-slate-500 mr-2">({meta.meta.source_filename})</span>
-            ) : null}
           </div>
         )}
       </div>

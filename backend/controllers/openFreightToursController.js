@@ -807,6 +807,11 @@ function tourStartIsoForItem(it) {
   );
 }
 
+/** مدت مأموریت و «بیش از مصوب» فقط از خروج/شروع تور — نه پایان بارگیری انبار */
+function tourMissionStartIso(it) {
+  return it.warehouseGps?.exit?.iso || it.gpsTour?.tourStart || null;
+}
+
 /** بازهٔ رویداد حصار King: از تخصیص به بعد؛ اگر snapshot نبود همان تاریخ تخصیص مبنای GPS است */
 function kingEventsFromIso(it) {
   return (
@@ -829,7 +834,7 @@ function companyRowNeedsKingZones(i) {
 
 function attachTourMetrics(items, nowMs) {
   for (const it of items) {
-    const startIso = tourStartIsoForItem(it);
+    const startIso = tourMissionStartIso(it);
     if (!startIso) {
       it.tourElapsedDays = null;
       it.tourElapsedHours = null;
@@ -850,19 +855,8 @@ function attachTourMetrics(items, nowMs) {
     const elapsedMs = Math.max(0, (Number.isFinite(endMs) ? endMs : nowMs) - startMs);
     it.tourElapsedDays = Math.round((elapsedMs / 86400000) * 10) / 10;
     it.tourElapsedHours = Math.round((elapsedMs / 3600000) * 10) / 10;
-    if (it.approvedMissionDays != null) {
-      const elapsedForMission =
-        it.tourElapsedDays ??
-        (it.daysSinceAssignment != null ? it.daysSinceAssignment : it.daysOpen);
-      const elapsed =
-        elapsedForMission != null && Number.isFinite(Number(elapsedForMission))
-          ? Number(elapsedForMission)
-          : it.tourElapsedDays;
-      if (elapsed == null) {
-        it.missionDaysDelta = null;
-        it.daysOverApproved = null;
-        continue;
-      }
+    if (it.approvedMissionDays != null && it.tourElapsedDays != null) {
+      const elapsed = it.tourElapsedDays;
       it.missionDaysDelta = Math.round((elapsed - it.approvedMissionDays) * 10) / 10;
       it.daysOverApproved = it.missionDaysDelta > 0 ? it.missionDaysDelta : null;
     } else {
