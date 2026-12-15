@@ -111,6 +111,13 @@ const fmtEn = (n: number | null | undefined, digits = 1) => {
   return Number(n).toLocaleString('en-US', { maximumFractionDigits: digits });
 };
 
+const tourDepartureLooksRecorded = (r: OpenTourRow) =>
+  Boolean(
+    r.warehouseGps?.exit?.jalali ||
+    r.gpsTour?.tourStart ||
+    r.gpsTour?.startDisplay?.jalali,
+  );
+
 const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTourRow[] => {
   const byId = new Map(next.map((r) => [r.announcementId, r]));
   const nextIds = new Set(byId.keys());
@@ -131,7 +138,12 @@ const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTour
             : r.warehouseGps,
         gpsTour: n.gpsTour ? { ...r.gpsTour, ...n.gpsTour } : r.gpsTour,
         liveGps: n.liveGps || r.liveGps,
-        departureAlert: hasLive ? n.departureAlert ?? null : r.departureAlert,
+        departureAlert:
+          n.departureAlert !== undefined && n.departureAlert !== null
+            ? n.departureAlert
+            : tourDepartureLooksRecorded(n) && r.departureAlert?.code === 'dairy_loading_done_no_departure'
+              ? null
+              : r.departureAlert,
         approvedMissionDays: n.approvedMissionDays ?? r.approvedMissionDays,
         approvedMissionDaysLabel: n.approvedMissionDaysLabel ?? r.approvedMissionDaysLabel,
         tourElapsedDays: n.tourElapsedDays ?? r.tourElapsedDays,
@@ -450,6 +462,14 @@ const OpenFreightToursTab: React.FC = () => {
     [items]
   );
   const stuckDepotCount = stuckDepotRows.length;
+  const dairyAlertCount = useMemo(
+    () => items.filter((r) => r.departureAlert?.code === 'dairy_loading_done_no_departure').length,
+    [items],
+  );
+  const tourStuckDepotCount = useMemo(
+    () => items.filter((r) => r.departureAlert?.code === 'tour_started_still_at_depot').length,
+    [items],
+  );
 
   const mapVehicle: FleetMapVehicle | null = useMemo(() => {
     if (dialog?.type !== 'map') return null;
@@ -593,7 +613,7 @@ const OpenFreightToursTab: React.FC = () => {
             پاستوریزه — بار تمام، شروع تور نشده
           </div>
           <div className="text-2xl font-bold tabular-nums text-amber-900">
-            {fmtEn(counts.dairyLoadingDoneNoTour ?? 0, 0)}
+            {fmtEn(dairyAlertCount, 0)}
           </div>
         </button>
         <button
@@ -611,7 +631,7 @@ const OpenFreightToursTab: React.FC = () => {
             شروع تور خورده، هنوز انبار/ستاد
           </div>
           <div className="text-2xl font-bold tabular-nums text-red-900">
-            {fmtEn(counts.tourStartedStillAtDepot ?? 0, 0)}
+            {fmtEn(tourStuckDepotCount, 0)}
           </div>
         </button>
       </div>

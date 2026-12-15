@@ -1079,8 +1079,26 @@ function assessLoadTimeGap(item) {
   };
 }
 
+function tourDepartureRecorded(item) {
+  return Boolean(
+    item.warehouseGps?.exit?.iso ||
+    item.gpsTour?.tourStart ||
+    item.warehouseGps?.exit?.jalali,
+  );
+}
+
 function tourHasExited(item) {
-  return Boolean(item.warehouseGps?.exit?.iso);
+  return tourDepartureRecorded(item);
+}
+
+function clearlyEnRouteFromDepot(item) {
+  const speed = item.liveGps?.speed;
+  if (item.liveGps?.moving && speed != null && speed > 12) return true;
+  if (speed != null && speed > 25) return true;
+  const km = item.kmSinceTourStart;
+  if (km != null && Number.isFinite(km) && km > 2) return true;
+  if (item.liveGps?.atStaffDepot === false && speed != null && speed > 8) return true;
+  return false;
 }
 
 function visitTimeMs(v) {
@@ -1180,14 +1198,11 @@ function assessDepartureAlert(item) {
   if (item.tourResolution?.status === 'closed') return null;
   const loading = item.warehouseLoading?.status === 'in_progress';
 
-  if (!tourHasExited(item)) {
+  if (!tourDepartureRecorded(item)) {
     if (loading) return null;
+    if (clearlyEnRouteFromDepot(item)) return null;
     if (settledHomeWithoutEvidence(item) && stoppedInCampusOrDepot(item)) return null;
-    if (
-      isDairyLineItem(item) &&
-      warehouseLoadingCompleted(item) &&
-      !pastApprovedWindow(item)
-    ) {
+    if (isDairyLineItem(item) && warehouseLoadingCompleted(item) && !pastApprovedWindow(item)) {
       return {
         level: 'warning',
         code: 'dairy_loading_done_no_departure',
