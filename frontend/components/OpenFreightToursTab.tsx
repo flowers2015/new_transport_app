@@ -405,8 +405,10 @@ const OpenFreightToursTab: React.FC = () => {
       ) {
         return false;
       }
-      if (filterPathKey === 'tour_not_started') {
-        if (r.warehouseGps?.exit?.jalali || r.gpsTour?.startDisplay?.jalali) return false;
+      if (filterPathKey === 'dairy_load_done_no_tour') {
+        if (r.departureAlert?.code !== 'dairy_loading_done_no_departure') return false;
+      } else if (filterPathKey === 'tour_started_stuck_depot') {
+        if (r.departureAlert?.code !== 'tour_started_still_at_depot') return false;
       } else if (filterPathKey === 'in_progress') {
         if (r.warehouseLoading?.status !== 'in_progress') return false;
       } else if (filterPathKey === 'completed') {
@@ -507,7 +509,7 @@ const OpenFreightToursTab: React.FC = () => {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2">
+      <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2">
         <button
           type="button"
           onClick={() => setDialog({ type: 'queue' })}
@@ -579,17 +581,37 @@ const OpenFreightToursTab: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            setFilterStuckDepot(true);
+            setFilterStuckDepot(false);
             setFilterOverApproved(false);
             setFilterTempDrop(false);
-            setFilterPathKey(null);
-            setDialog({ type: 'stuck_depot' });
+            setFilterPathKey('dairy_load_done_no_tour');
+            setDialog(null);
+          }}
+          className="text-right border rounded-lg p-3 bg-amber-50 hover:bg-amber-100 border-amber-300"
+        >
+          <div className="text-[11px] text-amber-950 font-semibold leading-tight">
+            پاستوریزه — بار تمام، شروع تور نشده
+          </div>
+          <div className="text-2xl font-bold tabular-nums text-amber-900">
+            {fmtEn(counts.dairyLoadingDoneNoTour ?? 0, 0)}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setFilterStuckDepot(false);
+            setFilterOverApproved(false);
+            setFilterTempDrop(false);
+            setFilterPathKey('tour_started_stuck_depot');
+            setDialog(null);
           }}
           className="text-right border rounded-lg p-3 bg-red-100 hover:bg-red-200 border-red-400 ring-1 ring-red-300"
         >
-          <div className="text-xs text-red-950 font-semibold">توقف در ستاد — باید حرکت کند</div>
+          <div className="text-[11px] text-red-950 font-semibold leading-tight">
+            شروع تور خورده، هنوز انبار/ستاد
+          </div>
           <div className="text-2xl font-bold tabular-nums text-red-900">
-            {fmtEn(stuckDepotCount, 0)}
+            {fmtEn(counts.tourStartedStillAtDepot ?? 0, 0)}
           </div>
         </button>
       </div>

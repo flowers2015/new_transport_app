@@ -1139,28 +1139,59 @@ function stalledAtStaffAfterExit(item) {
   return item.liveGps?.atStaffDepot === true;
 }
 
+function isDairyLineItem(item) {
+  if (item.warehouseLoading?.isDairyLine) return true;
+  const lt = String(item.lineType || '');
+  return /Dairy|پاستوریزه/i.test(lt);
+}
+
+function isIceCreamLineItem(item) {
+  const lt = String(item.lineType || '');
+  return /IceCream|بستنی/i.test(lt);
+}
+
+function warehouseLoadingCompleted(item) {
+  const st = String(item.warehouseLoading?.status || '');
+  if (st === 'completed') return true;
+  return Boolean(item.warehouseLoading?.endedAt);
+}
+
+/** توقف در ستاد / انبار مرکزی / پارکینگ — مناطق تعریف‌شده */
+function stoppedInCampusOrDepot(item) {
+  const speed = item.liveGps?.speed;
+  const creeping = speed == null || speed <= 8;
+  if (item.liveGps?.atStaffDepot && !item.liveGps?.moving && creeping) return true;
+  if (stalledAtStaffAfterExit(item)) return true;
+  if (
+    creeping &&
+    /انبار مرکزی|پارکینگ|سکو|مجتمع|ستاد|میهن/i.test(String(item.liveGps?.nearestZone || ''))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * اعلام امروز بدون خروج: بدون قرمز.
- * خروج خورده، مقصد نرفته، به انبار برگشته: قرمز (مثل چابهار).
- * خروج خورده، هنوز نرفته و در ستاد: قرمز (عازم نشده).
+ * پاستوریزه: بعد از پایان بارگیری انبار اگر خروج/شروع تور نیامده → هشدار.
+ * بستنی: فقط بعد از ثبت خروج/شروع تور اگر هنوز در انبار/ستاد ایستاده → هشدار.
  */
 function assessDepartureAlert(item) {
   if (item.rowKind !== 'live_board' && item.rowKind !== 'dispatch_board') return null;
   if (item.tourResolution?.status === 'closed') return null;
   const loading = item.warehouseLoading?.status === 'in_progress';
-  const campusStopped =
-    item.liveGps?.atStaffDepot &&
-    !item.liveGps?.moving &&
-    (item.liveGps?.speed == null || item.liveGps.speed <= 8);
 
   if (!tourHasExited(item)) {
     if (loading) return null;
-    if (settledHomeWithoutEvidence(item) && campusStopped) return null;
-    if (campusStopped && !pastApprovedWindow(item)) {
+    if (settledHomeWithoutEvidence(item) && stoppedInCampusOrDepot(item)) return null;
+    if (
+      isDairyLineItem(item) &&
+      warehouseLoadingCompleted(item) &&
+      !pastApprovedWindow(item)
+    ) {
       return {
         level: 'warning',
-        code: 'still_at_campus_no_tour_start',
-        message: 'شروع تور ثبت نشده و خودرو هنوز در مجموعه ستاد ایستاده — حرکت نکرده',
+        code: 'dairy_loading_done_no_departure',
+        message: 'پاستوریزه — بارگیری انبار تمام شده اما خروج و شروع تور ثبت نشده',
       };
     }
     return null;
@@ -1171,20 +1202,16 @@ function assessDepartureAlert(item) {
   if (item.tourResolution?.fakeExit) {
     return {
       level: 'critical',
-      code: 'fake_fence_exit',
-      message:
-        'خروج حصار ثبت شده ولی پیمایش کم است و خودرو هنوز در محدوده ستاد/پارکینگ مانده',
+      code: 'tour_started_still_at_depot',
+      message: 'خروج و شروع تور ثبت شده اما خودرو هنوز در محدوده انبار/ستاد ایستاده (پیمایش کم)',
     };
   }
 
-  const atStaff = stalledAtStaffAfterExit(item);
-  const atStaffOrParked =
-    atStaff ||
-    (item.liveGps?.speed != null &&
-      item.liveGps.speed <= 5 &&
-      /انبار مرکزی|پارکینگ|سکو/i.test(String(item.liveGps?.nearestZone || '')));
-
-  if (returnedToHqAfterExit(item) && !destinationVisited(item) && atStaffOrParked) {
+  if (
+    returnedToHqAfterExit(item) &&
+    !destinationVisited(item) &&
+    stoppedInCampusOrDepot(item)
+  ) {
     return {
       level: 'critical',
       code: 'exited_returned_hq_without_dest',
@@ -1193,11 +1220,23 @@ function assessDepartureAlert(item) {
     };
   }
 
-  if (!returnedToHqAfterExit(item) && !destinationVisited(item) && atStaff) {
+  const showStillAtDepot =
+    !returnedToHqAfterExit(item) &&
+    !destinationVisited(item) &&
+    stoppedInCampusOrDepot(item);
+
+  if (showStillAtDepot) {
+    if (isIceCreamLineItem(item) || isDairyLineItem(item) || item.warehouseLoading?.isDairyLine) {
+      return {
+        level: 'critical',
+        code: 'tour_started_still_at_depot',
+        message: 'خروج و شروع تور ثبت شده اما خودرو هنوز در محدوده انبار/ستاد ایستاده — عازم مقصد نشده',
+      };
+    }
     return {
       level: 'critical',
-      code: 'exited_loading_not_departed',
-      message: 'خروج از محل بارگیری ثبت شده اما هنوز عازم مقصد نشده و در ستاد مانده',
+      code: 'tour_started_still_at_depot',
+      message: 'خروج و شروع تور ثبت شده اما خودرو هنوز در محدوده انبار/ستاد ایستاده — عازم مقصد نشده',
     };
   }
 
@@ -2072,15 +2111,23 @@ async function getOpenFreightTours(req, res) {
       earlyReturns: earlyReturnItems.length,
     };
 
-    const tourNotStartedCount = boardItems.filter(
-      (i) => !i.warehouseGps?.exit?.iso && !i.gpsTour?.tourStart
+    const dairyLoadingDoneNoTour = boardItems.filter(
+      (i) => i.departureAlert?.code === 'dairy_loading_done_no_departure',
+    ).length;
+    const tourStartedStillAtDepot = boardItems.filter(
+      (i) => i.departureAlert?.code === 'tour_started_still_at_depot',
     ).length;
 
     const enRouteByLoading = [
       {
-        key: 'tour_not_started',
-        label: 'شروع تور انجام نشده',
-        count: tourNotStartedCount,
+        key: 'dairy_load_done_no_tour',
+        label: 'پاستوریزه — بار تمام، شروع تور نشده',
+        count: dairyLoadingDoneNoTour,
+      },
+      {
+        key: 'tour_started_stuck_depot',
+        label: 'شروع تور خورده، هنوز در انبار/ستاد',
+        count: tourStartedStillAtDepot,
       },
       {
         key: 'in_progress',
@@ -2097,7 +2144,11 @@ async function getOpenFreightTours(req, res) {
     return res.json({
       fetchedAt: new Date().toISOString(),
       fetchMs: Date.now() - t0,
-      counts,
+      counts: {
+        ...counts,
+        dairyLoadingDoneNoTour,
+        tourStartedStillAtDepot,
+      },
       queueSummary,
       enRouteByLoading,
       earlyReturnItems,
@@ -2128,13 +2179,13 @@ async function getOpenFreightTours(req, res) {
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
         'مدت مصوب = ستون روزهای مورد انتظار همان ردیف شهر در مدیریت مسیرها (خواندن از دیتابیس، تطبیق دقیق نام شهر آخرین مقصد).',
-        'اخطار «باید راه بیفتد» فقط وقتی است که ستون خروج و شروع تور خالی باشد. اگر خروج خورده یا از روی حصار برگشته به انبار مرکزی، این اخطار نمی‌آید.',
+        'پاستوریزه: بعد از «پایان بارگیری انبار» اگر خروج/شروع تور خالی باشد → هشدار زرد. بستنی: قبل از شروع تور هشدار حرکت نمی‌آید.',
         'رویداد حصار: دالان جاده‌ای (نام چند شهر با خط تیره، مثل کرمان-جیرفت-بندرعباس) نشان داده نمی‌شود؛ فقط ورود/خروج مشتری و ستاد.',
         'مدت مصوب = ستون approved_allowance (حق ماموریت مصوب) در dispatch_routes؛ بین مقاصد شهر با بیشترین کیلومتر. اگر خالی بود از عدد داخل expected_days.',
         'ورود ستاد بعد از حصار شعبه/شهر مقصد (با تطبیق نام شهرهای مدیریت مسیر، مثل شعبه ساری) = پایان تور؛ خروج چندثانیه‌ای ستاد میپینگ است نه حرکت دوباره.',
         'از جدول خارج می‌شود اگر حصار/مقصد/کیلومتر تمام بودن را نشان دهد؛ اگر نه: مصوب گذشته و الان در مجموعه تهران ایستاده باشد.',
         'اگر مصوب تمام نشده و در همان مجموعه ایستاده: ردیف می‌ماند و هشدار حرکت‌نکردن می‌آید. شروع تور = خروج محل بارگیری بعد از پایان بارگیری انبار؛ اگر ورود نباشد همان خروج مبدأ.',
-        'اخطار: خروج بارگیری ولی عازم نشده؛ یا شروع تور نشده و در ستاد مانده (داخل پنجره مصوب).',
+        'بعد از ثبت خروج/شروع تور: اگر هنوز در انبار مرکزی/ستاد/پارکینگ ایستاده و مقصد نرفته → هشدار قرمز (بستنی و پاستوریزه).',
         'ساعت حصار King به‌صورت UTC خوانده و به تهران (UTC+03:30) تبدیل می‌شود.',
         'اتمام تور: توقف در انبار مرکزی/پخش تهران/تعمیرگاه ستاد — این ردیف‌ها در جدول در مسیر نمی‌آیند.',
         'پیمایش از شروع تور: فقط CAN یا IO192 لحظه‌ای منهای odo_start تور یا کیلومتر لحظهٔ ورود/خروج حصار نزدیک شروع تور.',
