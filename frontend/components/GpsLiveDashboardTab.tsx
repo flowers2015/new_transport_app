@@ -1069,7 +1069,8 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             </tbody>
           </table>
           <p className="text-[10px] text-slate-500 px-2 py-1">
-            تریلی‌های کد T (مثل T122) دور موتور ندارند — فقط حرکت یا توقف. روی عدد کلیک کنید تا لیست همان دسته باز شود.
+            روشن/خاموش: سرعت {'>'} ۱۴ = در حرکت؛ توقف با ولتاژ ai2/io66 ≥ ۲۷ = موتور روشن؛ {'<'} ۲۶٫۵ =
+            خاموش. تریلی‌های T فقط حرکت/توقف. روی عدد کلیک کنید تا لیست همان دسته باز شود.
           </p>
         </div>
         <p className="text-[10px] text-slate-500 -mt-1">
@@ -1706,31 +1707,23 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
                 <div>مدل GPS: {resource?.gpsModelName || live?.name || 'ندارد'}</div>
                 <div>گروه: {live?.groupName || 'ندارد'}</div>
                 <div>وضعیت: {live?.statusLabel || 'ندارد'}</div>
+                <div className="col-span-2">
+                  وضعیت موتور (سرعت + ولتاژ ai2/io66): {(live as any)?.statusLabel || live?.statusLabel || '—'}
+                </div>
                 <div>
-                  سوییچ (تقریبی):{' '}
-                  {(live as any)?.ignitionOn === true
-                    ? 'روشن'
-                    : (live as any)?.ignitionOn === false
-                      ? 'خاموش'
-                      : live?.ignitionApprox === 1
-                        ? 'روشن'
-                        : live?.ignitionApprox === 0
-                          ? 'خاموش'
-                          : 'نامشخص'}
+                  ولتاژ:{' '}
+                  {(live as any)?.supplyVoltage != null
+                    ? `${roundNum((live as any).supplyVoltage, 1)} V`
+                    : 'ندارد'}
                 </div>
                 <div className="col-span-2">
                   نزدیک‌ترین حصار: {live?.nearestZoneName || 'ندارد'}
                 </div>
                 <div>سرعت: {live?.speed != null ? `${live.speed} km/h` : 'ندارد'}</div>
                 <div>
-                  دور موتور:{' '}
+                  دور موتور (پشتیبان):{' '}
                   {roundNum((live as any)?.engineRpm ?? live?.canTaho, 0) != null
-                    ? `${roundNum((live as any)?.engineRpm ?? live?.canTaho, 0)} rpm${
-                        live?.speed != null && live.speed <= 5 &&
-                        roundNum((live as any)?.engineRpm ?? live?.canTaho, 0)! >= 350
-                          ? ' (دور آرام / موتور روشن)'
-                          : ''
-                      }`
+                    ? `${roundNum((live as any)?.engineRpm ?? live?.canTaho, 0)} rpm`
                     : 'ندارد'}
                 </div>
                 <div className="col-span-2">

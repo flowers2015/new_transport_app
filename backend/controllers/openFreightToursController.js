@@ -10,7 +10,14 @@ const {
   formatDt,
 } = require('../services/kingGpsClient');
 const { parseZoneEvents } = require('../services/gpsTourAnalyzer');
-const { extractOdometerReading, extractEngineRpm } = require('../services/gpsTelemetryProfile');
+const {
+  extractOdometerReading,
+  extractEngineRpm,
+  extractSupplyVoltage,
+  extractLiveSpeed,
+  classifyMotionEngineState,
+  MOTION_SPEED_MOVING_MIN,
+} = require('../services/gpsTelemetryProfile');
 const {
   normalizeFreightAnnouncementStatus,
   statusMatchesAny,
@@ -951,7 +958,7 @@ async function loadActiveGpsResources(codes) {
 function tourClosedAtBase(item) {
   if (item.tourResolution?.status === 'closed') return true;
   const speed = item.liveGps?.speed;
-  const moving = speed != null && speed > 15;
+  const moving = speed != null && speed > MOTION_SPEED_MOVING_MIN;
   if (item.liveGps?.atStaffDepot && !moving) return true;
   const endHub = item.gpsTour?.endHub || item.warehouseGps?.tourEnd?.zone;
   if (item.gpsTour?.endedAtStaff) return true;
@@ -1495,16 +1502,22 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
       if (!loc) continue;
       const zone = loc.nearest_zone_name || loc.nearest_zone || null;
       const params = loc.params && typeof loc.params === 'object' ? loc.params : loc;
-      const speed = safeFloat(loc.speed) ?? 0;
+      const model = lookupModel(modelByCode, code);
+      const kingSpeed = safeFloat(loc.speed) ?? 0;
+      const speed = extractLiveSpeed(params, kingSpeed, model).value ?? kingSpeed;
       const temp1 = safeFloat(params.temp1 ?? params.io72);
       const lat = safeFloat(loc.lat ?? loc.latitude);
       const lng = safeFloat(loc.lng ?? loc.lon ?? loc.longitude);
-      const model = lookupModel(modelByCode, code);
       const odoNow = extractOdometerReading(params, model).value;
       const rpmLive = extractEngineRpm(params, model);
-      let statusLabel = 'متوقف';
-      if (speed > 5) statusLabel = 'در حال حرکت';
-      else if (rpmLive != null && rpmLive >= 350) statusLabel = 'توقف · موتور روشن';
+      const supplyVoltage = extractSupplyVoltage(params, model);
+      const motion = classifyMotionEngineState({
+        speed,
+        voltage: supplyVoltage,
+        rpm: rpmLive,
+        noSignal: false,
+      });
+      const statusLabel = motion.statusLabel;
       const atStaffDepot =
         isStaffCampusName(zone) ||
         isHqReturnOrWorkshop(zone) ||
@@ -1514,7 +1527,9 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
         atStaffDepot,
         speed,
         statusLabel,
-        moving: speed > 15,
+        moving: motion.moving,
+        engineOn: motion.engineOn,
+        supplyVoltage: motion.supplyVoltage,
         lat,
         lng,
         temp1,

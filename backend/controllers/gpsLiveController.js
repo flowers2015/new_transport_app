@@ -15,6 +15,8 @@ const {
   modelCapabilities: gpsProfileCapabilities,
   extractLiveSpeed,
   extractEngineRpm,
+  extractSupplyVoltage,
+  classifyMotionEngineState,
   realMileageLabelForKind,
   resolveGpsDeviceKind,
 } = require('../services/gpsTelemetryProfile');
@@ -145,6 +147,7 @@ function mapLiveLocation(imei, loc, resource) {
   const eng = extractEngineTemp(params, gpsModel);
   const air = extractAirTemp(params, gpsModel);
   const rpm = extractEngineRpm(params, gpsModel);
+  const supplyVoltage = extractSupplyVoltage(params, gpsModel);
   const kind = resolveGpsDeviceKind(gpsModel);
   const ignition =
     kind === 'bce'
@@ -161,20 +164,28 @@ function mapLiveLocation(imei, loc, resource) {
     kind === 'teltonika640' || kind === 'teltonika920'
       ? safeFloat(params.io104 ?? params.engh)
       : safeFloat(params.engh);
-  let statusLabel = 'توقف';
-  if (noSignal) statusLabel = 'آفلاین/بدون سیگنال';
-  else if (speed > 5) statusLabel = 'در حرکت';
-  else if (rpm != null && rpm >= 350) statusLabel = 'توقف · موتور روشن';
-  else if (ignitionOn) statusLabel = 'متوقف';
+  const motion = classifyMotionEngineState({
+    speed,
+    voltage: supplyVoltage,
+    rpm,
+    noSignal,
+    skipEngineIdle: false,
+  });
+  const statusLabel = motion.statusLabel;
 
   const alerts = [];
   if (speed > 105) alerts.push({ type: 'overspeed', label: 'سرعت غیرمجاز', value: speed });
   if (noSignal) alerts.push({ type: 'no_signal', label: 'بدون سیگنال / حذف', value: groupName || name });
-  if (speed <= 5 && rpm != null && rpm >= 350) {
+  if (motion.statusBucket === 'idle_engine') {
     alerts.push({
       type: 'engine_idle',
-      label: 'توقف با موتور در حال کار',
-      value: `${Math.round(rpm)} rpm`,
+      label: 'توقف با موتور روشن',
+      value:
+        supplyVoltage != null
+          ? `${Math.round(supplyVoltage * 10) / 10} V`
+          : rpm != null
+            ? `${Math.round(rpm)} rpm`
+            : '—',
     });
   }
   const lastEvent = String(loc?.last_event_desc || loc?.last_event || '').trim();
@@ -186,7 +197,10 @@ function mapLiveLocation(imei, loc, resource) {
     imei: String(imei),
     name: name || 'ندارد',
     groupName: groupName || 'ندارد',
-    moving: speed > 5,
+    moving: motion.moving,
+    statusBucket: motion.statusBucket,
+    engineOn: motion.engineOn,
+    supplyVoltage: motion.supplyVoltage,
     statusLabel,
     ignitionOn,
     lastEventDesc: lastEvent || 'ندارد',
@@ -1619,15 +1633,22 @@ function isFridgeTrailerRow(row) {
 
 function classifyFleetBucket(live, opts = {}) {
   if (!live) return 'no_signal';
-  const speed = Number(live.speed) || 0;
-  const rpm = live.engineRpm != null ? Number(live.engineRpm) : Number(live.canTaho) || 0;
   const noSig =
     /no\s*signal|آفلاین|بدون سیگنال/i.test(String(live.statusLabel || '')) ||
     /no\s*signal/i.test(String(live.groupName || ''));
   if (noSig || live.lat == null || live.lng == null) return 'no_signal';
-  if (speed > 5) return 'moving';
-  if (!opts.trailer && rpm >= 350) return 'idle_engine';
-  return 'stopped';
+  if (live.statusBucket && ['moving', 'stopped', 'idle_engine', 'no_signal'].includes(live.statusBucket)) {
+    if (opts.trailer && live.statusBucket === 'idle_engine') return 'stopped';
+    return live.statusBucket;
+  }
+  const motion = classifyMotionEngineState({
+    speed: live.speed,
+    voltage: live.supplyVoltage,
+    rpm: live.engineRpm != null ? live.engineRpm : live.canTaho,
+    noSignal: false,
+    skipEngineIdle: Boolean(opts.trailer),
+  });
+  return motion.statusBucket;
 }
 
 async function getFleetSnapshot(req, res) {

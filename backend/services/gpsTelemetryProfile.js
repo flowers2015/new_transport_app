@@ -4,6 +4,11 @@
  */
 const MAX_ODO_KM = 3_000_000;
 
+/** آستانه سرعت/ولتاژ — روشن و در حرکت: سرعت > ۱۴؛ توقف روشن: ≤۱۴ و ولتاژ ≥۲۷؛ خاموش: ≤۱۴ و ولتاژ <۲۶٫۵ */
+const MOTION_SPEED_MOVING_MIN = 14;
+const ENGINE_SUPPLY_VOLT_ON_MIN = 27;
+const ENGINE_SUPPLY_VOLT_OFF_MAX = 26.5;
+
 function safeFloat(value, defaultValue = null) {
   if (value === null || value === undefined || value === '') return defaultValue;
   const n = Number(value);
@@ -153,6 +158,101 @@ function extractEngineRpm(params, gpsModelName) {
   return safeFloat(params?.can_taho) ?? safeFloat(params?.io88);
 }
 
+/** ولتاژ باتری/باس — BCE: ai2 · Teltonika: io66 */
+function extractSupplyVoltage(params, gpsModelName) {
+  if (!params || typeof params !== 'object') return null;
+  const kind = resolveGpsDeviceKind(gpsModelName);
+  if (kind === 'bce') return safeFloat(params.ai2);
+  if (kind === 'teltonika640' || kind === 'teltonika920') return safeFloat(params.io66);
+  return safeFloat(params.ai2) ?? safeFloat(params.io66);
+}
+
+/**
+ * @returns {{ statusBucket, statusLabel, moving, engineOn, supplyVoltage }}
+ */
+function classifyMotionEngineState(opts = {}) {
+  const speed = safeFloat(opts.speed, 0) || 0;
+  const voltage = safeFloat(opts.voltage);
+  const rpm = safeFloat(opts.rpm);
+  const noSignal = Boolean(opts.noSignal);
+  const skipEngineIdle = Boolean(opts.skipEngineIdle);
+
+  if (noSignal) {
+    return {
+      statusBucket: 'no_signal',
+      statusLabel: 'آفلاین/بدون سیگنال',
+      moving: false,
+      engineOn: null,
+      supplyVoltage: voltage,
+    };
+  }
+
+  if (speed > MOTION_SPEED_MOVING_MIN) {
+    return {
+      statusBucket: 'moving',
+      statusLabel: 'در حال حرکت · موتور روشن',
+      moving: true,
+      engineOn: true,
+      supplyVoltage: voltage,
+    };
+  }
+
+  if (voltage != null) {
+    if (voltage >= ENGINE_SUPPLY_VOLT_ON_MIN) {
+      if (skipEngineIdle) {
+        return {
+          statusBucket: 'stopped',
+          statusLabel: 'متوقف',
+          moving: false,
+          engineOn: true,
+          supplyVoltage: voltage,
+        };
+      }
+      return {
+        statusBucket: 'idle_engine',
+        statusLabel: 'توقف · موتور روشن',
+        moving: false,
+        engineOn: true,
+        supplyVoltage: voltage,
+      };
+    }
+    if (voltage < ENGINE_SUPPLY_VOLT_OFF_MAX) {
+      return {
+        statusBucket: 'stopped',
+        statusLabel: 'توقف · موتور خاموش',
+        moving: false,
+        engineOn: false,
+        supplyVoltage: voltage,
+      };
+    }
+    return {
+      statusBucket: 'stopped',
+      statusLabel: 'توقف (ولتاژ مرزی)',
+      moving: false,
+      engineOn: null,
+      supplyVoltage: voltage,
+    };
+  }
+
+  if (!skipEngineIdle && rpm != null && rpm >= 350) {
+    return {
+      statusBucket: 'idle_engine',
+      statusLabel: 'توقف · موتور روشن',
+      moving: false,
+      engineOn: true,
+      supplyVoltage: null,
+    };
+  }
+
+  return {
+    statusBucket: 'stopped',
+    statusLabel: 'توقف · موتور خاموش',
+    moving: false,
+    engineOn: false,
+    supplyVoltage: null,
+  };
+}
+
 function extractFuelTotal(params, gpsModelName) {
   if (!params || typeof params !== 'object') return null;
   const kind = resolveGpsDeviceKind(gpsModelName);
@@ -208,6 +308,11 @@ module.exports = {
   suggestTourMileageSelection,
   extractLiveSpeed,
   extractEngineRpm,
+  extractSupplyVoltage,
+  classifyMotionEngineState,
+  MOTION_SPEED_MOVING_MIN,
+  ENGINE_SUPPLY_VOLT_ON_MIN,
+  ENGINE_SUPPLY_VOLT_OFF_MAX,
   extractFuelTotal,
   extractTankLevel,
   modelCapabilities,
