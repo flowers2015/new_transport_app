@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
 import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import GpsFleetLiveMap, { FleetMapVehicle } from './GpsFleetLiveMap';
@@ -243,11 +243,79 @@ type FleetVehicleRow = FleetMapVehicle & {
   odometer?: number | null;
   odometerSourceLabel?: string | null;
   nearestZoneName?: string | null;
+  nearestZoneDistance?: number | null;
   lastEventDesc?: string | null;
   engineRpm?: number | null;
   supplyVoltage?: number | null;
   engineOn?: boolean | null;
+  usageType?: string | null;
+  rangeScope?: 'urban' | 'interurban' | string | null;
 };
+
+type FleetRangeScope = 'urban' | 'interurban';
+
+const FLEET_RANGE_FA: Record<FleetRangeScope, string> = {
+  interurban: 'محدوده برون شهری',
+  urban: 'محدوده شهری',
+};
+
+function fleetEmptyCounts(): FleetClassCounts {
+  return { moving: 0, stopped: 0, idle_engine: 0, no_signal: 0, total: 0 };
+}
+
+function vehicleRangeScope(v: FleetVehicleRow): FleetRangeScope {
+  if (v.rangeScope === 'urban' || v.rangeScope === 'interurban') return v.rangeScope;
+  if (isHqHubZone(v.nearestZoneName) || isHqHubZone(v.lastEventDesc)) return 'urban';
+  const z = String(v.nearestZoneName || '').trim();
+  if (z && z !== 'ندارد') return 'interurban';
+  return 'interurban';
+}
+
+function rowFleetClass(v: FleetVehicleRow): 'vehicle' | 'trailer' {
+  return v.fleetClass === 'trailer' || /^T\d/i.test(String(v.vehicleCode || '')) ? 'trailer' : 'vehicle';
+}
+
+function buildFleetDialogKey(
+  bucket: string,
+  opts?: { scope?: FleetRangeScope | null; cls?: 'vehicle' | 'trailer' | null }
+) {
+  const parts: string[] = [];
+  if (opts?.scope) parts.push(opts.scope);
+  if (opts?.cls) parts.push(opts.cls);
+  parts.push(bucket);
+  return parts.join(':');
+}
+
+function fleetDialogTitle(raw: string) {
+  const { scope, cls, bucket } = parseFleetDialogKey(raw);
+  const scopeFa = scope ? `${FLEET_RANGE_FA[scope]} · ` : '';
+  const clsFa = cls === 'trailer' ? 'تریلی · ' : cls === 'vehicle' ? 'خودرو · ' : '';
+  const isTotalRow = !scope && !cls && ['moving', 'stopped', 'no_signal', 'all'].includes(bucket);
+  const prefix = isTotalRow && bucket !== 'all' ? 'جمع کل · ' : '';
+  const key = bucket === 'all' ? 'همه' : FLEET_BUCKET_FA[bucket] || bucket;
+  return `${scopeFa}${prefix}${clsFa}${key}`;
+}
+
+function parseFleetDialogKey(raw: string) {
+  const parts = raw.split(':').filter(Boolean);
+  let scope: FleetRangeScope | null = null;
+  let cls: 'vehicle' | 'trailer' | null = null;
+  let bucket = raw;
+  if (parts[0] === 'all') {
+    return { scope: null, cls: null, bucket: parts.slice(1).join(':') || 'all' };
+  }
+  let i = 0;
+  if (parts[0] === 'urban' || parts[0] === 'interurban') {
+    scope = parts[0];
+    i = 1;
+  }
+  if (parts[i] === 'vehicle' || parts[i] === 'trailer') {
+    cls = parts[i];
+    i += 1;
+  }
+  if (i < parts.length) bucket = parts.slice(i).join(':');
+  return { scope, cls, bucket };
+}
 
 function fleetStoppedCombined(c?: FleetClassCounts | null) {
   return (Number(c?.stopped) || 0) + (Number(c?.idle_engine) || 0);
@@ -431,32 +499,48 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
   }, [fleetCounts]);
 
   const derivedCountsByClass = useMemo(() => {
-    if (fleetCountsByClass.vehicle || fleetCountsByClass.trailer) return fleetCountsByClass;
-    const empty = () => ({ moving: 0, stopped: 0, idle_engine: 0, no_signal: 0, total: 0 });
-    const vehicle = empty();
-    const trailer = empty();
+    const vehicle = fleetEmptyCounts();
+    const trailer = fleetEmptyCounts();
     for (const v of fleetVehicles) {
-      const cls = /^T\d/i.test(String(v.vehicleCode || '')) || v.fleetClass === 'trailer' ? trailer : vehicle;
-      const b = (v.statusBucket || 'no_signal') as keyof ReturnType<typeof empty>;
-      if (b in cls) cls[b] += 1;
-      cls.total += 1;
+      const cls = rowFleetClass(v) === 'trailer' ? trailer : vehicle;
+      const b = (v.statusBucket || 'no_signal') as keyof FleetClassCounts;
+      if (b !== 'total' && typeof cls[b] === 'number') cls[b] += 1;
+      cls.total = (cls.total || 0) + 1;
+    }
+    if (fleetCountsByClass.vehicle || fleetCountsByClass.trailer) {
+      return {
+        vehicle: fleetCountsByClass.vehicle || vehicle,
+        trailer: fleetCountsByClass.trailer || trailer,
+      };
     }
     return { vehicle, trailer };
   }, [fleetCountsByClass, fleetVehicles]);
 
-  const rowFleetClass = (v: FleetVehicleRow) =>
-    v.fleetClass === 'trailer' || /^T\d/i.test(String(v.vehicleCode || ''))
-      ? 'trailer'
-      : 'vehicle';
+  const derivedCountsByRange = useMemo(() => {
+    const mk = () => ({ vehicle: fleetEmptyCounts(), trailer: fleetEmptyCounts() });
+    const interurban = mk();
+    const urban = mk();
+    for (const v of fleetVehicles) {
+      const range = vehicleRangeScope(v);
+      const bucket = range === 'urban' ? urban : interurban;
+      const cls = rowFleetClass(v) === 'trailer' ? bucket.trailer : bucket.vehicle;
+      const b = (v.statusBucket || 'no_signal') as keyof FleetClassCounts;
+      if (b !== 'total' && typeof cls[b] === 'number') cls[b] += 1;
+      cls.total = (cls.total || 0) + 1;
+    }
+    return { interurban, urban };
+  }, [fleetVehicles]);
+
+  const scopeClassCounts = useCallback(
+    (scope: FleetRangeScope, cls: 'vehicle' | 'trailer') => derivedCountsByRange[scope][cls],
+    [derivedCountsByRange]
+  );
 
   const fleetDialogList = useMemo(() => {
     if (!fleetDialogBucket) return [];
-    const [clsMaybe, restMaybe] = fleetDialogBucket.includes(':')
-      ? (fleetDialogBucket.split(':') as [string, string])
-      : [null, fleetDialogBucket];
-    const cls = clsMaybe === 'vehicle' || clsMaybe === 'trailer' ? clsMaybe : null;
-    const bucket = cls ? restMaybe : fleetDialogBucket;
+    const { scope, cls, bucket } = parseFleetDialogKey(fleetDialogBucket);
     let list = fleetVehicles;
+    if (scope) list = list.filter((v) => vehicleRangeScope(v) === scope);
     if (cls) list = list.filter((v) => rowFleetClass(v) === cls);
     if (bucket === 'all' || bucket === 'total') return list;
     if (bucket === 'stopped_off') {
@@ -472,24 +556,33 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
 
   const fleetDialogStoppedPick = useMemo(() => {
     if (!fleetDialogBucket) return null;
-    const [clsMaybe, rest] = fleetDialogBucket.includes(':')
-      ? (fleetDialogBucket.split(':') as [string, string])
-      : [null, fleetDialogBucket];
-    if (rest !== 'stopped') return null;
-    if (clsMaybe === 'trailer') return null;
-    if (clsMaybe === 'vehicle') {
-      return {
-        cls: 'vehicle' as const,
-        idle: derivedCountsByClass.vehicle?.idle_engine ?? 0,
-        off: derivedCountsByClass.vehicle?.stopped ?? 0,
-      };
+    const { scope, cls, bucket } = parseFleetDialogKey(fleetDialogBucket);
+    if (bucket !== 'stopped') return null;
+    if (cls === 'trailer') return null;
+    let idle = 0;
+    let off = 0;
+    let pickCls: 'vehicle' | 'all' = 'all';
+    if (scope && cls === 'vehicle') {
+      const c = scopeClassCounts(scope, 'vehicle');
+      idle = c.idle_engine ?? 0;
+      off = c.stopped ?? 0;
+      pickCls = 'vehicle';
+    } else if (cls === 'vehicle' && !scope) {
+      idle = derivedCountsByClass.vehicle?.idle_engine ?? 0;
+      off = derivedCountsByClass.vehicle?.stopped ?? 0;
+      pickCls = 'vehicle';
+    } else {
+      idle = Number(fleetCounts.idle_engine) || 0;
+      off = Number(fleetCounts.stopped) || 0;
+      pickCls = 'all';
     }
-    return {
-      cls: 'all' as const,
-      idle: Number(fleetCounts.idle_engine) || 0,
-      off: Number(fleetCounts.stopped) || 0,
+  return {
+      scope,
+      cls: pickCls,
+      idle,
+      off,
     };
-  }, [fleetDialogBucket, derivedCountsByClass, fleetCounts]);
+  }, [fleetDialogBucket, derivedCountsByClass, fleetCounts, scopeClassCounts]);
 
   const odometerFleetSummary = useMemo(
     () => odometerStatsFromVehicles(fleetVehicles.filter((v) => v.odometer != null)),
@@ -1025,35 +1118,48 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             <tbody>
               {(
                 [
-                  ['vehicle', 'خودرو (کشنده/باری)', derivedCountsByClass.vehicle],
-                  ['trailer', 'تریلی یخچالی (کد T…)', derivedCountsByClass.trailer],
+                  ['interurban', FLEET_RANGE_FA.interurban],
+                  ['urban', FLEET_RANGE_FA.urban],
                 ] as const
-              ).map(([cls, label, c]) => (
-                <tr key={cls} className="hover:bg-slate-50">
-                  <td className="p-2 border text-right font-medium">{label}</td>
+              ).map(([scope, sectionLabel]) => (
+                <React.Fragment key={scope}>
+                  <tr className="bg-slate-100/90">
+                    <td colSpan={5} className="p-2 border text-right font-bold text-slate-800">
+                      {sectionLabel}
+                    </td>
+                  </tr>
                   {(
                     [
-                      ['all', c?.total ?? 0],
-                      ['moving', c?.moving ?? 0],
-                      ['stopped', fleetStoppedCombined(c)],
-                      ['no_signal', c?.no_signal ?? 0],
+                      ['vehicle', 'خودرو (کشنده/باری)'],
+                      ['trailer', 'تریلی یخچالی (کد T…)'],
                     ] as const
-                  ).map(([k, n]) => (
-                    <td key={k} className="p-2 border tabular-nums">
-                      {n == null ? (
-                        <span className="text-slate-400">—</span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="text-sky-800 hover:underline"
-                          onClick={() => setFleetDialogBucket(`${cls}:${k}`)}
-                        >
-                          {fmtEn(n, 0)}
-                        </button>
-                      )}
-                    </td>
-                  ))}
-                </tr>
+                  ).map(([cls, label]) => {
+                    const c = scopeClassCounts(scope, cls);
+                    return (
+                      <tr key={`${scope}-${cls}`} className="hover:bg-slate-50">
+                        <td className="p-2 border text-right font-medium pr-4">{label}</td>
+                        {(
+                          [
+                            ['all', c?.total ?? 0],
+                            ['moving', c?.moving ?? 0],
+                            ['stopped', fleetStoppedCombined(c)],
+                            ['no_signal', c?.no_signal ?? 0],
+                          ] as const
+                        ).map(([k, n]) => (
+                          <td key={k} className="p-2 border tabular-nums">
+                            <button
+                              type="button"
+                              className="text-sky-800 hover:underline"
+                              onClick={() => setFleetDialogBucket(`${scope}:${cls}:${k}`)}
+                            >
+                              {fmtEn(n, 0)}
+                            </button>
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </React.Fragment>
               ))}
               <tr className="bg-sky-50 font-medium">
                 <td className="p-2 border text-right">جمع کل</td>
@@ -1083,8 +1189,8 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             </tbody>
           </table>
           <p className="text-[10px] text-slate-500 px-2 py-1">
-            متوقف = روشن + خاموش (روی عدد متوقف خودرو بزنید تا تفکیک شود). تریلی فقط یک لیست متوقف.
-            ولتاژ ai2/io66 در لیست متوقف‌ها نمایش داده می‌شود.
+            محدوده شهری = داخل/نزدیک حصارهای ستاد و مجتمع؛ برون‌شهری = دور از ستاد و نزدیک حصار دیگر.
+            متوقف = روشن + خاموش. ولتاژ در لیست متوقف‌ها.
           </p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
@@ -1234,21 +1340,15 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             <div className="px-4 py-3 border-b font-bold text-slate-800">
               {fleetDialogStoppedPick
                 ? `${
-                    fleetDialogStoppedPick.cls === 'vehicle'
-                      ? 'خودرو · '
+                    fleetDialogStoppedPick.scope
+                      ? `${FLEET_RANGE_FA[fleetDialogStoppedPick.scope]} · `
                       : fleetDialogStoppedPick.cls === 'all'
                         ? 'جمع کل · '
                         : ''
+                  }${
+                    fleetDialogStoppedPick.cls === 'vehicle' ? 'خودرو · ' : ''
                   }${FLEET_BUCKET_FA.stopped}`
-                : (() => {
-                    const raw = fleetDialogBucket || '';
-                    const [a, b] = raw.includes(':') ? raw.split(':') : [null, raw];
-                    const cls =
-                      a === 'trailer' ? 'تریلی · ' : a === 'vehicle' ? 'خودرو · ' : a === 'all' ? 'جمع کل · ' : '';
-                    const key = b || raw;
-                    const name = key === 'all' ? 'همه' : FLEET_BUCKET_FA[key] || key;
-                    return `${cls}${name}`;
-                  })()}
+                : fleetDialogTitle(fleetDialogBucket || '')}
             </div>
             <div className="overflow-y-auto p-3 space-y-2">
               {fleetDialogStoppedPick ? (
@@ -1258,7 +1358,10 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
                     className="border-2 border-amber-200 rounded-lg p-4 text-right hover:bg-amber-50"
                     onClick={() =>
                       setFleetDialogBucket(
-                        fleetDialogStoppedPick.cls === 'vehicle' ? 'vehicle:idle_engine' : 'idle_engine'
+                        buildFleetDialogKey('idle_engine', {
+                          scope: fleetDialogStoppedPick.scope,
+                          cls: fleetDialogStoppedPick.cls === 'vehicle' ? 'vehicle' : null,
+                        })
                       )
                     }
                   >
@@ -1272,7 +1375,10 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
                     className="border-2 border-slate-200 rounded-lg p-4 text-right hover:bg-slate-50"
                     onClick={() =>
                       setFleetDialogBucket(
-                        fleetDialogStoppedPick.cls === 'vehicle' ? 'vehicle:stopped_off' : 'stopped_off'
+                        buildFleetDialogKey('stopped_off', {
+                          scope: fleetDialogStoppedPick.scope,
+                          cls: fleetDialogStoppedPick.cls === 'vehicle' ? 'vehicle' : null,
+                        })
                       )
                     }
                   >

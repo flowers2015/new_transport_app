@@ -158,13 +158,36 @@ function extractEngineRpm(params, gpsModelName) {
   return safeFloat(params?.can_taho) ?? safeFloat(params?.io88);
 }
 
+/** ولتاژ باس به ولت — BCE: ai2 (معمولاً ولت) · Teltonika io66 در King اغلب mV است */
+function normalizeSupplyVoltageVolts(raw, kind) {
+  let v = safeFloat(raw);
+  if (v == null) return null;
+  const teltonika = kind === 'teltonika640' || kind === 'teltonika920';
+  if (teltonika) {
+    if (v > 100) {
+      v = v / 1000;
+      // بعضی payloadها یک رقم اعشار اضافه دارند (مثلاً ۲۷۴۵۰۰ → ۲۷٫۴۵ V)
+      if (v > 60) v = v / 10;
+    }
+  } else if (kind === 'bce') {
+    if (v > 100) v = v / 1000;
+  } else if (v > 100) {
+    v = v / 1000;
+    if (v > 60) v = v / 10;
+  }
+  if (v < 5 || v > 45) return null;
+  return round1(v);
+}
+
 /** ولتاژ باتری/باس — BCE: ai2 · Teltonika: io66 */
 function extractSupplyVoltage(params, gpsModelName) {
   if (!params || typeof params !== 'object') return null;
   const kind = resolveGpsDeviceKind(gpsModelName);
-  if (kind === 'bce') return safeFloat(params.ai2);
-  if (kind === 'teltonika640' || kind === 'teltonika920') return safeFloat(params.io66);
-  return safeFloat(params.ai2) ?? safeFloat(params.io66);
+  let raw = null;
+  if (kind === 'bce') raw = params.ai2;
+  else if (kind === 'teltonika640' || kind === 'teltonika920') raw = params.io66;
+  else raw = params.ai2 ?? params.io66;
+  return normalizeSupplyVoltageVolts(raw, kind);
 }
 
 /**
@@ -279,6 +302,62 @@ function extractTankLevel(params, gpsModelName) {
   return null;
 }
 
+const {
+  SITES,
+  haversineM,
+  isStaffCampusName,
+  isStaffCampusCoords,
+} = require('./openTourGeoSites');
+
+/** فاصلهٔ قابل‌قبول تا حصار ستاد/مجتمع (متر) وقتی نام حصار نزدیک‌ترین = ستاد است */
+const STAFF_FENCE_NEAR_METERS = 1200;
+const STAFF_COORD_BUFFER_M = 350;
+
+function isNearStaffFenceByCoords(lat, lng) {
+  if (lat == null || lng == null) return false;
+  if (isStaffCampusCoords(lat, lng)) return true;
+  for (const site of SITES) {
+    const d = haversineM(lat, lng, site.center[0], site.center[1]);
+    if (d <= site.radiusM + STAFF_COORD_BUFFER_M) return true;
+  }
+  return false;
+}
+
+/**
+ * محدوده شهری = داخل یا نزدیک حصارهای ستاد/مجتمع؛ برون‌شهری = دور از ستاد و نزدیک حصار دیگر یا جاده.
+ */
+function resolveFleetRangeScope(opts = {}) {
+  const lat = safeFloat(opts.lat);
+  const lng = safeFloat(opts.lng);
+  const zoneRaw = opts.nearestZoneName ?? opts.nearestZone;
+  const zone = String(zoneRaw || '').trim();
+  const hasZone = zone && zone !== 'ندارد';
+  const dist = safeFloat(opts.nearestZoneDistance);
+  const lastEv = String(opts.lastEventDesc || '').trim();
+
+  if (lat != null && lng != null && isNearStaffFenceByCoords(lat, lng)) {
+    return 'urban';
+  }
+
+  if (hasZone && isStaffCampusName(zone)) {
+    if (dist == null || dist <= STAFF_FENCE_NEAR_METERS) return 'urban';
+  }
+
+  if (lastEv && lastEv !== 'ندارد' && isStaffCampusName(lastEv)) {
+    return 'urban';
+  }
+
+  if (hasZone && !isStaffCampusName(zone)) {
+    return 'interurban';
+  }
+
+  if (hasZone && isStaffCampusName(zone) && dist != null && dist > STAFF_FENCE_NEAR_METERS) {
+    return 'interurban';
+  }
+
+  return 'interurban';
+}
+
 function modelCapabilities(gpsModelName) {
   const kind = resolveGpsDeviceKind(gpsModelName);
   const realLabel = realMileageLabelForKind(kind);
@@ -309,6 +388,7 @@ module.exports = {
   extractLiveSpeed,
   extractEngineRpm,
   extractSupplyVoltage,
+  normalizeSupplyVoltageVolts,
   classifyMotionEngineState,
   MOTION_SPEED_MOVING_MIN,
   ENGINE_SUPPLY_VOLT_ON_MIN,
@@ -316,4 +396,5 @@ module.exports = {
   extractFuelTotal,
   extractTankLevel,
   modelCapabilities,
+  resolveFleetRangeScope,
 };

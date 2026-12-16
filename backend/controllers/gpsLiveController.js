@@ -19,6 +19,7 @@ const {
   classifyMotionEngineState,
   realMileageLabelForKind,
   resolveGpsDeviceKind,
+  resolveFleetRangeScope,
 } = require('../services/gpsTelemetryProfile');
 const { queryUnclearedRepairs } = require('../services/fmsUnclearedAdmissions');
 
@@ -1663,7 +1664,8 @@ async function getFleetSnapshot(req, res) {
         m.name AS gps_model_name,
         v.brand,
         COALESCE(v.current_vehicle_type, v.type) AS vehicle_type,
-        v.vehicle_tip
+        v.vehicle_tip,
+        v.usage_type
       FROM gps_resources r
       LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
       LEFT JOIN vehicles v ON TRIM(v.vehicle_code::text) = TRIM(r.vehicle_code::text)
@@ -1721,6 +1723,16 @@ async function getFleetSnapshot(req, res) {
         brand: row.brand || null,
         vehicleType: trailer ? 'تریلی یخچالی' : row.vehicle_type || null,
         vehicleTip: row.vehicle_tip || null,
+        usageType: row.usage_type || null,
+        rangeScope: live
+          ? resolveFleetRangeScope({
+              lat: live.lat,
+              lng: live.lng,
+              nearestZoneName: live.nearestZoneName,
+              nearestZoneDistance: live.nearestZoneDistance,
+              lastEventDesc: live.lastEventDesc,
+            })
+          : 'interurban',
         statusBucket: bucket,
         statusLabel: trailer
           ? bucket === 'moving'
@@ -1738,6 +1750,7 @@ async function getFleetSnapshot(req, res) {
         odometer: live?.odometer ?? null,
         odometerSourceLabel: live?.odometerSourceLabel || null,
         nearestZoneName: live?.nearestZoneName || null,
+        nearestZoneDistance: live?.nearestZoneDistance ?? null,
         lastEventDesc: live?.lastEventDesc || null,
         ignitionOn: live?.ignitionOn ?? null,
       });
