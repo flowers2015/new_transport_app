@@ -245,7 +245,13 @@ type FleetVehicleRow = FleetMapVehicle & {
   nearestZoneName?: string | null;
   lastEventDesc?: string | null;
   engineRpm?: number | null;
+  supplyVoltage?: number | null;
+  engineOn?: boolean | null;
 };
+
+function fleetStoppedCombined(c?: FleetClassCounts | null) {
+  return (Number(c?.stopped) || 0) + (Number(c?.idle_engine) || 0);
+}
 
 type FleetClassCounts = {
   moving?: number;
@@ -279,12 +285,11 @@ function odometerStatsFromVehicles(items: FleetVehicleRow[]) {
 
 const FLEET_BUCKET_FA: Record<string, string> = {
   moving: 'در حال حرکت',
-  stopped: 'متوقف (خاموش)',
-  idle_engine: 'توقف · موتور روشن',
+  stopped: 'متوقف',
+  stopped_pick: 'متوقف — انتخاب زیرمجموعه',
+  stopped_off: 'متوقف · موتور خاموش',
+  idle_engine: 'متوقف · موتور روشن',
   no_signal: 'بدون سیگنال / موقعیت',
-  location_hq: 'انبار/مجتمع ستاد',
-  location_en_route: 'در مسیر',
-  location_other: 'متوقف — خارج حصار ستاد',
 };
 
 const FLEET_PIE_COLORS = ['#16a34a', '#64748b', '#f59e0b', '#ef4444'];
@@ -416,10 +421,13 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
   }, [initialVehicleCode]);
 
   const fleetPieData = useMemo(() => {
-    const keys = ['moving', 'stopped', 'idle_engine', 'no_signal'] as const;
-    return keys
-      .map((k) => ({ name: FLEET_BUCKET_FA[k] || k, key: k, value: Number(fleetCounts[k]) || 0 }))
-      .filter((x) => x.value > 0);
+    const stoppedAll = fleetStoppedCombined(fleetCounts as FleetClassCounts);
+    const items = [
+      { name: FLEET_BUCKET_FA.moving, key: 'moving', value: Number(fleetCounts.moving) || 0 },
+      { name: FLEET_BUCKET_FA.stopped, key: 'stopped_all', value: stoppedAll },
+      { name: FLEET_BUCKET_FA.no_signal, key: 'no_signal', value: Number(fleetCounts.no_signal) || 0 },
+    ];
+    return items.filter((x) => x.value > 0);
   }, [fleetCounts]);
 
   const derivedCountsByClass = useMemo(() => {
@@ -436,24 +444,6 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
     return { vehicle, trailer };
   }, [fleetCountsByClass, fleetVehicles]);
 
-  const fleetTotal = Number(fleetCounts.total) || fleetVehicles.length || 0;
-  const fleetPct = (n: number) => {
-    if (!fleetTotal) return 0;
-    return Math.round((n / fleetTotal) * 1000) / 10;
-  };
-
-  const fleetLocationCounts = useMemo(() => {
-    let hq = 0;
-    let enRoute = 0;
-    let other = 0;
-    for (const v of fleetVehicles) {
-      if (v.statusBucket === 'moving') enRoute += 1;
-      else if (isHqHubZone(v.nearestZoneName) || isHqHubZone(v.lastEventDesc)) hq += 1;
-      else other += 1;
-    }
-    return { hq, enRoute, other };
-  }, [fleetVehicles]);
-
   const rowFleetClass = (v: FleetVehicleRow) =>
     v.fleetClass === 'trailer' || /^T\d/i.test(String(v.vehicleCode || ''))
       ? 'trailer'
@@ -469,26 +459,37 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
     let list = fleetVehicles;
     if (cls) list = list.filter((v) => rowFleetClass(v) === cls);
     if (bucket === 'all' || bucket === 'total') return list;
-    if (bucket === 'location_hq') {
-      return list.filter(
-        (v) =>
-          v.statusBucket !== 'moving' &&
-          (isHqHubZone(v.nearestZoneName) || isHqHubZone(v.lastEventDesc))
-      );
+    if (bucket === 'stopped_off') {
+      return list.filter((v) => v.statusBucket === 'stopped');
     }
-    if (bucket === 'location_en_route') {
-      return list.filter((v) => v.statusBucket === 'moving');
-    }
-    if (bucket === 'location_other') {
+    if (bucket === 'stopped') {
       return list.filter(
-        (v) =>
-          v.statusBucket !== 'moving' &&
-          !isHqHubZone(v.nearestZoneName) &&
-          !isHqHubZone(v.lastEventDesc)
+        (v) => v.statusBucket === 'stopped' || v.statusBucket === 'idle_engine'
       );
     }
     return list.filter((v) => v.statusBucket === bucket);
   }, [fleetDialogBucket, fleetVehicles]);
+
+  const fleetDialogStoppedPick = useMemo(() => {
+    if (!fleetDialogBucket) return null;
+    const [clsMaybe, rest] = fleetDialogBucket.includes(':')
+      ? (fleetDialogBucket.split(':') as [string, string])
+      : [null, fleetDialogBucket];
+    if (rest !== 'stopped') return null;
+    if (clsMaybe === 'trailer') return null;
+    if (clsMaybe === 'vehicle') {
+      return {
+        cls: 'vehicle' as const,
+        idle: derivedCountsByClass.vehicle?.idle_engine ?? 0,
+        off: derivedCountsByClass.vehicle?.stopped ?? 0,
+      };
+    }
+    return {
+      cls: 'all' as const,
+      idle: Number(fleetCounts.idle_engine) || 0,
+      off: Number(fleetCounts.stopped) || 0,
+    };
+  }, [fleetDialogBucket, derivedCountsByClass, fleetCounts]);
 
   const odometerFleetSummary = useMemo(
     () => odometerStatsFromVehicles(fleetVehicles.filter((v) => v.odometer != null)),
@@ -1018,7 +1019,6 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
                 <th className="p-2 border">جمع</th>
                 <th className="p-2 border">در حال حرکت</th>
                 <th className="p-2 border">متوقف</th>
-                <th className="p-2 border">موتور روشن</th>
                 <th className="p-2 border">بدون سیگنال</th>
               </tr>
             </thead>
@@ -1035,8 +1035,7 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
                     [
                       ['all', c?.total ?? 0],
                       ['moving', c?.moving ?? 0],
-                      ['stopped', c?.stopped ?? 0],
-                      ['idle_engine', cls === 'trailer' ? null : c?.idle_engine ?? 0],
+                      ['stopped', fleetStoppedCombined(c)],
                       ['no_signal', c?.no_signal ?? 0],
                     ] as const
                   ).map(([k, n]) => (
@@ -1058,10 +1057,25 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
               ))}
               <tr className="bg-sky-50 font-medium">
                 <td className="p-2 border text-right">جمع کل</td>
-                {(['total', 'moving', 'stopped', 'idle_engine', 'no_signal'] as const).map((k) => (
+                {(
+                  [
+                    ['total', fleetCounts.total ?? 0, 'moving'],
+                    ['moving', fleetCounts.moving ?? 0, 'moving'],
+                    ['stopped', fleetStoppedCombined(fleetCounts as FleetClassCounts), 'all:stopped'],
+                    ['no_signal', fleetCounts.no_signal ?? 0, 'no_signal'],
+                  ] as const
+                ).map(([k, n, dialogKey]) => (
                   <td key={k} className="p-2 border tabular-nums">
-                    <button type="button" className="hover:underline" onClick={() => setFleetDialogBucket(k === 'total' ? 'moving' : k)}>
-                      {fmtEn(fleetCounts[k] ?? 0, 0)}
+                    <button
+                      type="button"
+                      className="hover:underline"
+                      onClick={() =>
+                        setFleetDialogBucket(
+                          k === 'total' ? 'moving' : dialogKey === 'all:stopped' ? 'all:stopped' : dialogKey
+                        )
+                      }
+                    >
+                      {fmtEn(n, 0)}
                     </button>
                   </td>
                 ))}
@@ -1069,15 +1083,11 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             </tbody>
           </table>
           <p className="text-[10px] text-slate-500 px-2 py-1">
-            روشن/خاموش: سرعت {'>'} ۱۴ = در حرکت؛ توقف با ولتاژ ai2/io66 ≥ ۲۷ = موتور روشن؛ {'<'} ۲۶٫۵ =
-            خاموش. تریلی‌های T فقط حرکت/توقف. روی عدد کلیک کنید تا لیست همان دسته باز شود.
+            متوقف = روشن + خاموش (روی عدد متوقف خودرو بزنید تا تفکیک شود). تریلی فقط یک لیست متوقف.
+            ولتاژ ai2/io66 در لیست متوقف‌ها نمایش داده می‌شود.
           </p>
         </div>
-        <p className="text-[10px] text-slate-500 -mt-1">
-          ردیف بالا: وضعیت حرکت (موتور/سرعت). ردیف پایین: تقسیم موقعیت — هر خودرو دقیقاً یکی از در
-          مسیر / ستاد / خارج ستاد (جمع = {fmtEn(fleetTotal, 0)}). کارت FMS جدا از King است.
-        </p>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
           <button
             type="button"
             onClick={() => setFmsDialogOpen(true)}
@@ -1097,35 +1107,6 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
                 : ''}
             </div>
           </button>
-          {(
-            [
-              ['location_en_route', fleetLocationCounts.enRoute],
-              ['location_hq', fleetLocationCounts.hq],
-              ['location_other', fleetLocationCounts.other],
-            ] as const
-          ).map(([k, n]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setFleetDialogBucket(k)}
-              className="text-right rounded-lg border border-sky-200 bg-sky-50/40 p-3 hover:bg-sky-50 transition"
-            >
-              <div className="text-xs text-sky-900">{FLEET_BUCKET_FA[k]}</div>
-              <div className="text-xl font-bold text-slate-900 tabular-nums">
-                {fmtEn(n, 0)}{' '}
-                <span className="text-sm font-semibold text-slate-500">
-                  ({fmtEn(fleetPct(n), 1)}%)
-                </span>
-              </div>
-              <div className="text-[10px] text-slate-500 mt-1">
-                {k === 'location_hq'
-                    ? 'متوقف داخل حصار ستاد/انبار (بدون حرکت)'
-                  : k === 'location_en_route'
-                    ? 'همان «در حال حرکت» — سرعت بالای ۵'
-                    : 'متوقف خارج حصارهای ستاد (مشتری، جاده، شهر، …)'}
-              </div>
-            </button>
-          ))}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2 min-h-[380px]">
@@ -1251,18 +1232,67 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b font-bold text-slate-800">
-              {(() => {
-                const raw = fleetDialogBucket || '';
-                const [a, b] = raw.includes(':') ? raw.split(':') : [null, raw];
-                const cls = a === 'trailer' ? 'تریلی · ' : a === 'vehicle' ? 'خودرو · ' : '';
-                const key = b || raw;
-                const name =
-                  key === 'all' ? 'همه' : FLEET_BUCKET_FA[key] || key;
-                return `${cls}${name}`;
-              })()}
+              {fleetDialogStoppedPick
+                ? `${
+                    fleetDialogStoppedPick.cls === 'vehicle'
+                      ? 'خودرو · '
+                      : fleetDialogStoppedPick.cls === 'all'
+                        ? 'جمع کل · '
+                        : ''
+                  }${FLEET_BUCKET_FA.stopped}`
+                : (() => {
+                    const raw = fleetDialogBucket || '';
+                    const [a, b] = raw.includes(':') ? raw.split(':') : [null, raw];
+                    const cls =
+                      a === 'trailer' ? 'تریلی · ' : a === 'vehicle' ? 'خودرو · ' : a === 'all' ? 'جمع کل · ' : '';
+                    const key = b || raw;
+                    const name = key === 'all' ? 'همه' : FLEET_BUCKET_FA[key] || key;
+                    return `${cls}${name}`;
+                  })()}
             </div>
             <div className="overflow-y-auto p-3 space-y-2">
-              {fleetDialogList.map((v) => (
+              {fleetDialogStoppedPick ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    className="border-2 border-amber-200 rounded-lg p-4 text-right hover:bg-amber-50"
+                    onClick={() =>
+                      setFleetDialogBucket(
+                        fleetDialogStoppedPick.cls === 'vehicle' ? 'vehicle:idle_engine' : 'idle_engine'
+                      )
+                    }
+                  >
+                    <div className="font-semibold text-amber-950">{FLEET_BUCKET_FA.idle_engine}</div>
+                    <div className="text-2xl font-bold tabular-nums mt-1">
+                      {fmtEn(fleetDialogStoppedPick.idle, 0)}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="border-2 border-slate-200 rounded-lg p-4 text-right hover:bg-slate-50"
+                    onClick={() =>
+                      setFleetDialogBucket(
+                        fleetDialogStoppedPick.cls === 'vehicle' ? 'vehicle:stopped_off' : 'stopped_off'
+                      )
+                    }
+                  >
+                    <div className="font-semibold text-slate-800">{FLEET_BUCKET_FA.stopped_off}</div>
+                    <div className="text-2xl font-bold tabular-nums mt-1">
+                      {fmtEn(fleetDialogStoppedPick.off, 0)}
+                    </div>
+                  </button>
+                </div>
+              ) : null}
+              {!fleetDialogStoppedPick &&
+                fleetDialogList.map((v) => {
+                  const raw = fleetDialogBucket || '';
+                  const stoppedList =
+                    raw.includes('stopped') ||
+                    raw.includes('idle_engine') ||
+                    raw.includes('stopped_off') ||
+                    v.statusBucket === 'stopped' ||
+                    v.statusBucket === 'idle_engine';
+                  return (
                 <button
                   key={`${v.vehicleCode}-${v.imei || v.plateNumber || ''}`}
                   type="button"
@@ -1287,10 +1317,17 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
                       <div>—</div>
                     ) : null}
                     {v.speed != null ? <div>سرعت: {v.speed} km/h</div> : null}
+                    {v.statusLabel ? <div>{v.statusLabel}</div> : null}
+                    {stoppedList && v.supplyVoltage != null ? (
+                      <div>ولتاژ (ai2/io66): {roundNum(v.supplyVoltage, 1)} V</div>
+                    ) : stoppedList && v.supplyVoltage == null ? (
+                      <div>ولتاژ: ندارد</div>
+                    ) : null}
                   </div>
                 </button>
-              ))}
-              {!fleetDialogList.length && (
+                  );
+                })}
+              {!fleetDialogStoppedPick && !fleetDialogList.length && (
                 <div className="text-center text-slate-500 text-sm py-6">موردی نیست</div>
               )}
             </div>

@@ -1733,6 +1733,8 @@ async function getFleetSnapshot(req, res) {
         lng: live?.lng ?? null,
         speed: live?.speed ?? null,
         engineRpm: trailer ? null : (live?.engineRpm ?? live?.canTaho ?? null),
+        supplyVoltage: trailer ? null : (live?.supplyVoltage ?? null),
+        engineOn: trailer ? null : (live?.engineOn ?? null),
         odometer: live?.odometer ?? null,
         odometerSourceLabel: live?.odometerSourceLabel || null,
         nearestZoneName: live?.nearestZoneName || null,
