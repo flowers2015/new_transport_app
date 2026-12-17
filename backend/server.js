@@ -184,6 +184,7 @@ app.use('/api/v1/integrations', integrationRoutes);
 app.use('/api/v1/gps-resources', require('./routes/gpsResourceRoutes'));
 app.use('/api/v1/gps-finance', require('./routes/gpsFinanceRoutes'));
 app.use('/api/v1/gps-live', require('./routes/gpsLiveRoutes'));
+app.use('/api/v1/gps-tour-analytics', require('./routes/gpsTourAnalyticsRoutes'));
 app.use('/api/v1/dashboard-share', require('./routes/dashboardShareRoutes'));
 app.use('/api/v1/hr', require('./routes/hrRoutes'));
 

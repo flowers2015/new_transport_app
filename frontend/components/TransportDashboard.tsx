@@ -13,6 +13,7 @@ import OpenFreightToursTab from './OpenFreightToursTab';
 import HeavyFleetPerformanceTab from './HeavyFleetPerformanceTab';
 import FreightOpsDashboardTab from './FreightOpsDashboardTab';
 import HrResourcesDashboardTab from './HrResourcesDashboardTab';
+import GpsTourAnalyticsDashboardTab from './GpsTourAnalyticsDashboardTab';
 
 type DashTab =
   | 'daily'
@@ -24,7 +25,8 @@ type DashTab =
   | 'gpsLive'
   | 'openTours'
   | 'heavyFleet'
-  | 'hrResources';
+  | 'hrResources'
+  | 'gpsTourExplore';
 
 /** تب‌های آمار قدیمی — فقط UI؛ برای برگرداندن به true کنید */
 const SHOW_LEGACY_STAT_TABS = false;
@@ -1236,6 +1238,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
             'heavyFleet',
             'openTours',
             'gpsLive',
+            'gpsTourExplore',
             'performance',
             'daily',
             'lines',
@@ -1625,6 +1628,18 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         }`}
                     >
                         داشبورد لحظه‌ای GPS
+                    </button>
+                    )}
+                    {tabOn('gpsTourExplore') && (
+                    <button
+                        onClick={() => handleTabChange('gpsTourExplore')}
+                        className={`flex-1 min-w-[130px] px-4 py-4 text-sm font-semibold transition-colors ${
+                            activeTab === 'gpsTourExplore'
+                                ? 'border-b-2 border-violet-600 text-violet-700 bg-violet-50'
+                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        کاوش تور GPS
                     </button>
                     )}
                     {tabOn('performance') && (
@@ -2504,6 +2519,10 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     )}
 
                     {/* Tab 5: Performance Index */}
+                    {activeTab === 'gpsTourExplore' && loadedTabs.has('gpsTourExplore') && (
+                        <GpsTourAnalyticsDashboardTab />
+                    )}
+
                     {activeTab === 'performance' && loadedTabs.has('performance') && (
                         <div className="space-y-4">
                             <PerformanceIndexTab />
