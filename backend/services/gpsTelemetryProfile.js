@@ -358,19 +358,102 @@ function isTrailerFridgeVehicleCode(vehicleCode) {
   return /^T\d/i.test(String(vehicleCode || '').trim());
 }
 
-function extractFridgeTemperature(params, opts = {}) {
+/** پارامترهای King: params + کلیدهای io* روی خود آبجکت موقعیت */
+function kingLocationParams(loc) {
+  if (!loc || typeof loc !== 'object') return {};
+  let base =
+    loc.params && typeof loc.params === 'object' ? { ...loc.params } : {};
+  if (typeof loc.params === 'string' && loc.params.trim()) {
+    try {
+      const parsed = JSON.parse(loc.params);
+      if (parsed && typeof parsed === 'object') base = { ...base, ...parsed };
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  for (const [k, v] of Object.entries(loc)) {
+    if (v === undefined || v === null || v === '') continue;
+    if (/^io\d+$/i.test(k)) {
+      const lk = k.toLowerCase();
+      if (base[lk] == null && base[k] == null) base[lk] = v;
+    }
+    if (/^temp\d*$/i.test(k) && base[k.toLowerCase()] == null) {
+      base[k.toLowerCase()] = v;
+    }
+  }
+  return base;
+}
+
+function pickParamValue(params, keys) {
   if (!params || typeof params !== 'object') return null;
-  const trailer = opts.trailerFridge ?? isTrailerFridgeVehicleCode(opts.vehicleCode);
-  const keys = trailer
-    ? ['io26', 'temp1', 'io72', 'io25']
-    : ['temp1', 'io72', 'io26'];
   for (const key of keys) {
-    const v = safeFloat(params[key]);
-    if (v == null) continue;
-    if (v > 80 || v < -80) continue;
-    return round1(v);
+    const raw = params[key];
+    if (raw !== undefined && raw !== null && raw !== '') return raw;
+  }
+  const byLower = new Map();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '') continue;
+    byLower.set(String(k).toLowerCase(), v);
+  }
+  for (const key of keys) {
+    const raw = byLower.get(String(key).toLowerCase());
+    if (raw !== undefined && raw !== null && raw !== '') return raw;
+  }
+  for (const [k, v] of byLower) {
+    if (/^io26$/i.test(k)) return v;
   }
   return null;
+}
+
+function fridgeTempPlausible(c) {
+  return c >= -40 && c <= 25;
+}
+
+/** یخچال بدون سنسور (مثلاً T168): io26 ثابت ~۱۱ و io104/106/108/86 = 3000 */
+function trailerFridgeSensorAbsent(params) {
+  if (!params || typeof params !== 'object') return true;
+  const io26 = safeFloat(pickParamValue(params, ['io26']));
+  if (io26 == null) return true;
+  const sentinel3000 = ['io104', 'io106', 'io108', 'io86'].filter((k) => {
+    const v = pickParamValue(params, [k]);
+    return v != null && String(v).trim() === '3000';
+  }).length;
+  if (sentinel3000 >= 2 && io26 > 0 && io26 <= 20) return true;
+  return false;
+}
+
+/** فقط Teltonika io26 — مقدار خام King همیشه ÷۱۰۰ (۶۱۰→۶٫۱، −۳۳→−۰٫۳۳) */
+function decodeIo26FridgeCelsius(raw) {
+  const v0 = safeFloat(raw);
+  if (v0 == null) return null;
+  const c = round1(v0 / 100);
+  return fridgeTempPlausible(c) ? c : null;
+}
+
+function resolveTrailerFridgeReading(params, vehicleCode) {
+  const trailer = isTrailerFridgeVehicleCode(vehicleCode);
+  if (!trailer) {
+    return { temp1: extractFridgeTemperature(params, { vehicleCode }), fridgeSensorAbsent: false };
+  }
+  if (trailerFridgeSensorAbsent(params)) {
+    return { temp1: null, fridgeSensorAbsent: true };
+  }
+  const raw = pickParamValue(params, ['io26']);
+  return {
+    temp1: decodeIo26FridgeCelsius(raw),
+    fridgeSensorAbsent: false,
+  };
+}
+
+function extractFridgeTemperature(params, opts = {}) {
+  const trailer = opts.trailerFridge ?? isTrailerFridgeVehicleCode(opts.vehicleCode);
+  if (trailer) {
+    return resolveTrailerFridgeReading(params, opts.vehicleCode).temp1;
+  }
+  const raw = pickParamValue(params, ['temp1', 'io72']);
+  const v0 = safeFloat(raw);
+  if (v0 == null || v0 > 80 || v0 < -80) return null;
+  return round1(v0);
 }
 
 function modelCapabilities(gpsModelName) {
@@ -414,4 +497,8 @@ module.exports = {
   resolveFleetRangeScope,
   extractFridgeTemperature,
   isTrailerFridgeVehicleCode,
+  kingLocationParams,
+  trailerFridgeSensorAbsent,
+  decodeIo26FridgeCelsius,
+  resolveTrailerFridgeReading,
 };

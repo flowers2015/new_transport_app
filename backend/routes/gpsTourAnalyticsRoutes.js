@@ -21,6 +21,10 @@ const READ_ROLES = [
   'حسابرس',
   'finance',
   'central_finance',
+  'inspector',
+  'بازرسی',
+  'viewer',
+  'بیننده',
 ];
 
 const exploreRead = [

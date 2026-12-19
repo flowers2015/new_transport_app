@@ -724,6 +724,20 @@ const App: React.FC = () => {
                 return <FreightHistoryContainer currentUser={currentUser} />;
             case View.TransportDashboard:
                 console.log('[App] Render view:', View.TransportDashboard);
+                if (
+                    !hasAccess([
+                        UserRole.Admin,
+                        UserRole.TransportationUser,
+                        UserRole.Transportation_Personal_Vehicle_User,
+                        UserRole.Inspection,
+                    ])
+                ) {
+                    return (
+                        <div className="p-8 text-center text-red-600">
+                            دسترسی به داشبورد ترابری ندارید.
+                        </div>
+                    );
+                }
                 return <TransportDashboardContainer currentUser={currentUser} />;
             case View.DashboardShareAdmin:
                 if (!currentUser) return <div>لطفاً ابتدا وارد شوید</div>;

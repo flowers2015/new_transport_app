@@ -9,6 +9,7 @@ type LiveGps = {
   speed?: number | null;
   statusLabel?: string;
   temp1?: number | null;
+  fridgeSensorAbsent?: boolean;
   fridgeAlert?: boolean;
   lat?: number | null;
   lng?: number | null;
@@ -147,7 +148,7 @@ const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTour
             ? n.warehouseGps
             : r.warehouseGps,
         gpsTour: n.gpsTour ? { ...r.gpsTour, ...n.gpsTour } : r.gpsTour,
-        liveGps: n.liveGps || r.liveGps,
+        liveGps: n.liveGps ? { ...(r.liveGps || {}), ...n.liveGps } : r.liveGps,
         tourJudge: n.tourJudge ?? r.tourJudge,
         departureAlert:
           n.departureAlert !== undefined && n.departureAlert !== null
@@ -919,12 +920,14 @@ const OpenFreightToursTab: React.FC = () => {
                   )}
                 </td>
                 <td className="p-2 border-l tabular-nums">
-                  {r.liveGps?.temp1 != null ? (
+                  {r.liveGps?.fridgeSensorAbsent ? (
+                    <span className="text-slate-500">ندارد</span>
+                  ) : r.liveGps?.temp1 != null ? (
                     <span className={r.liveGps.fridgeAlert ? 'text-violet-800 font-bold' : ''}>
                       {fmtEn(r.liveGps.temp1, 1)}
                     </span>
                   ) : (
-                    <span className="text-slate-400">ندارد</span>
+                    <span className="text-slate-400">—</span>
                   )}
                 </td>
                 <td className="p-2 border-l max-w-[140px]">
@@ -1119,7 +1122,12 @@ const OpenFreightToursTab: React.FC = () => {
                     <div className="tabular-nums">سرعت {fmtEn(dialog.row.liveGps?.speed, 0)} km/h</div>
                     <div>حصار: {dialog.row.liveGps?.nearestZone || '—'}</div>
                     <div className="tabular-nums">
-                      یخچال: {fmtEn(dialog.row.liveGps?.temp1, 1)}
+                      یخچال:{' '}
+                      {dialog.row.liveGps?.fridgeSensorAbsent
+                        ? 'ندارد'
+                        : dialog.row.liveGps?.temp1 != null
+                          ? fmtEn(dialog.row.liveGps.temp1, 1)
+                          : '—'}
                     </div>
                   </div>
                 </div>

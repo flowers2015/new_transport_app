@@ -19,6 +19,8 @@ const {
   MOTION_SPEED_MOVING_MIN,
   extractFridgeTemperature,
   isTrailerFridgeVehicleCode,
+  kingLocationParams,
+  resolveTrailerFridgeReading,
 } = require('../services/gpsTelemetryProfile');
 const {
   normalizeFreightAnnouncementStatus,
@@ -1502,29 +1504,30 @@ async function fetchGpsOnlyOpenRows(vehicleCodesWithAnn) {
 }
 
 async function fridgeTempFromKing(code, primaryImei, primaryParams, imeiByCode) {
-  let temp1 = extractFridgeTemperature(primaryParams, { vehicleCode: code });
   const tCode = isTrailerFridgeVehicleCode(code)
     ? String(code).trim()
     : `T${normalizeVehicleCode(code).replace(/^T/i, '')}`;
-  if (!isTrailerFridgeVehicleCode(code)) {
+  let trailerParams = null;
+  if (isTrailerFridgeVehicleCode(code)) {
+    trailerParams = primaryParams;
+  } else {
     const tImei = lookupImei(imeiByCode, tCode);
-    if (tImei && String(tImei) !== String(primaryImei)) {
+    if (tImei) {
       try {
         const tMap = await getLocations(tImei);
         if (tMap && !tMap.error) {
           const tLoc = tMap[tImei] || tMap[String(tImei)];
-          if (tLoc) {
-            const tParams = tLoc.params && typeof tLoc.params === 'object' ? tLoc.params : tLoc;
-            const fromTrailer = extractFridgeTemperature(tParams, { vehicleCode: tCode });
-            if (fromTrailer != null) temp1 = fromTrailer;
-          }
+          if (tLoc) trailerParams = kingLocationParams(tLoc);
         }
       } catch (_) {
         /* skip */
       }
     }
   }
-  return temp1;
+  if (trailerParams) {
+    return resolveTrailerFridgeReading(trailerParams, tCode);
+  }
+  return { temp1: null, fridgeSensorAbsent: false };
 }
 
 async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
@@ -1534,8 +1537,21 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
   ];
 
   const liveByCode = new Map();
-  for (const code of codes) {
-    const imei = lookupImei(imeiByCode, code);
+  const fetchCodes = [
+    ...new Set(
+      codes.flatMap((c) => {
+        const list = [String(c)];
+        if (isTrailerFridgeVehicleCode(c)) list.push(normalizeVehicleCode(c));
+        else list.push(`T${normalizeVehicleCode(c).replace(/^T/i, '')}`);
+        return list.filter(Boolean);
+      })
+    ),
+  ];
+  for (const code of fetchCodes) {
+    let imei = lookupImei(imeiByCode, code);
+    if (!imei && isTrailerFridgeVehicleCode(code)) {
+      imei = lookupImei(imeiByCode, code.replace(/^T/i, ''));
+    }
     if (!imei) continue;
     try {
       const locMap = await getLocations(imei);
@@ -1543,11 +1559,13 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
       const loc = locMap[imei] || locMap[String(imei)];
       if (!loc) continue;
       const zone = loc.nearest_zone_name || loc.nearest_zone || null;
-      const params = loc.params && typeof loc.params === 'object' ? loc.params : loc;
+      const params = kingLocationParams(loc);
       const model = lookupModel(modelByCode, code);
       const kingSpeed = safeFloat(loc.speed) ?? 0;
       const speed = extractLiveSpeed(params, kingSpeed, model).value ?? kingSpeed;
-      const temp1 = await fridgeTempFromKing(code, imei, params, imeiByCode);
+      const fridge = await fridgeTempFromKing(code, imei, params, imeiByCode);
+      const temp1 = fridge.temp1;
+      const fridgeSensorAbsent = Boolean(fridge.fridgeSensorAbsent);
       const lat = safeFloat(loc.lat ?? loc.latitude);
       const lng = safeFloat(loc.lng ?? loc.lon ?? loc.longitude);
       const odoNow = extractOdometerReading(params, model).value;
@@ -1564,7 +1582,10 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
         isStaffCampusName(zone) ||
         isHqReturnOrWorkshop(zone) ||
         (lat != null && lng != null && (isStaffCampusCoords(lat, lng) || isHqCoords(lat, lng)));
-      liveByCode.set(code, {
+      const storeKey = isTrailerFridgeVehicleCode(code)
+        ? normalizeVehicleCode(code)
+        : normalizeVehicleCode(code);
+      const bundle = {
         nearestZone: zone,
         atStaffDepot,
         speed,
@@ -1575,9 +1596,21 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
         lat,
         lng,
         temp1,
+        fridgeSensorAbsent,
         odoCanNow: odoNow != null ? Math.round(odoNow * 10) / 10 : null,
-        fridgeAlert: temp1 != null && temp1 < -2,
-      });
+        fridgeAlert: !fridgeSensorAbsent && temp1 != null && temp1 < -2,
+      };
+      for (const alias of vehicleCodeAliases(code)) {
+        const prev = liveByCode.get(alias);
+        if (
+          !prev ||
+          (bundle.temp1 != null && prev.temp1 == null) ||
+          (bundle.fridgeSensorAbsent && !prev.fridgeSensorAbsent)
+        ) {
+          liveByCode.set(alias, bundle);
+        }
+      }
+      liveByCode.set(storeKey, bundle);
     } catch (_) {
       /* skip */
     }
@@ -1585,7 +1618,15 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
 
   for (const it of items) {
     const code = it.vehicleCode ? String(it.vehicleCode) : null;
-    const live = code ? liveByCode.get(code) : null;
+    let live = code ? liveByCode.get(code) : null;
+    if (!live && code) {
+      for (const a of vehicleCodeAliases(code)) {
+        if (liveByCode.has(a)) {
+          live = liveByCode.get(a);
+          break;
+        }
+      }
+    }
     it.liveGps = live || null;
     applyKmSinceTourStart(it);
   }

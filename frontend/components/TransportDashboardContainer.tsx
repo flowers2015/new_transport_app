@@ -1,11 +1,25 @@
 import React, { useState, useEffect } from 'react';
-import { User, FreightLineType } from '../types';
+import { User, FreightLineType, UserRole } from '../types';
 import TransportDashboard from './TransportDashboard';
 import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import { gregorianToJalali, jalaliToGregorian } from '../utils/jalali';
 
 /** هم‌تراز با TransportDashboard.tsx — مخفی‌کردن تب‌های آمار قدیمی (فقط UI) */
 const SHOW_LEGACY_STAT_TABS = false;
+
+/** تب‌های داشبورد ترابری برای نقش بازرسی */
+const INSPECTION_TRANSPORT_DASH_TABS = ['openTours', 'gpsLive', 'gpsTourExplore'] as const;
+
+function allowedTabsForUser(
+    currentUser: User,
+    shareTabs: string[] | null | undefined
+): string[] | null {
+    if (shareTabs?.length) return shareTabs;
+    if (currentUser.role === UserRole.Inspection) {
+        return [...INSPECTION_TRANSPORT_DASH_TABS];
+    }
+    return null;
+}
 
 interface TransportDashboardContainerProps {
     currentUser: User;
@@ -204,8 +218,9 @@ interface AssignmentStatisticsResponse {
 const TransportDashboardContainer: React.FC<TransportDashboardContainerProps> = ({
     currentUser,
     shareMode = false,
-    allowedTabs = null,
+    allowedTabs: allowedTabsProp = null,
 }) => {
+    const allowedTabs = allowedTabsProp ?? allowedTabsForUser(currentUser, null);
     // Statistics for each line separately
     const [iceCreamStats, setIceCreamStats] = useState<StatisticsData[]>([]);
     const [dairyStats, setDairyStats] = useState<StatisticsData[]>([]);
