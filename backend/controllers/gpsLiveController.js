@@ -1730,7 +1730,6 @@ async function getFleetSnapshot(req, res) {
               lng: live.lng,
               nearestZoneName: live.nearestZoneName,
               nearestZoneDistance: live.nearestZoneDistance,
-              lastEventDesc: live.lastEventDesc,
             })
           : 'interurban',
         statusBucket: bucket,

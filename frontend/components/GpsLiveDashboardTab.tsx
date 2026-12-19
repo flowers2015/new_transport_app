@@ -265,7 +265,7 @@ function fleetEmptyCounts(): FleetClassCounts {
 
 function vehicleRangeScope(v: FleetVehicleRow): FleetRangeScope {
   if (v.rangeScope === 'urban' || v.rangeScope === 'interurban') return v.rangeScope;
-  if (isHqHubZone(v.nearestZoneName) || isHqHubZone(v.lastEventDesc)) return 'urban';
+  if (isHqHubZone(v.nearestZoneName)) return 'urban';
   const z = String(v.nearestZoneName || '').trim();
   if (z && z !== 'ندارد') return 'interurban';
   return 'interurban';
@@ -1189,7 +1189,7 @@ const GpsLiveDashboardTab: React.FC<GpsLiveDashboardTabProps> = ({
             </tbody>
           </table>
           <p className="text-[10px] text-slate-500 px-2 py-1">
-            محدوده شهری = داخل/نزدیک حصارهای ستاد و مجتمع؛ برون‌شهری = دور از ستاد و نزدیک حصار دیگر.
+            محدوده شهری = داخل/نزدیک حصارهای ستاد و مجتمع؛ برون‌شهری = نزدیک‌ترین حصار خارج از ستاد (بدون اتکا به آخرین رویداد).
             متوقف = روشن + خاموش. ولتاژ در لیست متوقف‌ها.
           </p>
         </div>

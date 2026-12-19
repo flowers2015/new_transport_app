@@ -1,9 +1,11 @@
 /** کاتالوگ تب‌های قابل اشتراک داشبورد ترابری — تب جدید را فقط اینجا اضافه کنید */
 const DASHBOARD_SHARE_TABS = [
+  { id: 'hrResources', label: 'منابع انسانی (HR)', defaultOn: false },
   { id: 'freightOps', label: 'تخصیص و کرایه', defaultOn: true },
   { id: 'heavyFleet', label: 'عملکرد ترابری سنگین', defaultOn: true },
   { id: 'openTours', label: 'تورهای باز', defaultOn: true },
   { id: 'gpsLive', label: 'داشبورد لحظه‌ای GPS', defaultOn: true },
+  { id: 'gpsTourExplore', label: 'کاوش تور GPS', defaultOn: false },
   { id: 'performance', label: 'شاخص عملکرد', defaultOn: false },
   { id: 'daily', label: 'آمار روزانه', defaultOn: false },
   { id: 'lines', label: 'آمار تخصیص', defaultOn: false },

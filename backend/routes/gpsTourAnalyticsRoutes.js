@@ -1,5 +1,9 @@
 const express = require('express');
 const { authenticateToken, authorizeRole } = require('../middleware/authMiddleware');
+const {
+  authenticateTokenOrDashboardShare,
+  authorizeRoleOrShare,
+} = require('../middleware/dashboardShareAuth');
 const { listTours, getTourById } = require('../controllers/gpsTourAnalyticsController');
 
 const router = express.Router();
@@ -19,7 +23,12 @@ const READ_ROLES = [
   'central_finance',
 ];
 
-router.get('/tours', authenticateToken, authorizeRole(READ_ROLES), listTours);
-router.get('/tours/:id', authenticateToken, authorizeRole(READ_ROLES), getTourById);
+const exploreRead = [
+  authenticateTokenOrDashboardShare(['gpsTourExplore']),
+  authorizeRoleOrShare(READ_ROLES),
+];
+
+router.get('/tours', ...exploreRead, listTours);
+router.get('/tours/:id', ...exploreRead, getTourById);
 
 module.exports = router;

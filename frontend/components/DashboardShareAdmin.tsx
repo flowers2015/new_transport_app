@@ -150,6 +150,10 @@ const DashboardShareAdmin: React.FC = () => {
 
       <div className="bg-white rounded-xl shadow p-5">
         <h3 className="font-semibold text-slate-800 mb-3">تب‌های قابل نمایش</h3>
+        <p className="text-xs text-slate-500 mb-3">
+          هر تب جدید داشبورد ترابری خودکار اینجا ظاهر می‌شود؛ برای FMS تیک بزنید و «ذخیره تب‌ها» یا توکن جدید
+          بزنید.
+        </p>
         <div className="grid sm:grid-cols-2 gap-2">
           {catalog.map((t) => (
             <label key={t.id} className="flex items-center gap-2 text-sm text-slate-700 border rounded-md px-3 py-2">

@@ -333,7 +333,6 @@ function resolveFleetRangeScope(opts = {}) {
   const zone = String(zoneRaw || '').trim();
   const hasZone = zone && zone !== 'ندارد';
   const dist = safeFloat(opts.nearestZoneDistance);
-  const lastEv = String(opts.lastEventDesc || '').trim();
 
   if (lat != null && lng != null && isNearStaffFenceByCoords(lat, lng)) {
     return 'urban';
@@ -341,10 +340,6 @@ function resolveFleetRangeScope(opts = {}) {
 
   if (hasZone && isStaffCampusName(zone)) {
     if (dist == null || dist <= STAFF_FENCE_NEAR_METERS) return 'urban';
-  }
-
-  if (lastEv && lastEv !== 'ندارد' && isStaffCampusName(lastEv)) {
-    return 'urban';
   }
 
   if (hasZone && !isStaffCampusName(zone)) {
@@ -356,6 +351,26 @@ function resolveFleetRangeScope(opts = {}) {
   }
 
   return 'interurban';
+}
+
+/** دمای یخچال تریلی (کد منابع GPS با T…) — Teltonika: io26 */
+function isTrailerFridgeVehicleCode(vehicleCode) {
+  return /^T\d/i.test(String(vehicleCode || '').trim());
+}
+
+function extractFridgeTemperature(params, opts = {}) {
+  if (!params || typeof params !== 'object') return null;
+  const trailer = opts.trailerFridge ?? isTrailerFridgeVehicleCode(opts.vehicleCode);
+  const keys = trailer
+    ? ['io26', 'temp1', 'io72', 'io25']
+    : ['temp1', 'io72', 'io26'];
+  for (const key of keys) {
+    const v = safeFloat(params[key]);
+    if (v == null) continue;
+    if (v > 80 || v < -80) continue;
+    return round1(v);
+  }
+  return null;
 }
 
 function modelCapabilities(gpsModelName) {
@@ -397,4 +412,6 @@ module.exports = {
   extractTankLevel,
   modelCapabilities,
   resolveFleetRangeScope,
+  extractFridgeTemperature,
+  isTrailerFridgeVehicleCode,
 };

@@ -6,6 +6,10 @@ const path = require('path');
 const fs = require('fs');
 const { authenticateToken, authorizeRole } = require('../middleware/authMiddleware');
 const {
+  authenticateTokenOrDashboardShare,
+  authorizeRoleOrShare,
+} = require('../middleware/dashboardShareAuth');
+const {
   HR_VIEW_ROLES,
   importHrFromExcel,
   getMeta,
@@ -41,12 +45,17 @@ const upload = multer({
   },
 });
 
-router.get('/meta', authenticateToken, authorizeRole(HR_VIEW_ROLES), getMeta);
-router.get('/dashboard/stats', authenticateToken, authorizeRole(HR_VIEW_ROLES), getDashboardStats);
-router.get('/dashboard/month-events', authenticateToken, authorizeRole(HR_VIEW_ROLES), getMonthEvents);
-router.get('/dashboard/month-events-both', authenticateToken, authorizeRole(HR_VIEW_ROLES), getMonthEventsBoth);
-router.get('/dashboard/active-facet', authenticateToken, authorizeRole(HR_VIEW_ROLES), getActiveFacet);
-router.get('/dashboard/range-events', authenticateToken, authorizeRole(HR_VIEW_ROLES), getRangeEvents);
+const hrRead = [
+  authenticateTokenOrDashboardShare(['hrResources']),
+  authorizeRoleOrShare(HR_VIEW_ROLES),
+];
+
+router.get('/meta', ...hrRead, getMeta);
+router.get('/dashboard/stats', ...hrRead, getDashboardStats);
+router.get('/dashboard/month-events', ...hrRead, getMonthEvents);
+router.get('/dashboard/month-events-both', ...hrRead, getMonthEventsBoth);
+router.get('/dashboard/active-facet', ...hrRead, getActiveFacet);
+router.get('/dashboard/range-events', ...hrRead, getRangeEvents);
 router.post(
   '/import-excel',
   authenticateToken,

@@ -17,6 +17,8 @@ const {
   extractLiveSpeed,
   classifyMotionEngineState,
   MOTION_SPEED_MOVING_MIN,
+  extractFridgeTemperature,
+  isTrailerFridgeVehicleCode,
 } = require('../services/gpsTelemetryProfile');
 const {
   normalizeFreightAnnouncementStatus,
@@ -1499,6 +1501,32 @@ async function fetchGpsOnlyOpenRows(vehicleCodesWithAnn) {
   return out;
 }
 
+async function fridgeTempFromKing(code, primaryImei, primaryParams, imeiByCode) {
+  let temp1 = extractFridgeTemperature(primaryParams, { vehicleCode: code });
+  const tCode = isTrailerFridgeVehicleCode(code)
+    ? String(code).trim()
+    : `T${normalizeVehicleCode(code).replace(/^T/i, '')}`;
+  if (!isTrailerFridgeVehicleCode(code)) {
+    const tImei = lookupImei(imeiByCode, tCode);
+    if (tImei && String(tImei) !== String(primaryImei)) {
+      try {
+        const tMap = await getLocations(tImei);
+        if (tMap && !tMap.error) {
+          const tLoc = tMap[tImei] || tMap[String(tImei)];
+          if (tLoc) {
+            const tParams = tLoc.params && typeof tLoc.params === 'object' ? tLoc.params : tLoc;
+            const fromTrailer = extractFridgeTemperature(tParams, { vehicleCode: tCode });
+            if (fromTrailer != null) temp1 = fromTrailer;
+          }
+        }
+      } catch (_) {
+        /* skip */
+      }
+    }
+  }
+  return temp1;
+}
+
 async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
   if (!isKingGpsConfigured()) return;
   const codes = [
@@ -1519,7 +1547,7 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
       const model = lookupModel(modelByCode, code);
       const kingSpeed = safeFloat(loc.speed) ?? 0;
       const speed = extractLiveSpeed(params, kingSpeed, model).value ?? kingSpeed;
-      const temp1 = safeFloat(params.temp1 ?? params.io72);
+      const temp1 = await fridgeTempFromKing(code, imei, params, imeiByCode);
       const lat = safeFloat(loc.lat ?? loc.latitude);
       const lng = safeFloat(loc.lng ?? loc.lon ?? loc.longitude);
       const odoNow = extractOdometerReading(params, model).value;
