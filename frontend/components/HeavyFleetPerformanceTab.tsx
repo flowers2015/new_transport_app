@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     Bar,
     CartesianGrid,
+    Cell,
     ComposedChart,
     Legend,
     Line,
+    Pie,
+    PieChart,
     ResponsiveContainer,
     Tooltip,
     XAxis,
@@ -31,6 +34,7 @@ type FleetPeriodRow = {
     fmsPartsCost?: number;
     fmsLaborCost?: number;
     missionCost?: number;
+    companyGrossPayRial?: number;
     fleetTotalCost?: number;
     travelBreakdown?: TravelBreakdown;
 };
@@ -53,6 +57,43 @@ type TravelBreakdown = {
     fixedAllowance: number;
     total: number;
 };
+
+type CostShareSource = {
+    missionCost?: number;
+    fmsRepairCost?: number | null;
+    fmsPartsCost?: number;
+    fmsLaborCost?: number;
+    companyGrossPayRial?: number | null;
+};
+
+const COST_SLICE_COLORS = {
+    travel: '#0ea5e9',
+    repair: '#f59e0b',
+    payroll: '#6366f1',
+} as const;
+
+function repairCostAmount(row: CostShareSource): number {
+    if (row.fmsRepairCost != null) return Number(row.fmsRepairCost) || 0;
+    return (Number(row.fmsPartsCost) || 0) + (Number(row.fmsLaborCost) || 0);
+}
+
+function buildCostShareSlices(row: CostShareSource) {
+    const travel = Number(row.missionCost) || 0;
+    const repair = repairCostAmount(row);
+    const payroll = row.companyGrossPayRial == null ? 0 : Number(row.companyGrossPayRial) || 0;
+    const slices = [
+        { key: 'travel', name: 'هزینه سفر', value: travel, color: COST_SLICE_COLORS.travel },
+        { key: 'repair', name: 'تعمیر (قطعه + اجرت)', value: repair, color: COST_SLICE_COLORS.repair },
+        {
+            key: 'payroll',
+            name: 'ناخالص پرداختی شرکت',
+            value: payroll,
+            color: COST_SLICE_COLORS.payroll,
+        },
+    ].filter((s) => s.value > 0);
+    const total = travel + repair + payroll;
+    return { slices, total, travel, repair, payroll };
+}
 
 const TRAVEL_LINES: { key: keyof TravelBreakdown; label: string }[] = [
     { key: 'food', label: 'غذا' },
@@ -119,6 +160,7 @@ type PeriodRow = {
     foodCost?: number;
     excessMissionCost?: number;
     missionCost?: number;
+    companyGrossPayRial?: number | null;
     travelBreakdown?: TravelBreakdown;
 };
 
@@ -314,6 +356,10 @@ const HeavyFleetPerformanceTab: React.FC = () => {
     const [travelDialog, setTravelDialog] = useState<{
         title: string;
         breakdown?: TravelBreakdown;
+    } | null>(null);
+    const [costShareDialog, setCostShareDialog] = useState<{
+        title: string;
+        source: CostShareSource;
     } | null>(null);
 
     const qs = useMemo(
@@ -524,6 +570,12 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                             breakdown: row.travelBreakdown,
                         })
                     }
+                    onCostShare={(row, label) =>
+                        setCostShareDialog({
+                            title: `ترکیب هزینه‌ها — ${row.periodName} (${label})`,
+                            source: row,
+                        })
+                    }
                 />
             )}
 
@@ -673,6 +725,12 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                 breakdown: row.travelBreakdown,
                             })
                         }
+                        onCostShare={(row) =>
+                            setCostShareDialog({
+                                title: `ترکیب هزینه‌ها — ${row.periodName} — ${profile.driverName}`,
+                                source: row,
+                            })
+                        }
                         onSummary={() =>
                             profile.lastPeriod && openPeriodDialog(profile.employeeId, profile.lastPeriod)
                         }
@@ -752,6 +810,14 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                 />
             )}
 
+            {costShareDialog && (
+                <CostShareDialog
+                    title={costShareDialog.title}
+                    source={costShareDialog.source}
+                    onClose={() => setCostShareDialog(null)}
+                />
+            )}
+
             {dialog && (
                 <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setDialog(null)}>
                     <div
@@ -817,6 +883,127 @@ const VIEW_META: { key: 'all' | 'trailer' | 'ten'; label: string; head: string; 
     { key: 'trailer', label: 'تریلی', head: 'bg-sky-800 text-white', body: 'bg-sky-50', edge: 'border-l-4 border-l-sky-600' },
     { key: 'ten', label: 'ده چرخ', head: 'bg-amber-800 text-white', body: 'bg-amber-50', edge: 'border-l-4 border-l-amber-600' },
 ];
+
+function CostDetailButtons({
+    onTravel,
+    onCostShare,
+}: {
+    onTravel: () => void;
+    onCostShare: () => void;
+}) {
+    const btn = 'px-1.5 py-0.5 text-[10px] border rounded bg-white whitespace-nowrap';
+    return (
+        <div className="flex flex-wrap gap-0.5 justify-center" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className={btn} onClick={onTravel}>
+                سفر
+            </button>
+            <button type="button" className={`${btn} bg-indigo-50 border-indigo-200`} onClick={onCostShare}>
+                کل هزینه
+            </button>
+        </div>
+    );
+}
+
+function CostShareDialog({
+    title,
+    source,
+    onClose,
+}: {
+    title: string;
+    source: CostShareSource;
+    onClose: () => void;
+}) {
+    const { slices, total, travel, repair, payroll } = buildCostShareSlices(source);
+    const pct = (v: number) => (total > 0 ? Math.round((v / total) * 1000) / 10 : 0);
+
+    return (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
+            <div
+                className="bg-white rounded-lg max-w-lg w-full max-h-[90vh] overflow-auto p-4"
+                onClick={(e) => e.stopPropagation()}
+            >
+                <div className="flex justify-between mb-2">
+                    <h3 className="font-bold text-sm">{title}</h3>
+                    <button type="button" onClick={onClose} className="text-sm">
+                        بستن
+                    </button>
+                </div>
+                <p className="text-[11px] text-slate-500 mb-3">
+                    سهم هر بخش از جمع «سفر + تعمیر (قطعه و اجرت) + ناخالص پرداختی شرکت». پورسانت/فیش جدا از بایگانی سفر
+                    نیست و در حقوق لحاظ شده است.
+                </p>
+                {total <= 0 ? (
+                    <p className="text-sm text-slate-600 text-center py-6">برای این ردیف مبلغی برای نمایش نیست.</p>
+                ) : (
+                    <>
+                        <div className="h-56 w-full min-w-0" dir="ltr">
+                            <ResponsiveContainer width="100%" height={224}>
+                                <PieChart>
+                                    <Pie
+                                        data={slices}
+                                        dataKey="value"
+                                        nameKey="name"
+                                        cx="50%"
+                                        cy="50%"
+                                        outerRadius={82}
+                                        labelLine={false}
+                                        label={({ percent }) =>
+                                            percent && percent > 0.04
+                                                ? `${Math.round(percent * 1000) / 10}٪`
+                                                : ''
+                                        }
+                                    >
+                                        {slices.map((s) => (
+                                            <Cell key={s.key} fill={s.color} />
+                                        ))}
+                                    </Pie>
+                                    <Tooltip
+                                        formatter={(value: number) => `${fa(value)} ریال`}
+                                        contentStyle={{ fontSize: 12, direction: 'rtl', textAlign: 'right' }}
+                                    />
+                                    <Legend wrapperStyle={{ fontSize: 11, direction: 'rtl' }} />
+                                </PieChart>
+                            </ResponsiveContainer>
+                        </div>
+                        <table className="w-full text-xs text-center mt-2">
+                            <thead>
+                                <tr className="bg-slate-100">
+                                    <th className="p-1 border text-right">شرح</th>
+                                    <th className="p-1 border">مبلغ (ریال)</th>
+                                    <th className="p-1 border">سهم</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td className="p-1 border text-right">هزینه سفر</td>
+                                    <td className="p-1 border">{fa(travel)}</td>
+                                    <td className="p-1 border">{fa(pct(travel))}٪</td>
+                                </tr>
+                                <tr>
+                                    <td className="p-1 border text-right">تعمیر (قطعه + اجرت)</td>
+                                    <td className="p-1 border">{fa(repair)}</td>
+                                    <td className="p-1 border">{fa(pct(repair))}٪</td>
+                                </tr>
+                                <tr>
+                                    <td className="p-1 border text-right">ناخالص پرداختی شرکت</td>
+                                    <td className="p-1 border">{fa(payroll)}</td>
+                                    <td className="p-1 border">{fa(pct(payroll))}٪</td>
+                                </tr>
+                            </tbody>
+                            <tfoot>
+                                <tr className="bg-slate-200 font-bold">
+                                    <td className="p-1 border text-right">جمع کل</td>
+                                    <td className="p-1 border">{fa(total)}</td>
+                                    <td className="p-1 border">۱۰۰٪</td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </>
+                )}
+            </div>
+        </div>
+    );
+}
 
 function TravelCostDialog({
     title,
@@ -885,10 +1072,12 @@ function FleetSliceTable({
     rows,
     compact,
     onTravel,
+    onCostShare,
 }: {
     rows: FleetPeriodRow[];
     compact?: boolean;
     onTravel?: (row: FleetPeriodRow) => void;
+    onCostShare?: (row: FleetPeriodRow) => void;
 }) {
     const cell = compact ? 'p-0.5 border' : 'p-1.5 border';
     return (
@@ -909,6 +1098,9 @@ function FleetSliceTable({
                         <th className={cell}>قطعه</th>
                         <th className={cell}>اجرت</th>
                         <th className={cell}>سفر</th>
+                        <th className={cell} title="جمع حقوق و مزایا + ۲۳٪ بیمه کارفرما (رانندگان بایگانی با تطبیق کد پرسنلی)">
+                            ناخالص پرداختی شرکت
+                        </th>
                         <th className={cell}>جمع هزینه</th>
                         <th className={cell}>جزئیات</th>
                     </tr>
@@ -931,15 +1123,13 @@ function FleetSliceTable({
                             <td className={cell}>{fa(r.fmsPartsCost || 0)}</td>
                             <td className={cell}>{fa(r.fmsLaborCost || 0)}</td>
                             <td className={cell}>{fa(r.missionCost || 0)}</td>
+                            <td className={cell}>{fa(r.companyGrossPayRial || 0)}</td>
                             <td className={`${cell} font-semibold`}>{fa(r.fleetTotalCost || 0)}</td>
                             <td className={cell}>
-                                <button
-                                    type="button"
-                                    className="px-1.5 py-0.5 text-[10px] border rounded bg-white"
-                                    onClick={() => onTravel?.(r)}
-                                >
-                                    سفر
-                                </button>
+                                <CostDetailButtons
+                                    onTravel={() => onTravel?.(r)}
+                                    onCostShare={() => onCostShare?.(r)}
+                                />
                             </td>
                         </tr>
                     ))}
@@ -985,6 +1175,7 @@ function FleetBoard({
     zoomed,
     onZoom,
     onTravel,
+    onCostShare,
 }: {
     views: FleetViews;
     active: 'all' | 'trailer' | 'ten';
@@ -992,6 +1183,7 @@ function FleetBoard({
     zoomed: boolean;
     onZoom: (v: boolean) => void;
     onTravel: (row: FleetPeriodRow, label: string) => void;
+    onCostShare: (row: FleetPeriodRow, label: string) => void;
 }) {
     const rows = views[active] || [];
     const panel = (
@@ -1017,12 +1209,14 @@ function FleetBoard({
             </div>
             <p className="text-[11px] text-slate-500">
                 ستون «۲۵٪ بالا» آستانهٔ چارک سوم پیمایش است. پذیرش/قطعه/اجرت از تعمیرگاه ناوگان است (شامل تریلر). ستون سفر =
-                همهٔ هزینه‌های سفر بایگانی به‌جز اجرت/پورسانت. دکمهٔ «سفر» ریز همان دوره را باز می‌کند.
+                همهٔ هزینه‌های سفر بایگانی به‌جز اجرت/پورسانت. «سفر» ریز سفر را باز می‌کند؛ «کل هزینه» سهم سفر، تعمیر و حقوق
+                را با نمودار دایره‌ای نشان می‌دهد.
             </p>
             <FleetSliceTable
                 rows={rows}
                 compact={zoomed}
                 onTravel={(row) => onTravel(row, VIEW_META.find((v) => v.key === active)?.label || '')}
+                onCostShare={(row) => onCostShare(row, VIEW_META.find((v) => v.key === active)?.label || '')}
             />
             <FleetSliceChart rows={rows} />
         </div>
@@ -1041,7 +1235,7 @@ function FleetBoard({
                                     دوره
                                 </th>
                                 {VIEW_META.map((v) => (
-                                    <th key={v.key} className={`p-1.5 border ${v.head} ${v.edge}`} colSpan={14}>
+                                    <th key={v.key} className={`p-1.5 border ${v.head} ${v.edge}`} colSpan={15}>
                                         {v.label}
                                     </th>
                                 ))}
@@ -1061,6 +1255,9 @@ function FleetBoard({
                                         <th className={`p-1 border ${v.body}`}>قطعه</th>
                                         <th className={`p-1 border ${v.body}`}>اجرت</th>
                                         <th className={`p-1 border ${v.body}`}>سفر</th>
+                                        <th className={`p-1 border ${v.body}`} title="جمع حقوق + بیمه کارفرما">
+                                            ناخالص حقوق
+                                        </th>
                                         <th className={`p-1 border ${v.body} font-semibold`}>جمع هزینه</th>
                                         <th className={`p-1 border ${v.body}`}>جزئیات</th>
                                     </React.Fragment>
@@ -1096,15 +1293,17 @@ function FleetBoard({
                                                     <td className={td}>{fa(r?.fmsPartsCost || 0)}</td>
                                                     <td className={td}>{fa(r?.fmsLaborCost || 0)}</td>
                                                     <td className={td}>{fa(r?.missionCost || 0)}</td>
+                                                    <td className={td}>{fa(r?.companyGrossPayRial || 0)}</td>
                                                     <td className={`${td} font-semibold`}>{fa(r?.fleetTotalCost || 0)}</td>
                                                     <td className={td}>
-                                                        <button
-                                                            type="button"
-                                                            className="px-1 py-0.5 border rounded bg-white"
-                                                            onClick={() => r && onTravel(r, v.label)}
-                                                        >
-                                                            سفر
-                                                        </button>
+                                                        {r ? (
+                                                            <CostDetailButtons
+                                                                onTravel={() => onTravel(r, v.label)}
+                                                                onCostShare={() => onCostShare(r, v.label)}
+                                                            />
+                                                        ) : (
+                                                            '—'
+                                                        )}
                                                     </td>
                                                 </React.Fragment>
                                             );
@@ -1395,12 +1594,14 @@ function PeriodTable({
     rows,
     onOpen,
     onTravel,
+    onCostShare,
     onSummary,
     bandCounts,
 }: {
     rows: PeriodRow[];
     onOpen: (row: PeriodRow) => void;
     onTravel: (row: PeriodRow) => void;
+    onCostShare: (row: PeriodRow) => void;
     onSummary: () => void;
     bandCounts: Record<string, number>;
 }) {
@@ -1410,6 +1611,7 @@ function PeriodTable({
     const slice = rows.slice(safe * PAGE_SIZE, safe * PAGE_SIZE + PAGE_SIZE);
     const repairSum = rows.reduce((s, r) => s + (r.fmsRepairCost || 0), 0);
     const missionSum = rows.reduce((s, r) => s + (r.missionCost || 0), 0);
+    const payrollSum = rows.reduce((s, r) => s + (r.companyGrossPayRial || 0), 0);
     const admSum = rows.reduce((s, r) => s + (r.fmsAdmissionCount || 0), 0);
     return (
         <div className="overflow-auto border rounded-lg">
@@ -1436,6 +1638,12 @@ function PeriodTable({
                         </th>
                         <th className="p-1 border" title="همهٔ هزینه‌های سفر بایگانی به‌جز اجرت/پورسانت">
                             هزینه سفر
+                        </th>
+                        <th
+                            className="p-1 border"
+                            title="جمع حقوق و مزایا + ۲۳٪ بیمه کارفرما (از ستون ۷٪ بیمه در فایل حقوق)"
+                        >
+                            ناخالص پرداختی شرکت
                         </th>
                         <th className="p-1 border">حادثه</th>
                         <th className="p-1 border">جزئیات</th>
@@ -1472,18 +1680,15 @@ function PeriodTable({
                             <td className="p-1 border">{fa(r.fmsAdmissionCount || 0)}</td>
                             <td className="p-1 border">{fa(r.fmsRepairCost || 0)}</td>
                             <td className="p-1 border">{fa(r.missionCost || 0)}</td>
+                            <td className="p-1 border">
+                                {r.companyGrossPayRial == null ? '—' : fa(r.companyGrossPayRial)}
+                            </td>
                             <td className="p-1 border">{r.fmsIncidentCount == null ? '—' : fa(r.fmsIncidentCount)}</td>
                             <td className="p-1 border">
-                                <button
-                                    type="button"
-                                    className="px-1.5 py-0.5 text-[10px] border rounded bg-white"
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        onTravel(r);
-                                    }}
-                                >
-                                    سفر
-                                </button>
+                                <CostDetailButtons
+                                    onTravel={() => onTravel(r)}
+                                    onCostShare={() => onCostShare(r)}
+                                />
                             </td>
                         </tr>
                     ))}
@@ -1497,6 +1702,7 @@ function PeriodTable({
                         <td className="p-1 border">{fa(admSum)}</td>
                         <td className="p-1 border">{fa(repairSum)}</td>
                         <td className="p-1 border">{fa(missionSum)}</td>
+                        <td className="p-1 border">{fa(payrollSum)}</td>
                         <td className="p-1 border" />
                         <td className="p-1 border" />
                     </tr>

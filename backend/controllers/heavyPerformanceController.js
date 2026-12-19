@@ -4,6 +4,12 @@ const {
   rebuildPeriod,
 } = require('../services/heavyPerformance/rebuildHeavyPerformance');
 const { plateDigitVariants } = require('../services/heavyPerformance/fmsClient');
+const {
+  payrollMapForEmployees,
+  getPayrollForRow,
+  payrollSumJoinedHeavyPerf,
+  fleetPayrollTotal,
+} = require('../services/driverPayroll/payrollLookup');
 
 const HEAVY_LIVE_FROM = '1405/05/26';
 
@@ -407,9 +413,17 @@ async function getDriverProfile(req, res) {
       console.warn('⚠️ [heavy-perf] tour finance skipped:', e.message);
     }
 
+    let payrollMap = new Map();
+    try {
+      payrollMap = await payrollMapForEmployees(periodIds, [employeeId]);
+    } catch (payErr) {
+      console.warn('⚠️ [heavy-perf] payroll lookup skipped:', payErr.message);
+    }
+
     mapped = mapped.map((row) => {
       const ownCosts = costRows.filter((c) => c.period_id === row.periodId && c.charged_to_driver);
       const travel = packTravel(financeByPeriod[row.periodId] || {});
+      const pay = getPayrollForRow(payrollMap, row.periodId, employeeId);
       return {
         ...row,
         fmsAdmissionCount: ownCosts.length,
@@ -419,6 +433,7 @@ async function getDriverProfile(req, res) {
         ),
         missionCost: travel.total,
         travelBreakdown: travel,
+        companyGrossPayRial: pay ? pay.companyGrossPayRial : null,
       };
     });
     lastPeriod = mapped[0] || null;
@@ -537,14 +552,30 @@ async function getCompare(req, res) {
         tours: rows.reduce((s, r) => s + (Number(r.tour_count) || 0), 0),
         km: rows.reduce((s, r) => s + (Number(r.kilometers) || 0), 0),
       };
+      const mappedRows = rows.map((r) => mapDriverPeriod(r, totals));
       return {
         employeeId: emp,
         driverName: rows[0]?.driver_name || '',
-        rows: rows.map((r) => mapDriverPeriod(r, totals)),
-        bandCounts: bandCounts(rows.map((r) => mapDriverPeriod(r, totals)).filter((x) => x.rankEligible)),
+        rows: mappedRows,
+        bandCounts: bandCounts(mappedRows.filter((x) => x.rankEligible)),
       };
     };
     const [left, right] = await Promise.all([load(a), load(b)]);
+    let payrollMap = new Map();
+    try {
+      payrollMap = await payrollMapForEmployees(
+        periodIds,
+        [left.employeeId, right.employeeId]
+      );
+    } catch (payErr) {
+      console.warn('⚠️ [heavy-perf] compare payroll skipped:', payErr.message);
+    }
+    for (const side of [left, right]) {
+      side.rows = side.rows.map((row) => {
+        const pay = getPayrollForRow(payrollMap, row.periodId, side.employeeId);
+        return { ...row, companyGrossPayRial: pay ? pay.companyGrossPayRial : null };
+      });
+    }
     res.json({ selectedPeriods: selected, left, right });
   } catch (e) {
     console.error('❌ [heavy-perf] getCompare', e);
@@ -736,15 +767,25 @@ async function getFleet(req, res) {
       console.warn('⚠️ [heavy-perf] fleet FMS costs skipped:', e.message);
     }
 
+    let payrollFleetMap = new Map();
+    try {
+      payrollFleetMap = await payrollSumJoinedHeavyPerf(periodIds);
+    } catch (payErr) {
+      console.warn('⚠️ [heavy-perf] fleet payroll skipped:', payErr.message);
+    }
+
     function withMoney(periodId, matchCat, stats) {
       const cat = matchCat || 'all';
       const m = moneyOf(moneyMap, periodId, cat);
+      const fleetCat =
+        matchCat === 'تریلی' ? 'تریلی' : matchCat === 'ده چرخ' ? 'ده چرخ' : 'all';
       return {
         ...stats,
         fmsAdmissionCount: m.admissions,
         fmsPartsCost: m.parts,
         fmsLaborCost: m.labor,
         missionCost: m.mission,
+        companyGrossPayRial: fleetPayrollTotal(payrollFleetMap, periodId, fleetCat),
         fleetTotalCost: m.parts + m.labor + m.mission,
         travelBreakdown: m.breakdown,
       };

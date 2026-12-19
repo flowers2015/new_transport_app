@@ -112,7 +112,13 @@ interface PersonalVehicle {
   updatedAt?: string;
 }
 
-type TabType = 'company-drivers' | 'company-vehicles' | 'personal-drivers' | 'personal-vehicles' | 'hr-excel';
+type TabType =
+  | 'company-drivers'
+  | 'company-vehicles'
+  | 'personal-drivers'
+  | 'personal-vehicles'
+  | 'hr-excel'
+  | 'driver-payroll';
 
 // ============================================
 // Main Component
@@ -451,6 +457,7 @@ const AdminResourceManagement: React.FC = () => {
   };
 
   const tabs = [
+    { key: 'driver-payroll' as TabType, label: 'حقوق رانندگان (اکسل)', count: 0 },
     { key: 'hr-excel' as TabType, label: 'منابع انسانی (اکسل)', count: 0 },
     { key: 'company-drivers' as TabType, label: 'رانندگان شرکتی', count: companyDrivers.length },
     { key: 'company-vehicles' as TabType, label: 'خودروهای شرکتی', count: companyVehicles.length },
@@ -817,7 +824,13 @@ const AdminResourceManagement: React.FC = () => {
             ))}
           </div>
 
-          {activeTab === 'hr-excel' ? (
+          {activeTab === 'driver-payroll' ? (
+            <div className="text-sm text-gray-600 bg-blue-50 border border-blue-200 rounded-lg p-3">
+              فایل ماهانه حقوق با ستون‌های شماره پرسنل، جمع حقوق و مزایا، بیمه تامین اجتماعی (۷٪ کارگر) و … را برای{' '}
+              <strong>پرداختی کدام دوره</strong> آپلود کنید. در تب عملکرد ترابری سنگین به‌صورت «ناخالص پرداختی شرکت»
+              نمایش داده می‌شود.
+            </div>
+          ) : activeTab === 'hr-excel' ? (
             <div className="text-sm text-gray-600 bg-amber-50 border border-amber-200 rounded-lg p-3">
               فایل خروجی Power Query با شیت <strong>HR</strong> را اینجا بارگذاری کنید. جدول پرسنل در پایگاه داده
               جایگزین می‌شود؛ داشبورد ترابری → تب منابع انسانی به‌روز می‌شود.
@@ -868,7 +881,9 @@ const AdminResourceManagement: React.FC = () => {
 
         {/* Content */}
         <div className="p-4">
-          {activeTab === 'hr-excel' ? (
+          {activeTab === 'driver-payroll' ? (
+            <DriverPayrollImportTab />
+          ) : activeTab === 'hr-excel' ? (
             <p className="text-center text-gray-500 py-8">پس از Import، آمار را در داشبورد ترابری → منابع انسانی ببینید.</p>
           ) : loading ? (
             <div className="text-center py-10 text-gray-500">در حال بارگذاری...</div>
@@ -1391,6 +1406,178 @@ const PersonalVehicleForm: React.FC<{
         </button>
       </div>
     </form>
+  );
+};
+
+// ============================================
+// Driver payroll Excel (per financial period)
+// ============================================
+type FinancialPeriodOpt = { id: string; periodName: string; status: string };
+
+const DriverPayrollImportTab: React.FC = () => {
+  const [periods, setPeriods] = useState<FinancialPeriodOpt[]>([]);
+  const [periodId, setPeriodId] = useState('');
+  const [imports, setImports] = useState<
+    {
+      id: number;
+      financial_period_id: string;
+      period_name: string;
+      source_filename: string;
+      row_count: number;
+      uploaded_at: string;
+    }[]
+  >([]);
+  const [file, setFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const token = localStorage.getItem('token');
+      const headers = { Authorization: `Bearer ${token}` };
+      const [pRes, iRes] = await Promise.all([
+        fetch(getApiUrl('financial/periods'), { headers }),
+        fetch(getApiUrl('driver-payroll/imports'), { headers }),
+      ]);
+      if (!pRes.ok) throw new Error('خطا در خواندن دوره‌های مالی');
+      if (!iRes.ok) throw new Error('خطا در خواندن تاریخچه حقوق');
+      const plist = await pRes.json();
+      const idata = await iRes.json();
+      const closed = (Array.isArray(plist) ? plist : []).filter(
+        (p: FinancialPeriodOpt) => p.status === 'closed' || p.status === 'archived'
+      );
+      setPeriods(closed);
+      setImports(idata.imports || []);
+    } catch (e: any) {
+      setError(e.message || 'خطا');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  const handleUpload = async () => {
+    if (!periodId) {
+      alert('لطفاً دوره پرداخت را انتخاب کنید.');
+      return;
+    }
+    if (!file) {
+      alert('فایل اکسل را انتخاب کنید.');
+      return;
+    }
+    setUploading(true);
+    try {
+      const token = localStorage.getItem('token');
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('financialPeriodId', periodId);
+      formData.append('originalFileName', file.name);
+      const res = await fetch(getApiUrl('driver-payroll/import-excel'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'خطا در آپلود');
+      alert(`✅ ${data.message}\nردیف: ${data.rowCount}`);
+      setFile(null);
+      await refresh();
+    } catch (e: any) {
+      alert(`❌ ${e.message}`);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="max-w-3xl space-y-6">
+      {error && <div className="text-red-700 bg-red-50 border border-red-200 rounded p-3">{error}</div>}
+      <div className="border rounded-lg p-4 bg-gray-50 space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">پرداختی کدام دوره؟</label>
+          <select
+            className="w-full border rounded-lg px-3 py-2"
+            value={periodId}
+            onChange={(e) => setPeriodId(e.target.value)}
+            disabled={uploading || loading}
+          >
+            <option value="">— انتخاب دوره مالی —</option>
+            {periods.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.periodName} ({p.status})
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">فایل اکسل حقوق (.xlsx)</label>
+          <input
+            type="file"
+            accept=".xlsx,.xls"
+            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            disabled={uploading}
+            className="w-full"
+          />
+          {file && <p className="text-sm text-gray-600 mt-1">{file.name}</p>}
+        </div>
+        <p className="text-xs text-gray-600 leading-relaxed">
+          ستون بیمه = سهم ۷٪ کارگر. ناخالص پرداختی شرکت = جمع حقوق و مزایا + (همان بیمه × ۲۳/۷). آپلود مجدد برای
+          همان دوره، داده قبلی آن دوره را جایگزین می‌کند.
+        </p>
+        <button
+          type="button"
+          onClick={handleUpload}
+          disabled={uploading || !file || !periodId}
+          className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
+        >
+          {uploading ? 'در حال ذخیره…' : 'بررسی و ذخیره در جدول حقوق'}
+        </button>
+      </div>
+      <div>
+        <div className="flex justify-between items-center mb-2">
+          <h3 className="font-semibold text-gray-800">دوره‌های بارگذاری‌شده</h3>
+          <button type="button" onClick={refresh} className="text-sm text-blue-600" disabled={loading}>
+            بازخوانی
+          </button>
+        </div>
+        {loading ? (
+          <p className="text-gray-500 text-sm">در حال بارگذاری…</p>
+        ) : imports.length === 0 ? (
+          <p className="text-gray-500 text-sm">هنوز فایلی ثبت نشده است.</p>
+        ) : (
+          <div className="overflow-auto border rounded-lg">
+            <table className="w-full text-sm text-right">
+              <thead className="bg-gray-100">
+                <tr>
+                  <th className="p-2 border">دوره</th>
+                  <th className="p-2 border">فایل</th>
+                  <th className="p-2 border">ردیف</th>
+                  <th className="p-2 border">زمان آپلود</th>
+                </tr>
+              </thead>
+              <tbody>
+                {imports.map((row) => (
+                  <tr key={row.id}>
+                    <td className="p-2 border">{row.period_name || row.financial_period_id}</td>
+                    <td className="p-2 border">{row.source_filename}</td>
+                    <td className="p-2 border">{row.row_count}</td>
+                    <td className="p-2 border">
+                      {row.uploaded_at ? new Date(row.uploaded_at).toLocaleString('fa-IR') : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
   );
 };
 
