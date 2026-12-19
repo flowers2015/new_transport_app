@@ -905,27 +905,67 @@ function normalizeVehicleCode(code) {
   return tPrefix ? `T${core}` : core;
 }
 
+/** کد یخچال در منابع GPS: اعلام 118 → T118 */
+function trailerGpsCode(code) {
+  const norm = normalizeVehicleCode(code);
+  if (!norm) return '';
+  return /^T/i.test(norm) ? norm : `T${norm}`;
+}
+
 function vehicleCodeAliases(code) {
   const raw = toEnDigits(code).trim();
   const norm = normalizeVehicleCode(code);
   const set = new Set();
   if (raw) set.add(raw);
   if (norm) set.add(norm);
-  if (norm && !/^T/i.test(norm)) set.add(`T${norm}`);
+  const t = trailerGpsCode(code);
+  if (t) set.add(t);
   if (norm && /^T/i.test(norm)) set.add(norm.slice(1));
   return [...set];
 }
 
-function lookupImei(imeiByCode, code) {
+function isTrailerResourceRow(row) {
+  const raw = String(row?.vehicle_code || '').trim();
+  return /^T/i.test(raw) || String(row?.asset_kind || '') === 'semi_trailer';
+}
+
+function lookupTrailerImei(imeiByCode, code) {
   if (!code) return null;
-  for (const a of vehicleCodeAliases(code)) {
-    if (imeiByCode.has(a)) return imeiByCode.get(a);
-  }
-  const n = normalizeVehicleCode(code);
-  for (const [k, v] of imeiByCode) {
-    if (normalizeVehicleCode(k) === n) return v;
+  const tKey = trailerGpsCode(code);
+  if (tKey && imeiByCode.has(tKey)) return imeiByCode.get(tKey);
+  if (/^T/i.test(normalizeVehicleCode(code))) {
+    const raw = toEnDigits(code).trim();
+    if (imeiByCode.has(raw)) return imeiByCode.get(raw);
   }
   return null;
+}
+
+function lookupTractorImei(imeiByCode, code) {
+  if (!code) return null;
+  const norm = normalizeVehicleCode(code).replace(/^T/i, '');
+  const raw = toEnDigits(code).trim();
+  if (norm && imeiByCode.has(norm)) return imeiByCode.get(norm);
+  if (raw && !/^T/i.test(raw) && imeiByCode.has(raw)) return imeiByCode.get(raw);
+  return null;
+}
+
+/** موقعیت/حصار: اول کشنده؛ اگر نبود یخچال T… */
+function lookupImei(imeiByCode, code) {
+  if (!code) return null;
+  if (/^T/i.test(normalizeVehicleCode(code))) {
+    return lookupTrailerImei(imeiByCode, code);
+  }
+  return lookupTractorImei(imeiByCode, code) || lookupTrailerImei(imeiByCode, code);
+}
+
+/** کلیدهای کش live — کشنده فقط روی کد عددی؛ یخچال فقط T… */
+function liveStoreAliases(code) {
+  const norm = normalizeVehicleCode(code);
+  if (/^T/i.test(norm)) {
+    return [...new Set([norm, trailerGpsCode(code)].filter(Boolean))];
+  }
+  const core = norm.replace(/^T/i, '');
+  return core ? [core] : [];
 }
 
 function lookupModel(modelByCode, code) {
@@ -938,7 +978,9 @@ function lookupModel(modelByCode, code) {
 
 async function loadActiveGpsResources(codes) {
   if (!codes.length) return { imeiByCode: new Map(), modelByCode: new Map() };
-  const aliases = [...new Set(codes.flatMap((c) => vehicleCodeAliases(c)))];
+  const aliases = [
+    ...new Set(codes.flatMap((c) => vehicleCodeAliases(c)).filter(Boolean)),
+  ];
   const { rows } = await pool.query(
     `
     SELECT TRIM(r.vehicle_code::text) AS vehicle_code, r.imei, r.asset_kind, m.name AS gps_model_name
@@ -958,8 +1000,9 @@ async function loadActiveGpsResources(codes) {
   );
   const imeiByCode = new Map();
   const modelByCode = new Map();
-  const put = (key, imei, model) => {
-    if (!key || imeiByCode.has(key)) return;
+  const put = (key, imei, model, force = false) => {
+    if (!key) return;
+    if (!force && imeiByCode.has(key)) return;
     imeiByCode.set(key, imei);
     if (model) modelByCode.set(key, model);
   };
@@ -967,8 +1010,16 @@ async function loadActiveGpsResources(codes) {
     const imei = String(r.imei).trim();
     const model = r.gps_model_name || null;
     const raw = String(r.vehicle_code || '').trim();
-    put(raw, imei, model);
-    for (const a of vehicleCodeAliases(raw)) put(a, imei, model);
+    const norm = normalizeVehicleCode(raw);
+    const trailer = isTrailerResourceRow(r);
+    if (trailer) {
+      const tKey = trailerGpsCode(raw);
+      put(tKey, imei, model, true);
+      put(raw, imei, model, true);
+    } else {
+      if (norm) put(norm, imei, model);
+      if (raw && raw !== norm) put(raw, imei, model);
+    }
   }
   return { imeiByCode, modelByCode };
 }
@@ -1511,7 +1562,7 @@ async function fridgeTempFromKing(code, primaryImei, primaryParams, imeiByCode) 
   if (isTrailerFridgeVehicleCode(code)) {
     trailerParams = primaryParams;
   } else {
-    const tImei = lookupImei(imeiByCode, tCode);
+    const tImei = lookupTrailerImei(imeiByCode, tCode);
     if (tImei) {
       try {
         const tMap = await getLocations(tImei);
@@ -1548,10 +1599,9 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
     ),
   ];
   for (const code of fetchCodes) {
-    let imei = lookupImei(imeiByCode, code);
-    if (!imei && isTrailerFridgeVehicleCode(code)) {
-      imei = lookupImei(imeiByCode, code.replace(/^T/i, ''));
-    }
+    const imei = isTrailerFridgeVehicleCode(code)
+      ? lookupTrailerImei(imeiByCode, code)
+      : lookupTractorImei(imeiByCode, code) || lookupTrailerImei(imeiByCode, code);
     if (!imei) continue;
     try {
       const locMap = await getLocations(imei);
@@ -1582,9 +1632,6 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
         isStaffCampusName(zone) ||
         isHqReturnOrWorkshop(zone) ||
         (lat != null && lng != null && (isStaffCampusCoords(lat, lng) || isHqCoords(lat, lng)));
-      const storeKey = isTrailerFridgeVehicleCode(code)
-        ? normalizeVehicleCode(code)
-        : normalizeVehicleCode(code);
       const bundle = {
         nearestZone: zone,
         atStaffDepot,
@@ -1600,7 +1647,7 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
         odoCanNow: odoNow != null ? Math.round(odoNow * 10) / 10 : null,
         fridgeAlert: !fridgeSensorAbsent && temp1 != null && temp1 < -2,
       };
-      for (const alias of vehicleCodeAliases(code)) {
+      for (const alias of liveStoreAliases(code)) {
         const prev = liveByCode.get(alias);
         if (
           !prev ||
@@ -1610,7 +1657,6 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
           liveByCode.set(alias, bundle);
         }
       }
-      liveByCode.set(storeKey, bundle);
     } catch (_) {
       /* skip */
     }
@@ -1618,14 +1664,20 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
 
   for (const it of items) {
     const code = it.vehicleCode ? String(it.vehicleCode) : null;
-    let live = code ? liveByCode.get(code) : null;
-    if (!live && code) {
-      for (const a of vehicleCodeAliases(code)) {
-        if (liveByCode.has(a)) {
-          live = liveByCode.get(a);
-          break;
-        }
-      }
+    const core = code ? normalizeVehicleCode(code).replace(/^T/i, '') : '';
+    let live = core ? liveByCode.get(core) || null : null;
+    if (!live && code) live = liveByCode.get(normalizeVehicleCode(code)) || null;
+    const tKey = code ? trailerGpsCode(code) : '';
+    const tLive = tKey ? liveByCode.get(tKey) : null;
+    if (live && tLive && (tLive.temp1 != null || tLive.fridgeSensorAbsent)) {
+      live = {
+        ...live,
+        temp1: tLive.temp1,
+        fridgeSensorAbsent: tLive.fridgeSensorAbsent,
+        fridgeAlert: tLive.fridgeAlert,
+      };
+    } else if (!live && tLive) {
+      live = tLive;
     }
     it.liveGps = live || null;
     applyKmSinceTourStart(it);
