@@ -14,6 +14,9 @@ type TourRow = {
   mileageGps?: number | null;
   mileageGpsTrack?: number | null;
   drivingHours?: number | null;
+  drivingHoursDisplay?: number | null;
+  drivingHoursKind?: 'messages' | 'tour_duration' | null;
+  hoursTotal?: number | null;
   overspeedCount?: number;
   overspeedRuleCount?: number | null;
   overspeedEventCount?: number | null;
@@ -203,7 +206,16 @@ const GpsTourAnalyticsDashboardTab: React.FC = () => {
             </div>
           )}
 
-          <p className="text-[11px] text-slate-500">{data.overspeedDefinitionFa}</p>
+          <div className="text-[11px] text-slate-600 bg-amber-50 border border-amber-100 rounded p-2 space-y-1">
+            <p>
+              <strong>چرا بعضی ستون‌ها خالی‌اند؟</strong> تورهای ingest فقط در{' '}
+              <code className="text-[10px]">gps_tours</code> هستند (CAN/GPS/ODO).{' '}
+              <strong>ساعت رانندگی دقیق، مسیر GPS و سرعت تفصیلی</strong> فقط بعد از ساخت{' '}
+              <code className="text-[10px]">gps_tour_details</code> (با «انتخاب تور» در مالی یا enrich)
+              پر می‌شود. <strong>منبع مالی</strong> فقط اگر همان تور snapshot داشته باشد.
+            </p>
+            <p>{data.overspeedDefinitionFa}</p>
+          </div>
 
           <div className="overflow-x-auto border rounded-lg bg-white">
             <table className="w-full text-[11px] text-center min-w-[1100px]">
@@ -246,19 +258,47 @@ const GpsTourAnalyticsDashboardTab: React.FC = () => {
                     </td>
                     <td className="p-2 border tabular-nums font-medium">{fmtEn(r.mileageCan)}</td>
                     <td className="p-2 border tabular-nums">{fmtEn(r.mileageGps)}</td>
-                    <td className="p-2 border tabular-nums">{fmtEn(r.mileageGpsTrack)}</td>
-                    <td className="p-2 border tabular-nums">{fmtEn(r.drivingHours, 2)}</td>
+                    <td className="p-2 border tabular-nums text-slate-500" title="فقط پس از محاسبه جزئیات">
+                      {r.mileageGpsTrack != null ? fmtEn(r.mileageGpsTrack) : '—'}
+                    </td>
+                    <td
+                      className="p-2 border tabular-nums"
+                      title={
+                        r.drivingHoursKind === 'tour_duration'
+                          ? 'مدت کل تور (نه ساعت رانندگی از پیام‌ها)'
+                          : r.drivingHoursKind === 'messages'
+                            ? 'از gps_tour_details'
+                            : 'جزئیات محاسبه نشده'
+                      }
+                    >
+                      {r.drivingHoursDisplay != null ? (
+                        <>
+                          {r.drivingHoursKind === 'tour_duration' ? '~' : ''}
+                          {fmtEn(r.drivingHoursDisplay, 2)}
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
                     <td className="p-2 border tabular-nums">
-                      {fmtEn(r.overspeedCount, 0)}
-                      {!r.detailReady && r.overspeedEventCount ? (
+                      {r.detailReady ? fmtEn(r.overspeedCount, 0) : fmtEn(r.overspeedEventCount ?? r.overspeedCount, 0)}
+                      {!r.detailReady ? (
+                        <span className="text-[9px] text-slate-400 block">بدون جزئیات</span>
+                      ) : r.overspeedSource === 'king_events' ? (
                         <span className="text-[9px] text-amber-700">King</span>
                       ) : null}
                     </td>
                     <td className="p-2 border text-[10px]">
-                      {r.selectedSource || '—'}
-                      {r.selectedMileage != null ? (
-                        <div>{fmtEn(r.selectedMileage)} km</div>
-                      ) : null}
+                      {r.selectedSource ? (
+                        <>
+                          {r.selectedSource}
+                          {r.selectedMileage != null ? (
+                            <div>{fmtEn(r.selectedMileage)} km</div>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="text-slate-400">بدون snapshot</span>
+                      )}
                     </td>
                     <td className="p-2 border">
                       <button

@@ -74,6 +74,10 @@ type OpenTourRow = {
     endDisplay?: TimeStack;
     mileageCan?: number | null;
   } | null;
+  tourJudge?: {
+    exitFilledByJudge?: boolean;
+    exitSourceFa?: string | null;
+  } | null;
 };
 
 type QueueSummary = { total: number; byCategory: Array<{ label: string; count: number }> };
@@ -128,22 +132,31 @@ const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTour
       const n = byId.get(r.announcementId);
       if (!n) return r;
       const hasLive = Boolean(n.liveGps);
+      const serverExit = Boolean(n.warehouseGps?.exit?.jalali);
+      const serverKm = n.kmSinceTourStart;
+      const enRouteEvidence =
+        serverExit ||
+        (serverKm != null && Number.isFinite(serverKm) && serverKm > 25) ||
+        (n.liveGps?.atStaffDepot === false && serverKm != null && serverKm > 8);
       return {
         ...r,
         zoneVisits: n.zoneVisits?.length ? n.zoneVisits : r.zoneVisits,
         zoneSource: n.zoneSource ?? r.zoneSource,
         warehouseGps:
-          n.warehouseGps?.entry?.jalali || n.warehouseGps?.exit?.jalali || n.warehouseGps?.tourEnd?.jalali
+          serverExit || n.warehouseGps?.entry?.jalali || n.warehouseGps?.tourEnd?.jalali || n.tourJudge?.exitFilledByJudge
             ? n.warehouseGps
             : r.warehouseGps,
         gpsTour: n.gpsTour ? { ...r.gpsTour, ...n.gpsTour } : r.gpsTour,
         liveGps: n.liveGps || r.liveGps,
+        tourJudge: n.tourJudge ?? r.tourJudge,
         departureAlert:
           n.departureAlert !== undefined && n.departureAlert !== null
             ? n.departureAlert
-            : tourDepartureLooksRecorded(n) && r.departureAlert?.code === 'dairy_loading_done_no_departure'
+            : enRouteEvidence && r.departureAlert?.code === 'dairy_loading_done_no_departure'
               ? null
-              : r.departureAlert,
+              : tourDepartureLooksRecorded(n) && r.departureAlert?.code === 'dairy_loading_done_no_departure'
+                ? null
+                : r.departureAlert,
         approvedMissionDays: n.approvedMissionDays ?? r.approvedMissionDays,
         approvedMissionDaysLabel: n.approvedMissionDaysLabel ?? r.approvedMissionDaysLabel,
         tourElapsedDays: n.tourElapsedDays ?? r.tourElapsedDays,
@@ -234,7 +247,9 @@ const tourExitCell = (r: OpenTourRow) => {
         stack={r.warehouseGps.exit}
         sub={
           r.warehouseGps.exit.zone
-            ? `${r.warehouseGps.exit.zone}${r.warehouseGps.exit.inferred ? ' *' : ''}`
+            ? `${r.warehouseGps.exit.zone}${
+                r.tourJudge?.exitSourceFa || r.warehouseGps.exit.inferred ? ' · از رویداد حصار' : ''
+              }`
             : null
         }
       />

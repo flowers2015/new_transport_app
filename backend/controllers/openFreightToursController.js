@@ -35,6 +35,7 @@ const {
   pastApprovedWindow,
   settledHomeWithoutEvidence,
 } = require('../services/openTourResolution');
+const { applyOpenTourJudgment } = require('../services/openTourJudge');
 
 const DRIVER_NAME_JOINS = `
   LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
@@ -315,7 +316,9 @@ function isLoadingPlantZone(zoneName) {
     n.includes('پاندا') ||
     n.includes('گلفام') ||
     (n.includes('امین') && n.includes('زاد')) ||
-    n.includes('کارخانه میهن')
+    n.includes('کارخانه میهن') ||
+    n.includes('بابک') ||
+    n.includes('شهربابک')
   );
 }
 
@@ -349,7 +352,17 @@ function zoneMatchesPlace(zoneName, place) {
   const p = normZoneText(place);
   if (!z || !p) return false;
   if (z.includes(p) || p.includes(z)) return true;
-  const keys = ['شهرلبنیات', 'شهر لبنیات', 'امین زاد', 'پاندا', 'فروتلند', 'گلفام', 'انبار مرکزی'];
+  const keys = [
+    'شهرلبنیات',
+    'شهر لبنیات',
+    'امین زاد',
+    'پاندا',
+    'فروتلند',
+    'گلفام',
+    'انبار مرکزی',
+    'بابک',
+    'شهربابک',
+  ];
   return keys.some((k) => z.includes(k) && p.includes(k));
 }
 
@@ -613,10 +626,11 @@ function applyInferredTourToItem(it) {
     destCities: (it.destinations || []).map((d) => d.city),
     routeCities: it.routeCityNames || [],
   });
+  const prevWh = it.warehouseGps || {};
   it.warehouseGps = {
-    entry: inferred.entry,
-    exit: inferred.exit,
-    tourEnd: inferred.tourEnd,
+    entry: inferred.entry || prevWh.entry || null,
+    exit: inferred.exit || prevWh.exit || null,
+    tourEnd: inferred.tourEnd || prevWh.tourEnd || null,
   };
   if (!inferred.exit?.iso && !inferred.entry?.iso && !inferred.tourEnd?.iso) return;
   const startIso = inferred.exit?.iso || it.gpsTour?.tourStart || null;
@@ -1908,6 +1922,7 @@ async function getOpenFreightTours(req, res) {
         loadingPlace: row.origin_city,
         assignedAt: row.assigned_at || row.updated_at || row.created_at,
         loadingStartedAt: row.loading_started_at,
+        loadingEndedAt: row.loading_ended_at,
       });
       const zoneVisits = buildZoneVisitList(markers);
 
@@ -2067,6 +2082,11 @@ async function getOpenFreightTours(req, res) {
     }
 
     for (const it of items) applyInferredTourToItem(it);
+    for (const it of items) applyOpenTourJudgment(it, { phase: 'beforeKm' });
+    for (const it of items) {
+      applyKmSinceTourStart(it);
+    }
+    for (const it of items) applyOpenTourJudgment(it, { phase: 'afterKm' });
     for (const it of items) {
       applyKmSinceTourStart(it);
       applyTourResolutionToItem(it);
