@@ -15,7 +15,40 @@ const {
   bolTotalsByDriverTours,
   getBolForDriver,
   getBolForPeriod,
+  bolDetailLinesForDriverPeriod,
 } = require('../services/bolCost/bolLookup');
+
+function driverNetPerformance(row) {
+  const income = Number(row.incomeFromRentRial);
+  if (
+    row.incomeFromRentRial == null &&
+    !row.missionCost &&
+    !row.fmsRepairCost &&
+    row.companyGrossPayRial == null
+  ) {
+    return null;
+  }
+  return (
+    (Number.isFinite(income) ? income : 0) -
+    (Number(row.fmsRepairCost) || 0) -
+    (Number(row.missionCost) || 0) -
+    (Number(row.companyGrossPayRial) || 0)
+  );
+}
+
+function fleetNetPerformance(row) {
+  const income = Number(row.incomeFromRentRial) || 0;
+  if (!income && !row.missionCost && !row.fmsPartsCost && !row.fmsLaborCost && !row.companyGrossPayRial) {
+    return null;
+  }
+  return (
+    income -
+    (Number(row.fmsPartsCost) || 0) -
+    (Number(row.fmsLaborCost) || 0) -
+    (Number(row.missionCost) || 0) -
+    (Number(row.companyGrossPayRial) || 0)
+  );
+}
 
 const HEAVY_LIVE_FROM = '1405/05/26';
 
@@ -449,10 +482,14 @@ async function getDriverProfile(req, res) {
         missionCost: travel.total + bolSheet,
         travelBreakdown: travel,
         companyGrossPayRial: pay ? pay.companyGrossPayRial : null,
-        driverBolSheetCostRial: bol ? bol.bolSheetCostRial : null,
         incomeFromRentRial: bol ? bol.incomeFromRentRial : null,
+        netPerformanceRial: null,
       };
     });
+    mapped = mapped.map((row) => ({
+      ...row,
+      netPerformanceRial: driverNetPerformance(row),
+    }));
     lastPeriod = mapped[0] || null;
 
     const baseline = selected[selected.length - 1] || selected[0];
@@ -516,6 +553,22 @@ async function getDriverProfile(req, res) {
   } catch (e) {
     console.error('❌ [heavy-perf] getDriverProfile', e);
     res.status(500).json({ message: 'خطا در پروفایل راننده' });
+  }
+}
+
+async function getDriverPeriodBolDetails(req, res) {
+  try {
+    const employeeId = String(req.params.employeeId || '').trim();
+    const periodId = String(req.params.periodId || '').trim();
+    if (!employeeId || !periodId) {
+      return res.status(400).json({ message: 'کد پرسنلی و دوره الزامی است.' });
+    }
+    const lines = await bolDetailLinesForDriverPeriod(employeeId, periodId);
+    const totalIncome = lines.reduce((s, l) => s + (l.incomeFromRentRial || 0), 0);
+    res.json({ employeeId, periodId, lines, totalIncomeFromRentRial: totalIncome });
+  } catch (e) {
+    console.error('❌ [heavy-perf] getDriverPeriodBolDetails', e);
+    res.status(500).json({ message: 'خطا در ریز درآمد کرایه' });
   }
 }
 
@@ -819,6 +872,13 @@ async function getFleet(req, res) {
         companyGrossPayRial,
         fleetTotalCost: m.parts + m.labor + missionWithBol + companyGrossPayRial,
         travelBreakdown: m.breakdown,
+        netPerformanceRial: fleetNetPerformance({
+          incomeFromRentRial,
+          fmsPartsCost: m.parts,
+          fmsLaborCost: m.labor,
+          missionCost: missionWithBol,
+          companyGrossPayRial,
+        }),
       };
     }
 
@@ -913,6 +973,7 @@ async function postSyncFms(req, res) {
 module.exports = {
   getMeta,
   getDriverProfile,
+  getDriverPeriodBolDetails,
   getDriverPeriodTours,
   getCompare,
   getFleet,

@@ -83,9 +83,51 @@ function getBolForPeriod(map, periodId) {
   return map.get(periodId) || { bolSheetCostRial: 0, incomeFromRentRial: 0 };
 }
 
+/** ریز بارنامه‌های تطبیق‌داده‌شده با تورهای راننده در همان دوره */
+async function bolDetailLinesForDriverPeriod(employeeId, periodId) {
+  const { rows } = await pool.query(
+    `
+    SELECT
+      MAX(b.bol_number_raw) AS bol_number,
+      MAX(b.bol_date_norm) AS bol_date,
+      MAX(b.origin_city) AS origin_city,
+      MAX(b.dest_city) AS dest_city,
+      SUM(b.base_freight)::bigint AS base_freight,
+      SUM(b.total_costs)::bigint AS total_costs
+    FROM heavy_perf_tours t
+    INNER JOIN bol_cost_rows b
+      ON b.bol_number_norm = regexp_replace(
+           regexp_replace(TRIM(COALESCE(t.bill_of_lading_number, '')), '\\s+', '', 'g'),
+           '^0+', ''
+         )
+    WHERE t.period_id = $1
+      AND t.employee_id = $2
+      AND t.role = 'main'
+      AND NULLIF(TRIM(t.bill_of_lading_number), '') IS NOT NULL
+    GROUP BY b.bol_number_norm
+    ORDER BY MAX(b.bol_date_norm) DESC NULLS LAST, b.bol_number_norm
+    `,
+    [periodId, employeeId]
+  );
+  return rows.map((r) => {
+    const base = Number(r.base_freight) || 0;
+    const total = Number(r.total_costs) || 0;
+    return {
+      bolNumber: r.bol_number || '',
+      bolDate: r.bol_date || '',
+      originCity: r.origin_city || '',
+      destCity: r.dest_city || '',
+      baseFreightRial: base,
+      totalCostsRial: total,
+      incomeFromRentRial: base + total,
+    };
+  });
+}
+
 module.exports = {
   bolTotalsByPeriodDate,
   bolTotalsByDriverTours,
   getBolForDriver,
   getBolForPeriod,
+  bolDetailLinesForDriverPeriod,
 };

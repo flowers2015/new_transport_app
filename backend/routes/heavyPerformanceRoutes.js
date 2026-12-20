@@ -4,6 +4,7 @@ const {
   getMeta,
   getDriverProfile,
   getDriverPeriodTours,
+  getDriverPeriodBolDetails,
   getCompare,
   getFleet,
   postRebuild,
@@ -38,6 +39,7 @@ const hpShare = [
 router.get('/meta', ...hpShare, getMeta);
 router.get('/fleet', ...hpShare, getFleet);
 router.get('/compare', ...hpShare, getCompare);
+router.get('/drivers/:employeeId/periods/:periodId/bol-details', ...hpShare, getDriverPeriodBolDetails);
 router.get('/drivers/:employeeId/periods/:periodId/tours', ...hpShare, getDriverPeriodTours);
 router.get('/drivers/:employeeId', ...hpShare, getDriverProfile);
 router.post('/rebuild', authenticateToken, authorizeRole(adminRoles), postRebuild);

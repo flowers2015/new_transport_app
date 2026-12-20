@@ -38,6 +38,7 @@ type FleetPeriodRow = {
     companyGrossPayRial?: number;
     fleetTotalCost?: number;
     incomeFromRentRial?: number;
+    netPerformanceRial?: number | null;
     travelBreakdown?: TravelBreakdown;
 };
 
@@ -162,9 +163,9 @@ type PeriodRow = {
     foodCost?: number;
     excessMissionCost?: number;
     missionCost?: number;
-    driverBolSheetCostRial?: number | null;
     companyGrossPayRial?: number | null;
     incomeFromRentRial?: number | null;
+    netPerformanceRial?: number | null;
     travelBreakdown?: TravelBreakdown;
 };
 
@@ -365,6 +366,19 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         title: string;
         source: CostShareSource;
     } | null>(null);
+    const [bolIncomeDialog, setBolIncomeDialog] = useState<{
+        title: string;
+        lines: {
+            bolNumber: string;
+            bolDate: string;
+            originCity: string;
+            destCity: string;
+            baseFreightRial: number;
+            totalCostsRial: number;
+            incomeFromRentRial: number;
+        }[];
+        totalIncome: number;
+    } | null>(null);
 
     const qs = useMemo(
         () => (selectedIds.length ? `periodIds=${encodeURIComponent(selectedIds.join(','))}` : ''),
@@ -450,6 +464,28 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             setError('خواندن عملکرد از جداول بایگانی ناموفق بود.');
         } finally {
             setLoading(false);
+        }
+    };
+
+    const openBolIncomeDialog = async (emp: string, row: PeriodRow) => {
+        try {
+            const res = await fetch(
+                getApiUrl(`heavy-performance/drivers/${encodeURIComponent(emp)}/periods/${row.periodId}/bol-details`),
+                { headers: authHeaders() }
+            );
+            if (!res.ok) throw new Error('خطا در دریافت ریز بارنامه');
+            const data = await res.json();
+            setBolIncomeDialog({
+                title: `درآمد از کرایه — ${row.periodName} — ${profile?.driverName || emp}`,
+                lines: data.lines || [],
+                totalIncome: Number(data.totalIncomeFromRentRial) || 0,
+            });
+        } catch {
+            setBolIncomeDialog({
+                title: `درآمد از کرایه — ${row.periodName}`,
+                lines: [],
+                totalIncome: 0,
+            });
         }
     };
 
@@ -735,6 +771,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                 source: row,
                             })
                         }
+                        onBolIncome={(row) => openBolIncomeDialog(profile.employeeId, row)}
                         onSummary={() =>
                             profile.lastPeriod && openPeriodDialog(profile.employeeId, profile.lastPeriod)
                         }
@@ -822,6 +859,10 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                 />
             )}
 
+            {bolIncomeDialog && (
+                <BolIncomeDialog {...bolIncomeDialog} onClose={() => setBolIncomeDialog(null)} />
+            )}
+
             {dialog && (
                 <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setDialog(null)}>
                     <div
@@ -887,6 +928,9 @@ const VIEW_META: { key: 'all' | 'trailer' | 'ten'; label: string; head: string; 
     { key: 'trailer', label: 'تریلی', head: 'bg-sky-800 text-white', body: 'bg-sky-50', edge: 'border-l-4 border-l-sky-600' },
     { key: 'ten', label: 'ده چرخ', head: 'bg-amber-800 text-white', body: 'bg-amber-50', edge: 'border-l-4 border-l-amber-600' },
 ];
+
+const FLEET_PAIR_META = VIEW_META.filter((v) => v.key === 'trailer' || v.key === 'ten');
+const FLEET_GROUP_COLS = 17;
 
 function CostDetailButtons({
     onTravel,
@@ -1009,6 +1053,83 @@ function CostShareDialog({
     );
 }
 
+function BolIncomeDialog({
+    title,
+    lines,
+    totalIncome,
+    onClose,
+}: {
+    title: string;
+    lines: {
+        bolNumber: string;
+        bolDate: string;
+        originCity: string;
+        destCity: string;
+        baseFreightRial: number;
+        totalCostsRial: number;
+        incomeFromRentRial: number;
+    }[];
+    totalIncome: number;
+    onClose: () => void;
+}) {
+    return (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
+            <div
+                className="bg-white rounded-lg max-w-3xl w-full max-h-[90vh] overflow-auto p-4"
+                onClick={(e) => e.stopPropagation()}
+            >
+                <div className="flex justify-between mb-2">
+                    <h3 className="font-bold text-sm">{title}</h3>
+                    <button type="button" onClick={onClose} className="text-sm">
+                        بستن
+                    </button>
+                </div>
+                <p className="text-[11px] text-slate-500 mb-2">
+                    ردیف‌های اکسل هزینه بارنامه که شماره بارنامه با تورهای همین دوره در بایگانی سنگین یکی است.
+                </p>
+                {!lines.length ? (
+                    <p className="text-sm text-center py-6 text-slate-600">ردیفی برای نمایش نیست.</p>
+                ) : (
+                    <table className="w-full text-xs text-center">
+                        <thead>
+                            <tr className="bg-slate-100">
+                                <th className="p-1 border">شماره بارنامه</th>
+                                <th className="p-1 border">تاریخ</th>
+                                <th className="p-1 border">مسیر</th>
+                                <th className="p-1 border">کرایه پایه</th>
+                                <th className="p-1 border">جمع هزینه‌ها</th>
+                                <th className="p-1 border">کرایه پایه + جمع هزینه</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {lines.map((l, idx) => (
+                                <tr key={`${l.bolNumber}-${idx}`}>
+                                    <td className="p-1 border font-mono">{l.bolNumber}</td>
+                                    <td className="p-1 border">{l.bolDate || '—'}</td>
+                                    <td className="p-1 border text-right">
+                                        {l.originCity || '—'} ← {l.destCity || '—'}
+                                    </td>
+                                    <td className="p-1 border">{fa(l.baseFreightRial)}</td>
+                                    <td className="p-1 border">{fa(l.totalCostsRial)}</td>
+                                    <td className="p-1 border font-semibold">{fa(l.incomeFromRentRial)}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                        <tfoot>
+                            <tr className="bg-slate-200 font-bold">
+                                <td className="p-1 border" colSpan={5}>
+                                    جمع درآمد از کرایه
+                                </td>
+                                <td className="p-1 border">{fa(totalIncome)}</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                )}
+            </div>
+        </div>
+    );
+}
+
 function TravelCostDialog({
     title,
     breakdown,
@@ -1109,6 +1230,12 @@ function FleetSliceTable({
                         <th className={cell} title="جمع هزینه‌ها + کرایه پایه (اکسل بارنامه، فیلتر تاریخ دوره)">
                             درآمد از کرایه
                         </th>
+                        <th
+                            className={cell}
+                            title="درآمد کرایه − (قطعه + اجرت + سفر + ناخالص حقوق)"
+                        >
+                            خالص کارکرد
+                        </th>
                         <th className={cell}>جزئیات</th>
                     </tr>
                 </thead>
@@ -1133,6 +1260,7 @@ function FleetSliceTable({
                             <td className={cell}>{fa(r.companyGrossPayRial || 0)}</td>
                             <td className={`${cell} font-semibold`}>{fa(r.fleetTotalCost || 0)}</td>
                             <td className={cell}>{fa(r.incomeFromRentRial || 0)}</td>
+                            <td className={cell}>{r.netPerformanceRial == null ? '—' : fa(r.netPerformanceRial)}</td>
                             <td className={cell}>
                                 <CostDetailButtons
                                     onTravel={() => onTravel?.(r)}
@@ -1234,7 +1362,7 @@ function FleetBoard({
         <div className="border-2 border-slate-300 rounded-xl p-3 bg-white space-y-4">
             {panel}
             <div>
-                <div className="text-xs font-semibold mb-1">سه دسته کنار هم — بدون جمع کل (همان اعداد جدول بالا، تفکیک‌شده)</div>
+                <div className="text-xs font-semibold mb-1">تریلی و ده‌چرخ کنار هم (جدول بالا «کل» را دارد)</div>
                 <div className="overflow-auto border-2 border-slate-300 rounded-lg">
                     <table className="w-full text-[10px] text-center border-separate border-spacing-0">
                         <thead>
@@ -1242,14 +1370,14 @@ function FleetBoard({
                                 <th className="p-1 border bg-white sticky right-0 z-10" rowSpan={2}>
                                     دوره
                                 </th>
-                                {VIEW_META.map((v) => (
-                                    <th key={v.key} className={`p-1.5 border ${v.head} ${v.edge}`} colSpan={16}>
+                                {FLEET_PAIR_META.map((v) => (
+                                    <th key={v.key} className={`p-1.5 border ${v.head} ${v.edge}`} colSpan={FLEET_GROUP_COLS}>
                                         {v.label}
                                     </th>
                                 ))}
                             </tr>
                             <tr>
-                                {VIEW_META.map((v) => (
+                                {FLEET_PAIR_META.map((v) => (
                                     <React.Fragment key={v.key}>
                                         <th className={`p-1 border ${v.body} ${v.edge}`}>راننده</th>
                                         <th className={`p-1 border ${v.body}`}>تور</th>
@@ -1268,23 +1396,23 @@ function FleetBoard({
                                         </th>
                                         <th className={`p-1 border ${v.body} font-semibold`}>جمع هزینه</th>
                                         <th className={`p-1 border ${v.body}`}>درآمد کرایه</th>
+                                        <th className={`p-1 border ${v.body}`}>خالص کارکرد</th>
                                         <th className={`p-1 border ${v.body}`}>جزئیات</th>
                                     </React.Fragment>
                                 ))}
                             </tr>
                         </thead>
                         <tbody>
-                            {(views.all || []).map((allRow) => {
+                            {(views.trailer || []).map((trailRow) => {
                                 const byKey = {
-                                    all: allRow,
-                                    trailer: views.trailer.find((x) => x.periodId === allRow.periodId),
-                                    ten: views.ten.find((x) => x.periodId === allRow.periodId),
+                                    trailer: trailRow,
+                                    ten: views.ten.find((x) => x.periodId === trailRow.periodId),
                                 };
                                 return (
-                                    <tr key={allRow.periodId}>
-                                        <td className="p-1 border bg-white font-medium sticky right-0">{allRow.periodName}</td>
-                                        {VIEW_META.map((v) => {
-                                            const r = byKey[v.key];
+                                    <tr key={trailRow.periodId}>
+                                        <td className="p-1 border bg-white font-medium sticky right-0">{trailRow.periodName}</td>
+                                        {FLEET_PAIR_META.map((v) => {
+                                            const r = byKey[v.key as 'trailer' | 'ten'];
                                             const td = `p-1 border ${v.body}`;
                                             return (
                                                 <React.Fragment key={v.key}>
@@ -1305,6 +1433,9 @@ function FleetBoard({
                                                     <td className={td}>{fa(r?.companyGrossPayRial || 0)}</td>
                                                     <td className={`${td} font-semibold`}>{fa(r?.fleetTotalCost || 0)}</td>
                                                     <td className={td}>{fa(r?.incomeFromRentRial || 0)}</td>
+                                                    <td className={td}>
+                                                        {r?.netPerformanceRial == null ? '—' : fa(r.netPerformanceRial)}
+                                                    </td>
                                                     <td className={td}>
                                                         {r ? (
                                                             <CostDetailButtons
@@ -1605,6 +1736,7 @@ function PeriodTable({
     onOpen,
     onTravel,
     onCostShare,
+    onBolIncome,
     onSummary,
     bandCounts,
 }: {
@@ -1612,6 +1744,7 @@ function PeriodTable({
     onOpen: (row: PeriodRow) => void;
     onTravel: (row: PeriodRow) => void;
     onCostShare: (row: PeriodRow) => void;
+    onBolIncome: (row: PeriodRow) => void;
     onSummary: () => void;
     bandCounts: Record<string, number>;
 }) {
@@ -1622,8 +1755,8 @@ function PeriodTable({
     const repairSum = rows.reduce((s, r) => s + (r.fmsRepairCost || 0), 0);
     const missionSum = rows.reduce((s, r) => s + (r.missionCost || 0), 0);
     const payrollSum = rows.reduce((s, r) => s + (r.companyGrossPayRial || 0), 0);
-    const bolSum = rows.reduce((s, r) => s + (r.driverBolSheetCostRial || 0), 0);
     const incomeSum = rows.reduce((s, r) => s + (r.incomeFromRentRial || 0), 0);
+    const netSum = rows.reduce((s, r) => s + (r.netPerformanceRial || 0), 0);
     const admSum = rows.reduce((s, r) => s + (r.fmsAdmissionCount || 0), 0);
     return (
         <div className="overflow-auto border rounded-lg">
@@ -1648,11 +1781,11 @@ function PeriodTable({
                         <th className="p-1 border" title="قطعه + اجرت همان پلاک‌های خودش">
                             هزینه تعمیر
                         </th>
-                        <th className="p-1 border" title="بایگانی سفر + جمع هزینه‌های اکسل بارنامه (تطبیق شماره بارنامه)">
+                        <th
+                            className="p-1 border"
+                            title="بایگانی سفر + جمع هزینه‌های اکسل بارنامه (داخل همین ستون؛ جدا نمایش داده نمی‌شود)"
+                        >
                             هزینه سفر
-                        </th>
-                        <th className="p-1 border" title="جمع هزینه‌ها در اکسل برای بارنامه‌های همین دوره">
-                            هزینه بارنامه
                         </th>
                         <th
                             className="p-1 border"
@@ -1660,8 +1793,14 @@ function PeriodTable({
                         >
                             ناخالص پرداختی شرکت
                         </th>
-                        <th className="p-1 border" title="جمع هزینه‌ها + کرایه پایه (اکسل)">
+                        <th className="p-1 border" title="جمع هزینه‌ها + کرایه پایه — کلیک برای ریز بارنامه">
                             درآمد از کرایه
+                        </th>
+                        <th
+                            className="p-1 border"
+                            title="درآمد کرایه − هزینه تعمیر − هزینه سفر − ناخالص پرداختی شرکت"
+                        >
+                            خالص کارکرد
                         </th>
                         <th className="p-1 border">حادثه</th>
                         <th className="p-1 border">جزئیات</th>
@@ -1699,13 +1838,26 @@ function PeriodTable({
                             <td className="p-1 border">{fa(r.fmsRepairCost || 0)}</td>
                             <td className="p-1 border">{fa(r.missionCost || 0)}</td>
                             <td className="p-1 border">
-                                {r.driverBolSheetCostRial == null ? '—' : fa(r.driverBolSheetCostRial)}
-                            </td>
-                            <td className="p-1 border">
                                 {r.companyGrossPayRial == null ? '—' : fa(r.companyGrossPayRial)}
                             </td>
                             <td className="p-1 border">
-                                {r.incomeFromRentRial == null ? '—' : fa(r.incomeFromRentRial)}
+                                {r.incomeFromRentRial == null ? (
+                                    '—'
+                                ) : (
+                                    <button
+                                        type="button"
+                                        className="text-sky-700 underline"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            onBolIncome(r);
+                                        }}
+                                    >
+                                        {fa(r.incomeFromRentRial)}
+                                    </button>
+                                )}
+                            </td>
+                            <td className="p-1 border">
+                                {r.netPerformanceRial == null ? '—' : fa(r.netPerformanceRial)}
                             </td>
                             <td className="p-1 border">{r.fmsIncidentCount == null ? '—' : fa(r.fmsIncidentCount)}</td>
                             <td className="p-1 border">
@@ -1726,9 +1878,9 @@ function PeriodTable({
                         <td className="p-1 border">{fa(admSum)}</td>
                         <td className="p-1 border">{fa(repairSum)}</td>
                         <td className="p-1 border">{fa(missionSum)}</td>
-                        <td className="p-1 border">{fa(bolSum)}</td>
                         <td className="p-1 border">{fa(payrollSum)}</td>
                         <td className="p-1 border">{fa(incomeSum)}</td>
+                        <td className="p-1 border">{fa(netSum)}</td>
                         <td className="p-1 border" />
                         <td className="p-1 border" />
                     </tr>
