@@ -835,8 +835,8 @@ const AdminResourceManagement: React.FC = () => {
           ) : activeTab === 'bol-cost-excel' ? (
             <div className="text-sm text-gray-600 bg-emerald-50 border border-emerald-200 rounded-lg p-3">
               خروجی هزینه بارنامه با ستون‌های شماره بارنامه، تاریخ، کرایه پایه و <strong>جمع هزینه‌ها (ریال)</strong>.
-              هر آپلود کل جدول را جایگزین می‌کند. در عملکرد سنگین: تجمیع تاریخی برای ناوگان و تطبیق شماره بارنامه برای
-              پروفایل راننده.
+              هر آپلود به دادهٔ قبلی <strong>اضافه</strong> می‌شود. در عملکرد سنگین: تجمیع تاریخی برای ناوگان و تطبیق شماره
+              بارنامه برای پروفایل راننده.
             </div>
           ) : activeTab === 'hr-excel' ? (
             <div className="text-sm text-gray-600 bg-amber-50 border border-amber-200 rounded-lg p-3">
@@ -1425,7 +1425,12 @@ const PersonalVehicleForm: React.FC<{
 const BolCostImportTab: React.FC = () => {
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [meta, setMeta] = useState<{ imports: { source_filename: string; row_count: number; uploaded_at: string }[]; rowCount: number } | null>(null);
+  const [meta, setMeta] = useState<{
+    imports: { source_filename: string; row_count: number; uploaded_at: string }[];
+    rowCount: number;
+    storedDateFrom?: string | null;
+    storedDateTo?: string | null;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
@@ -1464,7 +1469,13 @@ const BolCostImportTab: React.FC = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || 'خطا در آپلود');
-      alert(`✅ ${data.message}\nردیف: ${data.rowCount}`);
+      const rangeLine =
+        data.storedDateFrom && data.storedDateTo
+          ? `\nبازهٔ ذخیره‌شده: از ${data.storedDateFrom} تا ${data.storedDateTo}`
+          : '';
+      alert(
+        `✅ ${data.message}\nردیف این فایل: ${data.rowCount}\nکل ردیف‌ها: ${data.totalRowCount ?? ''}${rangeLine}`
+      );
       setFile(null);
       await refresh();
     } catch (e: any) {
@@ -1480,8 +1491,16 @@ const BolCostImportTab: React.FC = () => {
       <div className="border rounded-lg p-4 bg-gray-50 space-y-4">
         <p className="text-xs text-gray-600">
           فایل می‌تواند چند ماه را داشته باشد؛ در گزارش دوره، ردیف‌ها با <strong>تاریخ</strong> داخل بازهٔ همان دوره مالی
-          جمع می‌شوند.
+          جمع می‌شوند. هر بار آپلود، ردیف‌های جدید به انتهای دادهٔ قبلی اضافه می‌شوند.
         </p>
+        {meta && meta.rowCount > 0 && meta.storedDateFrom && meta.storedDateTo ? (
+          <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            در پایگاه از تاریخ <strong>{meta.storedDateFrom}</strong> تا <strong>{meta.storedDateTo}</strong> قبلاً
+            آپلود شده است ({meta.rowCount.toLocaleString('fa-IR')} ردیف).
+          </div>
+        ) : (
+          <div className="text-sm text-gray-500">هنوز ردیفی در پایگاه ثبت نشده است.</div>
+        )}
         <input type="file" accept=".xlsx,.xls" onChange={(e) => setFile(e.target.files?.[0] || null)} disabled={uploading} />
         {file && <p className="text-sm text-gray-600">{file.name}</p>}
         <button
@@ -1490,19 +1509,13 @@ const BolCostImportTab: React.FC = () => {
           disabled={uploading || !file}
           className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
         >
-          {uploading ? 'در حال ذخیره…' : 'بررسی و جایگزینی جدول هزینه بارنامه'}
+          {uploading ? 'در حال ذخیره…' : 'افزودن به جدول هزینه بارنامه'}
         </button>
       </div>
-      {meta && (
-        <p className="text-sm text-gray-700">
-          ردیف‌های فعلی در پایگاه: <strong>{meta.rowCount.toLocaleString('fa-IR')}</strong>
-          {meta.imports[0] && (
-            <>
-              {' '}
-              — آخرین فایل: {meta.imports[0].source_filename} (
-              {new Date(meta.imports[0].uploaded_at).toLocaleString('fa-IR')})
-            </>
-          )}
+      {meta && meta.imports[0] && (
+        <p className="text-sm text-gray-600">
+          آخرین فایل: {meta.imports[0].source_filename} —{' '}
+          {new Date(meta.imports[0].uploaded_at).toLocaleString('fa-IR')}
         </p>
       )}
     </div>

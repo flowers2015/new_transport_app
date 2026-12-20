@@ -11,13 +11,36 @@ function ensureDir() {
   if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
+async function fetchStoredDateRange() {
+  const { rows } = await pool.query(`
+    SELECT
+      MIN(bol_date_norm) AS date_from,
+      MAX(bol_date_norm) AS date_to,
+      COUNT(*)::int AS row_count
+    FROM bol_cost_rows
+    WHERE bol_date_norm IS NOT NULL AND TRIM(bol_date_norm) <> ''
+  `);
+  const r = rows[0] || {};
+  return {
+    rowCount: Number(r.row_count) || 0,
+    storedDateFrom: r.date_from || null,
+    storedDateTo: r.date_to || null,
+  };
+}
+
 async function listImports(req, res) {
   try {
     const { rows } = await pool.query(`
       SELECT * FROM bol_cost_imports ORDER BY uploaded_at DESC LIMIT 30
     `);
+    const range = await fetchStoredDateRange();
     const count = await pool.query('SELECT COUNT(*)::int AS c FROM bol_cost_rows');
-    res.json({ imports: rows, rowCount: count.rows[0]?.c || 0 });
+    res.json({
+      imports: rows,
+      rowCount: count.rows[0]?.c || 0,
+      storedDateFrom: range.storedDateFrom,
+      storedDateTo: range.storedDateTo,
+    });
   } catch (e) {
     console.error('[bol-cost] listImports', e);
     res.status(500).json({ message: 'خطا در خواندن وضعیت هزینه بارنامه' });
@@ -43,8 +66,6 @@ async function importFromExcel(req, res) {
 
     await client.query('BEGIN');
     began = true;
-    await client.query('DELETE FROM bol_cost_rows');
-    await client.query('DELETE FROM bol_cost_imports');
 
     const imp = await client.query(
       `
@@ -97,9 +118,15 @@ async function importFromExcel(req, res) {
     }
     await client.query('COMMIT');
 
+    const after = await fetchStoredDateRange();
+    const totalRows = await pool.query('SELECT COUNT(*)::int AS c FROM bol_cost_rows');
+
     return res.json({
-      message: 'فایل هزینه بارنامه ذخیره شد.',
+      message: 'ردیف‌های جدید به جدول هزینه بارنامه اضافه شد.',
       rowCount: parsed.rows.length,
+      totalRowCount: totalRows.rows[0]?.c || 0,
+      storedDateFrom: after.storedDateFrom,
+      storedDateTo: after.storedDateTo,
       archivedAs: archiveName,
     });
   } catch (err) {
