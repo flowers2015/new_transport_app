@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const {
   getMeta,
+  getPeriodDrivers,
   getDriverProfile,
   getDriverPeriodTours,
   getDriverPeriodBolDetails,
@@ -37,6 +38,7 @@ const hpShare = [
 ];
 
 router.get('/meta', ...hpShare, getMeta);
+router.get('/periods/:periodId/drivers', ...hpShare, getPeriodDrivers);
 router.get('/fleet', ...hpShare, getFleet);
 router.get('/compare', ...hpShare, getCompare);
 router.get('/drivers/:employeeId/periods/:periodId/bol-details', ...hpShare, getDriverPeriodBolDetails);

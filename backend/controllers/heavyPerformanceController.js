@@ -179,6 +179,24 @@ function bandCounts(rows) {
   return c;
 }
 
+function driverTotalCostRial(row) {
+  return (
+    (Number(row.fmsRepairCost) || 0) +
+    (Number(row.missionCost) || 0) +
+    (Number(row.companyGrossPayRial) || 0)
+  );
+}
+
+function driverDerivedMetrics(row) {
+  const totalCost = driverTotalCostRial(row);
+  const km = Number(row.kilometers) || 0;
+  const income = Number(row.incomeFromRentRial) || 0;
+  const costPerKmRial = km > 0 ? Math.round(totalCost / km) : null;
+  const costToIncomePercent =
+    income > 0 ? Math.round((totalCost / income) * 1000) / 10 : null;
+  return { totalCostRial: totalCost, costPerKmRial, costToIncomePercent };
+}
+
 function mapDriverPeriod(r, totals) {
   const tourCount = Number(r.tour_count) || 0;
   const km = Number(r.kilometers) || 0;
@@ -218,6 +236,144 @@ function mapDriverPeriod(r, totals) {
     fmsRepairCost: r.fms_repair_cost == null ? null : Number(r.fms_repair_cost),
     fmsIncidentCount: r.fms_incident_count == null ? null : Number(r.fms_incident_count),
   };
+}
+
+const plateOverlap = (a, b) => {
+  const setA = new Set(plateDigitVariants(a));
+  return plateDigitVariants(b).some((x) => setA.has(x));
+};
+
+async function loadDriverPlatesInPeriods(periodIds, employeeIds) {
+  if (!periodIds.length || !employeeIds.length) return [];
+  const { rows } = await pool.query(
+    `
+    SELECT
+      t.employee_id,
+      t.vehicle_plate AS plate,
+      t.period_id,
+      MAX(fp.period_name) AS period_name,
+      COUNT(*) FILTER (WHERE t.role = 'main')::int AS tour_count,
+      COALESCE(SUM(t.kilometers) FILTER (WHERE t.role = 'main'), 0)::int AS kilometers
+    FROM heavy_perf_tours t
+    JOIN financial_periods fp ON fp.id = t.period_id
+    WHERE t.employee_id = ANY($2::text[])
+      AND t.period_id = ANY($1::varchar[])
+      AND NULLIF(TRIM(t.vehicle_plate), '') IS NOT NULL
+    GROUP BY t.employee_id, t.vehicle_plate, t.period_id
+    ORDER BY kilometers DESC
+    `,
+    [periodIds, employeeIds]
+  );
+  return rows;
+}
+
+async function enrichMappedDriverRows(periodIds, mappedRows, opts = {}) {
+  if (!mappedRows.length) return [];
+  const employeeIds = [...new Set(mappedRows.map((r) => String(r.employeeId)).filter(Boolean))];
+  const plateRows = opts.plateRows || (await loadDriverPlatesInPeriods(periodIds, employeeIds));
+
+  const ownPlatesByEmpPeriod = new Map();
+  for (const p of plateRows) {
+    const key = `${p.period_id}::${p.employee_id}`;
+    const list = ownPlatesByEmpPeriod.get(key) || [];
+    list.push(p.plate);
+    ownPlatesByEmpPeriod.set(key, list);
+  }
+
+  let costRows = opts.costRows;
+  if (!costRows) {
+    try {
+      const costRes = await pool.query(
+        `
+        SELECT vc.*, fp.period_name
+        FROM heavy_perf_vehicle_costs vc
+        JOIN financial_periods fp ON fp.id = vc.period_id
+        WHERE vc.period_id = ANY($1::varchar[])
+        ORDER BY NULLIF(regexp_replace(COALESCE(vc.repair_center_admission_id,''), '[^0-9]', '', 'g'), '')::bigint ASC NULLS LAST
+        `,
+        [periodIds]
+      );
+      costRows = costRes.rows;
+    } catch {
+      costRows = [];
+    }
+  }
+
+  const normByEmp = new Map();
+  for (const eid of employeeIds) {
+    normByEmp.set(eid, String(eid).replace(/^0+/, '') || String(eid));
+  }
+
+  function costOwnsToDriver(c, employeeId) {
+    const empNorm = normByEmp.get(employeeId);
+    const m = String(c.matched_employee_id || '').replace(/^0+/, '') || String(c.matched_employee_id || '');
+    const r = String(c.receiver_personnel_code || '').replace(/^0+/, '') || String(c.receiver_personnel_code || '');
+    if (m === empNorm || r === empNorm) return true;
+    const own = ownPlatesByEmpPeriod.get(`${c.period_id}::${employeeId}`) || [];
+    return own.some((pl) => plateOverlap(c.plate, pl) || plateOverlap(c.plate_digits, pl));
+  }
+
+  let financeByKey = {};
+  try {
+    const financeRes = await pool.query(
+      `
+      SELECT t.period_id, t.employee_id, ${TRAVEL_SQL}
+      ${TRAVEL_FROM}
+      WHERE t.period_id = ANY($1::varchar[]) AND t.employee_id = ANY($2::text[])
+      GROUP BY t.period_id, t.employee_id
+      `,
+      [periodIds, employeeIds]
+    );
+    financeByKey = Object.fromEntries(
+      financeRes.rows.map((r) => [`${r.period_id}::${r.employee_id}`, r])
+    );
+  } catch (e) {
+    console.warn('⚠️ [heavy-perf] tour finance batch skipped:', e.message);
+  }
+
+  let payrollMap = new Map();
+  try {
+    payrollMap = await payrollMapForEmployees(periodIds, employeeIds);
+  } catch (payErr) {
+    console.warn('⚠️ [heavy-perf] payroll batch skipped:', payErr.message);
+  }
+
+  let bolDriverMap = new Map();
+  try {
+    bolDriverMap = await bolTotalsByDriverTours(periodIds, employeeIds);
+  } catch (bolErr) {
+    console.warn('⚠️ [heavy-perf] bol-cost batch skipped:', bolErr.message);
+  }
+
+  return mappedRows.map((row) => {
+    const eid = String(row.employeeId);
+    const ownCosts = costRows.filter(
+      (c) => c.period_id === row.periodId && costOwnsToDriver(c, eid)
+    );
+    const travel = packTravel(financeByKey[`${row.periodId}::${eid}`] || {});
+    const pay = getPayrollForRow(payrollMap, row.periodId, eid);
+    const bol = getBolForDriver(bolDriverMap, row.periodId, eid);
+    const bolSheet = bol?.bolSheetCostRial || 0;
+    const merged = {
+      ...row,
+      fmsAdmissionCount: ownCosts.length,
+      fmsRepairCost: ownCosts.reduce(
+        (s, c) => s + (Number(c.parts_cost) || 0) + (Number(c.activities_cost) || 0),
+        0
+      ),
+      missionCost: travel.total + bolSheet,
+      travelBreakdown: travel,
+      companyGrossPayRial: pay ? pay.companyGrossPayRial : null,
+      incomeFromRentRial: bol ? bol.incomeFromRentRial : null,
+      netPerformanceRial: null,
+    };
+    const withNet = {
+      ...merged,
+      netPerformanceRial: driverNetPerformance(merged),
+      ...driverDerivedMetrics({ ...merged, netPerformanceRial: driverNetPerformance(merged) }),
+    };
+    return withNet;
+  });
 }
 
 async function getMeta(req, res) {
@@ -278,24 +434,7 @@ async function getDriverProfile(req, res) {
     let mapped = rows.map((r) => mapDriverPeriod(r, totals));
     let lastPeriod = mapped[0] || null;
 
-    const { rows: plateRows } = await pool.query(
-      `
-      SELECT
-        t.vehicle_plate AS plate,
-        t.period_id,
-        MAX(fp.period_name) AS period_name,
-        COUNT(*) FILTER (WHERE t.role = 'main')::int AS tour_count,
-        COALESCE(SUM(t.kilometers) FILTER (WHERE t.role = 'main'), 0)::int AS kilometers
-      FROM heavy_perf_tours t
-      JOIN financial_periods fp ON fp.id = t.period_id
-      WHERE t.employee_id = $1
-        AND t.period_id = ANY($2::varchar[])
-        AND NULLIF(TRIM(t.vehicle_plate), '') IS NOT NULL
-      GROUP BY t.vehicle_plate, t.period_id
-      ORDER BY kilometers DESC
-      `,
-      [employeeId, periodIds]
-    );
+    const plateRows = await loadDriverPlatesInPeriods(periodIds, [employeeId]);
 
     const empNorm = employeeId.replace(/^0+/, '') || employeeId;
 
@@ -420,10 +559,6 @@ async function getDriverProfile(req, res) {
       };
     });
 
-    const plateOverlap = (a, b) => {
-      const setA = new Set(plateDigitVariants(a));
-      return plateDigitVariants(b).some((x) => setA.has(x));
-    };
     const ownPlatesByPeriod = new Map();
     for (const p of plateRows) {
       const list = ownPlatesByPeriod.get(p.period_id) || [];
@@ -436,60 +571,7 @@ async function getDriverProfile(req, res) {
     };
     costRows = costRows.map((r) => ({ ...r, charged_to_driver: isOwnCost(r) }));
 
-    let financeByPeriod = {};
-    try {
-      const financeRes = await pool.query(
-        `
-        SELECT t.period_id, ${TRAVEL_SQL}
-        ${TRAVEL_FROM}
-        WHERE t.employee_id = $1 AND t.period_id = ANY($2::varchar[])
-        GROUP BY t.period_id
-        `,
-        [employeeId, periodIds]
-      );
-      financeByPeriod = Object.fromEntries(financeRes.rows.map((r) => [r.period_id, r]));
-    } catch (e) {
-      console.warn('⚠️ [heavy-perf] tour finance skipped:', e.message);
-    }
-
-    let payrollMap = new Map();
-    try {
-      payrollMap = await payrollMapForEmployees(periodIds, [employeeId]);
-    } catch (payErr) {
-      console.warn('⚠️ [heavy-perf] payroll lookup skipped:', payErr.message);
-    }
-
-    let bolDriverMap = new Map();
-    try {
-      bolDriverMap = await bolTotalsByDriverTours(periodIds, [employeeId]);
-    } catch (bolErr) {
-      console.warn('⚠️ [heavy-perf] bol-cost driver skipped:', bolErr.message);
-    }
-
-    mapped = mapped.map((row) => {
-      const ownCosts = costRows.filter((c) => c.period_id === row.periodId && c.charged_to_driver);
-      const travel = packTravel(financeByPeriod[row.periodId] || {});
-      const pay = getPayrollForRow(payrollMap, row.periodId, employeeId);
-      const bol = getBolForDriver(bolDriverMap, row.periodId, employeeId);
-      const bolSheet = bol?.bolSheetCostRial || 0;
-      return {
-        ...row,
-        fmsAdmissionCount: ownCosts.length,
-        fmsRepairCost: ownCosts.reduce(
-          (s, c) => s + (Number(c.parts_cost) || 0) + (Number(c.activities_cost) || 0),
-          0
-        ),
-        missionCost: travel.total + bolSheet,
-        travelBreakdown: travel,
-        companyGrossPayRial: pay ? pay.companyGrossPayRial : null,
-        incomeFromRentRial: bol ? bol.incomeFromRentRial : null,
-        netPerformanceRial: null,
-      };
-    });
-    mapped = mapped.map((row) => ({
-      ...row,
-      netPerformanceRial: driverNetPerformance(row),
-    }));
+    mapped = await enrichMappedDriverRows(periodIds, mapped, { costRows, plateRows });
     lastPeriod = mapped[0] || null;
 
     const baseline = selected[selected.length - 1] || selected[0];
@@ -553,6 +635,45 @@ async function getDriverProfile(req, res) {
   } catch (e) {
     console.error('❌ [heavy-perf] getDriverProfile', e);
     res.status(500).json({ message: 'خطا در پروفایل راننده' });
+  }
+}
+
+async function getPeriodDrivers(req, res) {
+  try {
+    try {
+      const { ensureFmsColumns } = require('../services/heavyPerformance/syncFms');
+      await ensureFmsColumns();
+    } catch (e) {
+      console.warn('⚠️ [heavy-perf] ensureFmsColumns:', e.message);
+    }
+    const periodId = String(req.params.periodId || '').trim();
+    if (!periodId) return res.status(400).json({ message: 'شناسه دوره الزامی است.' });
+    const { rows } = await pool.query(
+      `
+      SELECT dp.*, fp.period_name, fp.start_date, fp.end_date, fp.closed_at
+      FROM heavy_perf_driver_periods dp
+      JOIN financial_periods fp ON fp.id = dp.period_id
+      WHERE dp.period_id = $1
+      ORDER BY dp.driver_name ASC NULLS LAST, dp.employee_id ASC
+      `,
+      [periodId]
+    );
+    const fleetTotals = {
+      tours: rows.reduce((s, r) => s + (Number(r.tour_count) || 0), 0),
+      km: rows.reduce((s, r) => s + (Number(r.kilometers) || 0), 0),
+    };
+    let mapped = rows.map((r) => mapDriverPeriod(r, fleetTotals));
+    mapped = await enrichMappedDriverRows([periodId], mapped);
+    const periodName = rows[0]?.period_name || '';
+    res.json({
+      periodId,
+      periodName,
+      rows: mapped,
+      bandCounts: bandCounts(mapped.filter((r) => r.rankEligible)),
+    });
+  } catch (e) {
+    console.error('❌ [heavy-perf] getPeriodDrivers', e);
+    res.status(500).json({ message: 'خطا در فهرست رانندگان دوره' });
   }
 }
 
@@ -972,6 +1093,7 @@ async function postSyncFms(req, res) {
 
 module.exports = {
   getMeta,
+  getPeriodDrivers,
   getDriverProfile,
   getDriverPeriodBolDetails,
   getDriverPeriodTours,

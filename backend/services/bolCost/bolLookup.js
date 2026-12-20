@@ -38,17 +38,12 @@ matched_bol AS (
     AND NULLIF(TRIM(t.bill_of_lading_number), '') IS NOT NULL
 ),
 driver_alias AS (
-  SELECT DISTINCT period_id, employee_id, norm_name FROM (
-    SELECT t.period_id, t.employee_id, ${tourName} AS norm_name
-    FROM heavy_perf_tours t
-    WHERE t.period_id = ANY($1::varchar[]) AND t.employee_id = ANY($2::text[])
-    UNION
-    SELECT mb.period_id, mb.employee_id, ${excelName} AS norm_name
-    FROM matched_bol mb
-    INNER JOIN bol_agg b ON b.bol_number_norm = mb.bol_number_norm
-    WHERE NULLIF(TRIM(b.driver_name), '') IS NOT NULL
-  ) x
-  WHERE norm_name <> ''
+  SELECT DISTINCT t.period_id, t.employee_id, ${tourName} AS norm_name
+  FROM heavy_perf_tours t
+  WHERE t.period_id = ANY($1::varchar[])
+    AND t.employee_id = ANY($2::text[])
+    AND t.role = 'main'
+    AND NULLIF(${tourName}, '') IS NOT NULL
 ),
 by_tour_bol AS (
   SELECT mb.period_id, mb.employee_id, mb.bol_number_norm,

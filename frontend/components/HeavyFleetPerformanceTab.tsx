@@ -136,6 +136,8 @@ type PeriodRow = {
     periodName: string;
     startDate: string;
     endDate: string;
+    employeeId?: string;
+    driverName?: string;
     dominantCategory: string;
     isMixedCategory: boolean;
     tourCount: number;
@@ -166,8 +168,22 @@ type PeriodRow = {
     companyGrossPayRial?: number | null;
     incomeFromRentRial?: number | null;
     netPerformanceRial?: number | null;
+    totalCostRial?: number;
+    costPerKmRial?: number | null;
+    costToIncomePercent?: number | null;
     travelBreakdown?: TravelBreakdown;
 };
+
+type RosterSortKey =
+    | 'driverName'
+    | 'employeeId'
+    | 'tourCount'
+    | 'kilometers'
+    | 'netPerformanceRial'
+    | 'costPerKmRial'
+    | 'costToIncomePercent'
+    | 'incomeFromRentRial'
+    | 'band';
 
 type Profile = {
     employeeId: string;
@@ -366,6 +382,13 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         title: string;
         source: CostShareSource;
     } | null>(null);
+    const [activePeriodId, setActivePeriodId] = useState('');
+    const [rosterRows, setRosterRows] = useState<PeriodRow[]>([]);
+    const [rosterBandCounts, setRosterBandCounts] = useState<Record<string, number>>({});
+    const [rosterLoading, setRosterLoading] = useState(false);
+    const [driverSearch, setDriverSearch] = useState('');
+    const [rosterSortKey, setRosterSortKey] = useState<RosterSortKey>('driverName');
+    const [rosterSortAsc, setRosterSortAsc] = useState(true);
     const [bolIncomeDialog, setBolIncomeDialog] = useState<{
         title: string;
         lines: {
@@ -404,6 +427,10 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     }
                     return kept;
                 });
+                setActivePeriodId((prev) => {
+                    if (prev && list.some((p) => p.id === prev)) return prev;
+                    return list[0]?.id || '';
+                });
                 if (!initialized) setInitialized(true);
             } catch {
                 setError('فهرست دوره‌ها در دسترس نیست. ابتدا جداول عملکرد سنگین باید ساخته شوند.');
@@ -430,6 +457,69 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         if (initialized) loadFleet().catch(() => undefined);
     }, [initialized, loadFleet]);
 
+    const loadRoster = useCallback(async () => {
+        if (!activePeriodId) {
+            setRosterRows([]);
+            return;
+        }
+        setRosterLoading(true);
+        try {
+            const res = await fetch(getApiUrl(`heavy-performance/periods/${encodeURIComponent(activePeriodId)}/drivers`), {
+                headers: authHeaders(),
+            });
+            if (!res.ok) throw new Error('roster');
+            const data = await res.json();
+            setRosterRows(data.rows || []);
+            setRosterBandCounts(data.bandCounts || {});
+        } catch {
+            setRosterRows([]);
+            setRosterBandCounts({});
+        } finally {
+            setRosterLoading(false);
+        }
+    }, [activePeriodId]);
+
+    useEffect(() => {
+        if (initialized && activePeriodId) loadRoster().catch(() => undefined);
+    }, [initialized, activePeriodId, loadRoster]);
+
+    const filteredRoster = useMemo(() => {
+        const q = driverSearch.trim().toLowerCase().replace(/\s+/g, '');
+        let list = rosterRows;
+        if (q) {
+            list = list.filter((r) => {
+                const name = String(r.driverName || '')
+                    .toLowerCase()
+                    .replace(/\s+/g, '');
+                const emp = String(r.employeeId || '');
+                return name.includes(q) || emp.includes(q);
+            });
+        }
+        const bandOrder: Record<string, number> = { عالی: 0, خوب: 1, متوسط: 2, ضعیف: 3 };
+        const num = (v: unknown) => {
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+        };
+        const sorted = [...list].sort((a, b) => {
+            let cmp = 0;
+            if (rosterSortKey === 'driverName') {
+                cmp = String(a.driverName || '').localeCompare(String(b.driverName || ''), 'fa');
+            } else if (rosterSortKey === 'employeeId') {
+                cmp = String(a.employeeId || '').localeCompare(String(b.employeeId || ''), 'fa');
+            } else if (rosterSortKey === 'band') {
+                cmp =
+                    (bandOrder[a.band || ''] ?? 9) - (bandOrder[b.band || ''] ?? 9) ||
+                    (num(b.kilometers) || 0) - (num(a.kilometers) || 0);
+            } else {
+                const av = num((a as Record<string, unknown>)[rosterSortKey]);
+                const bv = num((b as Record<string, unknown>)[rosterSortKey]);
+                cmp = (av ?? -1) - (bv ?? -1);
+            }
+            return rosterSortAsc ? cmp : -cmp;
+        });
+        return sorted;
+    }, [rosterRows, driverSearch, rosterSortKey, rosterSortAsc]);
+
     const togglePeriod = (id: string) => {
         setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
     };
@@ -437,13 +527,14 @@ const HeavyFleetPerformanceTab: React.FC = () => {
     const selectDefault12 = () => setSelectedIds(periods.slice(0, 12).map((p) => p.id));
     const selectAll = () => setSelectedIds(periods.map((p) => p.id));
 
-    const loadProfile = async () => {
-        const emp = employeeId.trim();
+    const loadProfileFor = async (empOverride?: string) => {
+        const emp = (empOverride ?? employeeId).trim();
         if (!emp) return;
+        if (empOverride) setEmployeeId(empOverride);
         setLoading(true);
         setError(null);
         try {
-            if (mode === 'compare' && compareId.trim()) {
+            if (mode === 'compare' && compareId.trim() && !empOverride) {
                 const res = await fetch(
                     getApiUrl(
                         `heavy-performance/compare?a=${encodeURIComponent(emp)}&b=${encodeURIComponent(compareId.trim())}&${qs}`
@@ -469,7 +560,9 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         }
     };
 
-    const openBolIncomeDialog = async (emp: string, row: PeriodRow) => {
+    const loadProfile = () => loadProfileFor();
+
+    const openBolIncomeDialog = async (emp: string, row: PeriodRow, driverLabel?: string) => {
         try {
             const res = await fetch(
                 getApiUrl(`heavy-performance/drivers/${encodeURIComponent(emp)}/periods/${row.periodId}/bol-details`),
@@ -478,7 +571,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             if (!res.ok) throw new Error('خطا در دریافت ریز بارنامه');
             const data = await res.json();
             setBolIncomeDialog({
-                title: `درآمد از کرایه — ${row.periodName} — ${profile?.driverName || emp}`,
+                title: `درآمد از کرایه — ${row.periodName} — ${driverLabel || row.driverName || emp}`,
                 lines: data.lines || [],
                 totalIncome: Number(data.totalIncomeFromRentRial) || 0,
             });
@@ -517,6 +610,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             <RankLegend />
 
             <div className="border rounded-lg p-3 bg-slate-50">
+                <p className="text-xs font-medium text-slate-700 mb-2">دوره‌ها برای جدول ناوگان و پروفایل چند‌ماههٔ راننده</p>
                 <div className="flex flex-wrap gap-2 mb-2">
                     <button type="button" onClick={selectDefault12} className="px-2 py-1 text-xs bg-white border rounded">
                         ۱۲ دورهٔ آخر
@@ -571,6 +665,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                         : data.message || 'انجام شد'
                                 );
                                 await loadFleet();
+                                await loadRoster();
                                 if (employeeId.trim()) await loadProfile();
                             } catch {
                                 setSyncMsg('ارتباط با سرور برای FMS برقرار نشد.');
@@ -597,6 +692,87 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                         </label>
                     ))}
                 </div>
+            </div>
+
+            <div className="border-2 border-emerald-300 rounded-xl p-3 bg-emerald-50/30 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-bold text-emerald-900">جدول رانندگان (پیش‌فرض)</div>
+                    <label className="flex items-center gap-2 text-xs">
+                        جستجو (نام یا کد پرسنلی)
+                        <input
+                            className="border rounded px-2 py-1 min-w-[14rem]"
+                            value={driverSearch}
+                            onChange={(e) => setDriverSearch(e.target.value)}
+                            placeholder="مثلاً رادان یا ۱۰۰۶۵"
+                        />
+                    </label>
+                </div>
+                <div className="flex flex-wrap gap-1 max-h-24 overflow-auto">
+                    {periods.map((p) => (
+                        <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => setActivePeriodId(p.id)}
+                            className={`px-2 py-1 text-xs rounded border whitespace-nowrap ${
+                                activePeriodId === p.id
+                                    ? 'bg-emerald-700 text-white border-emerald-800'
+                                    : 'bg-white text-slate-700 hover:bg-emerald-100'
+                            }`}
+                        >
+                            {p.periodName}
+                        </button>
+                    ))}
+                </div>
+                {rosterLoading ? (
+                    <div className="text-xs text-slate-500 py-4 text-center">در حال بارگذاری رانندگان دوره…</div>
+                ) : (
+                    <DriverPerfTable
+                        rows={filteredRoster}
+                        showDriver
+                        showPeriod={false}
+                        bandCounts={rosterBandCounts}
+                        sortKey={rosterSortKey}
+                        sortAsc={rosterSortAsc}
+                        onSort={(key) => {
+                            if (rosterSortKey === key) setRosterSortAsc((v) => !v);
+                            else {
+                                setRosterSortKey(key);
+                                setRosterSortAsc(key === 'driverName' || key === 'employeeId');
+                            }
+                        }}
+                        onOpen={(row) => {
+                            const emp = row.employeeId || '';
+                            if (emp) openPeriodDialog(emp, row);
+                        }}
+                        onTravel={(row) => {
+                            const name = row.driverName || row.employeeId || '';
+                            setTravelDialog({
+                                title: `هزینه سفر ${row.periodName} — ${name}`,
+                                breakdown: row.travelBreakdown,
+                            });
+                        }}
+                        onCostShare={(row) => {
+                            const name = row.driverName || row.employeeId || '';
+                            setCostShareDialog({
+                                title: `ترکیب هزینه‌ها — ${row.periodName} — ${name}`,
+                                source: row,
+                            });
+                        }}
+                        onBolIncome={(row) => {
+                            const emp = row.employeeId || '';
+                            if (emp) openBolIncomeDialog(emp, row, row.driverName);
+                        }}
+                        onOpenProfile={(row) => {
+                            const emp = row.employeeId || '';
+                            if (!emp) return;
+                            setMode('one');
+                            loadProfileFor(emp);
+                        }}
+                    />
+                )}
+                <p className="text-[11px] text-slate-600">
+                    یک دوره از تب بالا انتخاب کنید؛ برای چند دوره و جزئیات تعمیر، کد پرسنلی را پایین وارد کنید و «نمایش» بزنید.
+                </p>
             </div>
 
             {fleet?.views && (
@@ -758,8 +934,11 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                         </div>
                     )}
                     </div>
-                    <PeriodTable
+                    <DriverPerfTable
                         rows={profile.rows}
+                        showDriver={false}
+                        showPeriod
+                        bandCounts={profile.bandCounts}
                         onOpen={(row) => openPeriodDialog(profile.employeeId, row)}
                         onTravel={(row) =>
                             setTravelDialog({
@@ -773,11 +952,10 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                 source: row,
                             })
                         }
-                        onBolIncome={(row) => openBolIncomeDialog(profile.employeeId, row)}
+                        onBolIncome={(row) => openBolIncomeDialog(profile.employeeId, row, profile.driverName)}
                         onSummary={() =>
                             profile.lastPeriod && openPeriodDialog(profile.employeeId, profile.lastPeriod)
                         }
-                        bandCounts={profile.bandCounts}
                     />
                 </div>
             )}
@@ -1735,22 +1913,65 @@ function Stat({ label, value }: { label: string; value: string }) {
     );
 }
 
-function PeriodTable({
+function SortTh({
+    label,
+    sortKey,
+    activeKey,
+    asc,
+    onSort,
+    title,
+}: {
+    label: string;
+    sortKey?: RosterSortKey;
+    activeKey?: RosterSortKey;
+    asc?: boolean;
+    onSort?: (k: RosterSortKey) => void;
+    title?: string;
+}) {
+    if (!sortKey || !onSort) {
+        return (
+            <th className="p-1 border" title={title}>
+                {label}
+            </th>
+        );
+    }
+    const active = activeKey === sortKey;
+    return (
+        <th className="p-1 border cursor-pointer select-none hover:bg-slate-200" title={title} onClick={() => onSort(sortKey)}>
+            {label}
+            {active ? (asc ? ' ↑' : ' ↓') : ''}
+        </th>
+    );
+}
+
+function DriverPerfTable({
     rows,
+    showDriver,
+    showPeriod,
     onOpen,
     onTravel,
     onCostShare,
     onBolIncome,
     onSummary,
+    onOpenProfile,
     bandCounts,
+    sortKey,
+    sortAsc,
+    onSort,
 }: {
     rows: PeriodRow[];
+    showDriver: boolean;
+    showPeriod: boolean;
     onOpen: (row: PeriodRow) => void;
     onTravel: (row: PeriodRow) => void;
     onCostShare: (row: PeriodRow) => void;
     onBolIncome: (row: PeriodRow) => void;
-    onSummary: () => void;
+    onSummary?: () => void;
+    onOpenProfile?: (row: PeriodRow) => void;
     bandCounts: Record<string, number>;
+    sortKey?: RosterSortKey;
+    sortAsc?: boolean;
+    onSort?: (k: RosterSortKey) => void;
 }) {
     const [page, setPage] = useState(0);
     const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -1762,23 +1983,57 @@ function PeriodTable({
     const incomeSum = rows.reduce((s, r) => s + (r.incomeFromRentRial || 0), 0);
     const netSum = rows.reduce((s, r) => s + (r.netPerformanceRial || 0), 0);
     const admSum = rows.reduce((s, r) => s + (r.fmsAdmissionCount || 0), 0);
+    const rowKey = (r: PeriodRow) => `${r.periodId}::${r.employeeId || ''}`;
+    const metaCols = (showDriver ? 2 : 0) + (showPeriod ? 1 : 0);
+    const leadingSpan = metaCols + 7;
     return (
-        <div className="overflow-auto border rounded-lg">
-            <table className="w-full text-xs text-center">
+        <div className="overflow-auto border rounded-lg bg-white">
+            <table className="w-full text-xs text-center min-w-[1100px]">
                 <thead>
                     <tr className="bg-slate-100">
-                        <th className="p-1 border">دوره</th>
+                        {showDriver && (
+                            <>
+                                <SortTh
+                                    label="راننده"
+                                    sortKey="driverName"
+                                    activeKey={sortKey}
+                                    asc={sortAsc}
+                                    onSort={onSort}
+                                />
+                                <SortTh
+                                    label="کد پرسنلی"
+                                    sortKey="employeeId"
+                                    activeKey={sortKey}
+                                    asc={sortAsc}
+                                    onSort={onSort}
+                                />
+                            </>
+                        )}
+                        {showPeriod && <th className="p-1 border">دوره</th>}
                         <th className="p-1 border">دسته</th>
-                        <th className="p-1 border">تور</th>
-                        <th className="p-1 border">پیمایش</th>
+                        <SortTh
+                            label="تور"
+                            sortKey="tourCount"
+                            activeKey={sortKey}
+                            asc={sortAsc}
+                            onSort={onSort}
+                        />
+                        <SortTh
+                            label="پیمایش"
+                            sortKey="kilometers"
+                            activeKey={sortKey}
+                            asc={sortAsc}
+                            onSort={onSort}
+                        />
                         <th className="p-1 border">پیمایش/سفر</th>
                         <th className="p-1 border">برگشتی</th>
                         <th className="p-1 border">کمکی</th>
-                        <th className="p-1 border" title="رتبه پیمایش نسبت به هم‌دسته‌ها در همان دوره">
-                            جایگاه
-                        </th>
+                        <SortTh label="جایگاه" sortKey="band" activeKey={sortKey} asc={sortAsc} onSort={onSort} />
                         <th className="p-1 border">سرعت</th>
                         <th className="p-1 border">خروج مسیر</th>
+                        <th className="p-1 border" title="تعداد حوادث FMS در این دوره">
+                            حادثه
+                        </th>
                         <th className="p-1 border" title="فقط پذیرش پلاک‌هایی که در همان دوره تور خودش بوده">
                             پذیرش
                         </th>
@@ -1797,27 +2052,69 @@ function PeriodTable({
                         >
                             ناخالص پرداختی شرکت
                         </th>
-                        <th className="p-1 border" title="جمع هزینه‌ها + کرایه پایه — کلیک برای ریز بارنامه">
-                            درآمد از کرایه
-                        </th>
-                        <th
-                            className="p-1 border"
-                            title="درآمد کرایه − هزینه تعمیر − هزینه سفر − ناخالص پرداختی شرکت"
-                        >
-                            خالص کارکرد
-                        </th>
-                        <th className="p-1 border">حادثه</th>
+                        <SortTh
+                            label="درآمد از کرایه"
+                            sortKey="incomeFromRentRial"
+                            activeKey={sortKey}
+                            asc={sortAsc}
+                            onSort={onSort}
+                            title="جمع هزینه‌ها + کرایه پایه — کلیک برای ریز بارنامه"
+                        />
+                        <SortTh
+                            label="خالص کارکرد"
+                            sortKey="netPerformanceRial"
+                            activeKey={sortKey}
+                            asc={sortAsc}
+                            onSort={onSort}
+                        />
+                        <SortTh
+                            label="هزینه/پیمایش"
+                            sortKey="costPerKmRial"
+                            activeKey={sortKey}
+                            asc={sortAsc}
+                            onSort={onSort}
+                            title="مجموع هزینه تعمیر + سفر + ناخالص شرکت، تقسیم بر کیلومتر"
+                        />
+                        <SortTh
+                            label="هزینه/درآمد"
+                            sortKey="costToIncomePercent"
+                            activeKey={sortKey}
+                            asc={sortAsc}
+                            onSort={onSort}
+                            title="درصد مجموع هزینه‌ها نسبت به درآمد از کرایه"
+                        />
                         <th className="p-1 border">جزئیات</th>
                     </tr>
                 </thead>
                 <tbody>
                     {slice.map((r) => (
                         <tr
-                            key={r.periodId}
+                            key={rowKey(r)}
                             className={`cursor-pointer ${r.band === 'ضعیف' ? 'bg-rose-50' : ''}`}
                             onClick={() => onOpen(r)}
                         >
-                            <td className="p-1 border">{r.periodName}</td>
+                            {showDriver && (
+                                <>
+                                    <td className="p-1 border text-right font-medium">
+                                        {onOpenProfile ? (
+                                            <button
+                                                type="button"
+                                                className="text-indigo-700 underline"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    onOpenProfile(r);
+                                                }}
+                                            >
+                                                {r.driverName || '—'}
+                                            </button>
+                                        ) : (
+                                            r.driverName || '—'
+                                        )}
+                                    </td>
+                                    <td className="p-1 border font-mono">{r.employeeId}</td>
+                                </>
+                            )}
+                            {showPeriod && <td className="p-1 border">{r.periodName}</td>}
                             <td className="p-1 border">
                                 {r.dominantCategory}
                                 {r.isMixedCategory ? ' *' : ''}
@@ -1838,6 +2135,7 @@ function PeriodTable({
                             <td className={`p-1 border ${bandClass(r.band)}`}>{r.band || '—'}</td>
                             <td className="p-1 border">{fa(r.eventOverspeedCount)}</td>
                             <td className="p-1 border">{fa(r.eventOffrouteCount)}</td>
+                            <td className="p-1 border">{r.fmsIncidentCount == null ? '—' : fa(r.fmsIncidentCount)}</td>
                             <td className="p-1 border">{fa(r.fmsAdmissionCount || 0)}</td>
                             <td className="p-1 border">{fa(r.fmsRepairCost || 0)}</td>
                             <td className="p-1 border">{fa(r.missionCost || 0)}</td>
@@ -1863,7 +2161,10 @@ function PeriodTable({
                             <td className="p-1 border">
                                 {r.netPerformanceRial == null ? '—' : fa(r.netPerformanceRial)}
                             </td>
-                            <td className="p-1 border">{r.fmsIncidentCount == null ? '—' : fa(r.fmsIncidentCount)}</td>
+                            <td className="p-1 border">{r.costPerKmRial == null ? '—' : fa(r.costPerKmRial)}</td>
+                            <td className="p-1 border">
+                                {r.costToIncomePercent == null ? '—' : `${fa(r.costToIncomePercent)}٪`}
+                            </td>
                             <td className="p-1 border">
                                 <CostDetailButtons
                                     onTravel={() => onTravel(r)}
@@ -1873,22 +2174,30 @@ function PeriodTable({
                         </tr>
                     ))}
                 </tbody>
-                <tfoot>
-                    <tr className="bg-slate-100 font-semibold cursor-pointer" onClick={onSummary}>
-                        <td className="p-1 border" colSpan={10}>
-                            جمع بازه: {fa(bandCounts['عالی'] || 0)} عالی · {fa(bandCounts['خوب'] || 0)} خوب ·{' '}
-                            {fa(bandCounts['متوسط'] || 0)} متوسط · {fa(bandCounts['ضعیف'] || 0)} ضعیف — کلیک برای جزئیات
-                        </td>
-                        <td className="p-1 border">{fa(admSum)}</td>
-                        <td className="p-1 border">{fa(repairSum)}</td>
-                        <td className="p-1 border">{fa(missionSum)}</td>
-                        <td className="p-1 border">{fa(payrollSum)}</td>
-                        <td className="p-1 border">{fa(incomeSum)}</td>
-                        <td className="p-1 border">{fa(netSum)}</td>
-                        <td className="p-1 border" />
-                        <td className="p-1 border" />
-                    </tr>
-                </tfoot>
+                {onSummary && (
+                    <tfoot>
+                        <tr
+                            className="bg-slate-100 font-semibold cursor-pointer"
+                            onClick={() => onSummary?.()}
+                        >
+                            <td className="p-1 border" colSpan={leadingSpan}>
+                                جمع بازه: {fa(bandCounts['عالی'] || 0)} عالی · {fa(bandCounts['خوب'] || 0)} خوب ·{' '}
+                                {fa(bandCounts['متوسط'] || 0)} متوسط · {fa(bandCounts['ضعیف'] || 0)} ضعیف — کلیک برای
+                                جزئیات
+                            </td>
+                            <td className="p-1 border" />
+                            <td className="p-1 border" />
+                            <td className="p-1 border" />
+                            <td className="p-1 border">{fa(admSum)}</td>
+                            <td className="p-1 border">{fa(repairSum)}</td>
+                            <td className="p-1 border">{fa(missionSum)}</td>
+                            <td className="p-1 border">{fa(payrollSum)}</td>
+                            <td className="p-1 border">{fa(incomeSum)}</td>
+                            <td className="p-1 border">{fa(netSum)}</td>
+                            <td className="p-1 border" colSpan={3} />
+                        </tr>
+                    </tfoot>
+                )}
             </table>
             <TablePager page={safe} pages={pages} total={rows.length} onPage={setPage} />
         </div>
