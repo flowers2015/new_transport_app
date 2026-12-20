@@ -226,9 +226,11 @@ const rolePermissions = {
 
   warehouse_keeper: {
     menus: [
-      'freight_tracking'
+      'freight_tracking',
+      'freight_archive',
+      'transport_dashboard'
     ],
-    description: 'انباردار — شروع و پایان بارگیری اعلام بار انبار خود؛ پس از ارجاع به ترابری فقط ثبت کد LIS لاین پاستوریزه'
+    description: 'انباردار — بارگیری، پیگیری زنده، آرشیو اعلام بار و تب آرشیو در داشبورد ترابری'
   },
 
   branch_finance_manager: {

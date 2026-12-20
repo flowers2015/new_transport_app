@@ -730,6 +730,7 @@ const App: React.FC = () => {
                         UserRole.TransportationUser,
                         UserRole.Transportation_Personal_Vehicle_User,
                         UserRole.Inspection,
+                        UserRole.WarehouseKeeper,
                     ])
                 ) {
                     return (

@@ -779,14 +779,15 @@ async function getFleet(req, res) {
       const m = moneyOf(moneyMap, periodId, cat);
       const fleetCat =
         matchCat === 'تریلی' ? 'تریلی' : matchCat === 'ده چرخ' ? 'ده چرخ' : 'all';
+      const companyGrossPayRial = fleetPayrollTotal(payrollFleetMap, periodId, fleetCat);
       return {
         ...stats,
         fmsAdmissionCount: m.admissions,
         fmsPartsCost: m.parts,
         fmsLaborCost: m.labor,
         missionCost: m.mission,
-        companyGrossPayRial: fleetPayrollTotal(payrollFleetMap, periodId, fleetCat),
-        fleetTotalCost: m.parts + m.labor + m.mission,
+        companyGrossPayRial,
+        fleetTotalCost: m.parts + m.labor + m.mission + companyGrossPayRial,
         travelBreakdown: m.breakdown,
       };
     }
