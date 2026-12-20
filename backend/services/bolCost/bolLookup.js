@@ -155,6 +155,7 @@ async function bolDetailLinesForDriverPeriod(employeeId, periodId) {
       MAX(b.bol_date_norm) AS bol_date,
       MAX(b.origin_city) AS origin_city,
       MAX(b.dest_city) AS dest_city,
+      MAX(b.driver_name) AS driver_name,
       SUM(c.total_costs)::bigint AS total_costs,
       SUM(c.base_freight)::bigint AS base_freight,
       BOOL_OR(c.via_tour_bol) AS via_tour_bol
@@ -171,6 +172,7 @@ async function bolDetailLinesForDriverPeriod(employeeId, periodId) {
     return {
       bolNumber: r.bol_number || '',
       bolDate: r.bol_date || '',
+      driverName: r.driver_name || '',
       originCity: r.origin_city || '',
       destCity: r.dest_city || '',
       baseFreightRial: base,

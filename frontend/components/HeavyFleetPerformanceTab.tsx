@@ -370,6 +370,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         title: string;
         lines: {
             bolNumber: string;
+            driverName?: string;
             bolDate: string;
             originCity: string;
             destCity: string;
@@ -1063,6 +1064,7 @@ function BolIncomeDialog({
     title: string;
     lines: {
         bolNumber: string;
+        driverName?: string;
         bolDate: string;
         originCity: string;
         destCity: string;
@@ -1096,6 +1098,7 @@ function BolIncomeDialog({
                         <thead>
                             <tr className="bg-slate-100">
                                 <th className="p-1 border">شماره بارنامه</th>
+                                <th className="p-1 border">نام راننده (اکسل)</th>
                                 <th className="p-1 border">تاریخ</th>
                                 <th className="p-1 border">مسیر</th>
                                 <th className="p-1 border">کرایه پایه</th>
@@ -1108,6 +1111,7 @@ function BolIncomeDialog({
                             {lines.map((l, idx) => (
                                 <tr key={`${l.bolNumber}-${idx}`}>
                                     <td className="p-1 border font-mono">{l.bolNumber}</td>
+                                    <td className="p-1 border text-right">{l.driverName || '—'}</td>
                                     <td className="p-1 border">{l.bolDate || '—'}</td>
                                     <td className="p-1 border text-right">
                                         {l.originCity || '—'} ← {l.destCity || '—'}
@@ -1123,7 +1127,7 @@ function BolIncomeDialog({
                         </tbody>
                         <tfoot>
                             <tr className="bg-slate-200 font-bold">
-                                <td className="p-1 border" colSpan={6}>
+                                <td className="p-1 border" colSpan={7}>
                                     جمع درآمد از کرایه
                                 </td>
                                 <td className="p-1 border">{fa(totalIncome)}</td>
