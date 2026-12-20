@@ -3,7 +3,6 @@ const DASHBOARD_SHARE_TABS = [
   { id: 'hrResources', label: 'منابع انسانی (HR)', defaultOn: false },
   { id: 'freightOps', label: 'تخصیص و کرایه', defaultOn: true },
   { id: 'heavyFleet', label: 'عملکرد ترابری سنگین', defaultOn: true },
-  { id: 'freightArchive', label: 'آرشیو اعلام بار', defaultOn: false },
   { id: 'openTours', label: 'تورهای باز', defaultOn: true },
   { id: 'gpsLive', label: 'داشبورد لحظه‌ای GPS', defaultOn: true },
   { id: 'gpsTourExplore', label: 'کاوش تور GPS', defaultOn: false },

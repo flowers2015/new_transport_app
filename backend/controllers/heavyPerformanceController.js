@@ -10,6 +10,12 @@ const {
   payrollSumJoinedHeavyPerf,
   fleetPayrollTotal,
 } = require('../services/driverPayroll/payrollLookup');
+const {
+  bolTotalsByPeriodDate,
+  bolTotalsByDriverTours,
+  getBolForDriver,
+  getBolForPeriod,
+} = require('../services/bolCost/bolLookup');
 
 const HEAVY_LIVE_FROM = '1405/05/26';
 
@@ -420,10 +426,19 @@ async function getDriverProfile(req, res) {
       console.warn('⚠️ [heavy-perf] payroll lookup skipped:', payErr.message);
     }
 
+    let bolDriverMap = new Map();
+    try {
+      bolDriverMap = await bolTotalsByDriverTours(periodIds, [employeeId]);
+    } catch (bolErr) {
+      console.warn('⚠️ [heavy-perf] bol-cost driver skipped:', bolErr.message);
+    }
+
     mapped = mapped.map((row) => {
       const ownCosts = costRows.filter((c) => c.period_id === row.periodId && c.charged_to_driver);
       const travel = packTravel(financeByPeriod[row.periodId] || {});
       const pay = getPayrollForRow(payrollMap, row.periodId, employeeId);
+      const bol = getBolForDriver(bolDriverMap, row.periodId, employeeId);
+      const bolSheet = bol?.bolSheetCostRial || 0;
       return {
         ...row,
         fmsAdmissionCount: ownCosts.length,
@@ -431,9 +446,11 @@ async function getDriverProfile(req, res) {
           (s, c) => s + (Number(c.parts_cost) || 0) + (Number(c.activities_cost) || 0),
           0
         ),
-        missionCost: travel.total,
+        missionCost: travel.total + bolSheet,
         travelBreakdown: travel,
         companyGrossPayRial: pay ? pay.companyGrossPayRial : null,
+        driverBolSheetCostRial: bol ? bol.bolSheetCostRial : null,
+        incomeFromRentRial: bol ? bol.incomeFromRentRial : null,
       };
     });
     lastPeriod = mapped[0] || null;
@@ -774,20 +791,33 @@ async function getFleet(req, res) {
       console.warn('⚠️ [heavy-perf] fleet payroll skipped:', payErr.message);
     }
 
+    let bolPeriodMap = new Map();
+    try {
+      bolPeriodMap = await bolTotalsByPeriodDate(periodIds);
+    } catch (bolErr) {
+      console.warn('⚠️ [heavy-perf] bol-cost fleet skipped:', bolErr.message);
+    }
+
     function withMoney(periodId, matchCat, stats) {
       const cat = matchCat || 'all';
       const m = moneyOf(moneyMap, periodId, cat);
       const fleetCat =
         matchCat === 'تریلی' ? 'تریلی' : matchCat === 'ده چرخ' ? 'ده چرخ' : 'all';
       const companyGrossPayRial = fleetPayrollTotal(payrollFleetMap, periodId, fleetCat);
+      const bol = getBolForPeriod(bolPeriodMap, periodId);
+      const bolSheet = bol.bolSheetCostRial || 0;
+      const incomeFromRentRial = bol.incomeFromRentRial || 0;
+      const missionWithBol = m.mission + bolSheet;
       return {
         ...stats,
         fmsAdmissionCount: m.admissions,
         fmsPartsCost: m.parts,
         fmsLaborCost: m.labor,
-        missionCost: m.mission,
+        missionCost: missionWithBol,
+        bolSheetCostRial: bolSheet,
+        incomeFromRentRial,
         companyGrossPayRial,
-        fleetTotalCost: m.parts + m.labor + m.mission + companyGrossPayRial,
+        fleetTotalCost: m.parts + m.labor + missionWithBol + companyGrossPayRial,
         travelBreakdown: m.breakdown,
       };
     }

@@ -188,6 +188,7 @@ app.use('/api/v1/gps-tour-analytics', require('./routes/gpsTourAnalyticsRoutes')
 app.use('/api/v1/dashboard-share', require('./routes/dashboardShareRoutes'));
 app.use('/api/v1/hr', require('./routes/hrRoutes'));
 app.use('/api/v1/driver-payroll', require('./routes/driverPayrollRoutes'));
+app.use('/api/v1/bol-costs', require('./routes/bolCostRoutes'));
 
 // Serve uploaded files - با پشتیبانی از پوشه‌های شعبه
 app.use('/uploads/freight-transactions', express.static(path.join(__dirname, 'uploads', 'freight-transactions')));
@@ -241,6 +242,7 @@ async function runStartupMigrations() {
     { name: 'dashboard_share_links', fn: require('./migrations/create_dashboard_share_table').createDashboardShareTable },
     { name: 'hr_employees', fn: require('./migrations/create_hr_employees_table').createHrEmployeesTable },
     { name: 'driver_payroll', fn: require('./migrations/create_driver_payroll_tables').createDriverPayrollTables },
+    { name: 'bol_cost_rows', fn: require('./migrations/create_bol_cost_tables').createBolCostTables },
   ];
 
   for (const step of steps) {

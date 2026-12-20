@@ -34,8 +34,10 @@ type FleetPeriodRow = {
     fmsPartsCost?: number;
     fmsLaborCost?: number;
     missionCost?: number;
+    bolSheetCostRial?: number;
     companyGrossPayRial?: number;
     fleetTotalCost?: number;
+    incomeFromRentRial?: number;
     travelBreakdown?: TravelBreakdown;
 };
 
@@ -160,7 +162,9 @@ type PeriodRow = {
     foodCost?: number;
     excessMissionCost?: number;
     missionCost?: number;
+    driverBolSheetCostRial?: number | null;
     companyGrossPayRial?: number | null;
+    incomeFromRentRial?: number | null;
     travelBreakdown?: TravelBreakdown;
 };
 
@@ -1102,6 +1106,9 @@ function FleetSliceTable({
                             ناخالص پرداختی شرکت
                         </th>
                         <th className={cell}>جمع هزینه</th>
+                        <th className={cell} title="جمع هزینه‌ها + کرایه پایه (اکسل بارنامه، فیلتر تاریخ دوره)">
+                            درآمد از کرایه
+                        </th>
                         <th className={cell}>جزئیات</th>
                     </tr>
                 </thead>
@@ -1125,6 +1132,7 @@ function FleetSliceTable({
                             <td className={cell}>{fa(r.missionCost || 0)}</td>
                             <td className={cell}>{fa(r.companyGrossPayRial || 0)}</td>
                             <td className={`${cell} font-semibold`}>{fa(r.fleetTotalCost || 0)}</td>
+                            <td className={cell}>{fa(r.incomeFromRentRial || 0)}</td>
                             <td className={cell}>
                                 <CostDetailButtons
                                     onTravel={() => onTravel?.(r)}
@@ -1209,8 +1217,8 @@ function FleetBoard({
             </div>
             <p className="text-[11px] text-slate-500">
                 ستون «۲۵٪ بالا» آستانهٔ چارک سوم پیمایش است. پذیرش/قطعه/اجرت از تعمیرگاه ناوگان است (شامل تریلر). ستون سفر =
-                همهٔ هزینه‌های سفر بایگانی به‌جز اجرت/پورسانت. «جمع هزینه» = سفر + قطعه + اجرت + ناخالص پرداختی شرکت. «سفر»
-                ریز سفر؛ «کل هزینه» سهم‌ها با نمودار دایره‌ای.
+                ستون سفر شامل هزینهٔ تجمیعی «جمع هزینه‌ها» اکسل بارنامه (بر اساس تاریخ دوره) است. «درآمد از کرایه» =
+                جمع هزینه‌ها + کرایه پایه همان دوره در اکسل. «جمع هزینه» = سفر + قطعه + اجرت + ناخالص حقوق.
             </p>
             <FleetSliceTable
                 rows={rows}
@@ -1235,7 +1243,7 @@ function FleetBoard({
                                     دوره
                                 </th>
                                 {VIEW_META.map((v) => (
-                                    <th key={v.key} className={`p-1.5 border ${v.head} ${v.edge}`} colSpan={15}>
+                                    <th key={v.key} className={`p-1.5 border ${v.head} ${v.edge}`} colSpan={16}>
                                         {v.label}
                                     </th>
                                 ))}
@@ -1259,6 +1267,7 @@ function FleetBoard({
                                             ناخالص حقوق
                                         </th>
                                         <th className={`p-1 border ${v.body} font-semibold`}>جمع هزینه</th>
+                                        <th className={`p-1 border ${v.body}`}>درآمد کرایه</th>
                                         <th className={`p-1 border ${v.body}`}>جزئیات</th>
                                     </React.Fragment>
                                 ))}
@@ -1295,6 +1304,7 @@ function FleetBoard({
                                                     <td className={td}>{fa(r?.missionCost || 0)}</td>
                                                     <td className={td}>{fa(r?.companyGrossPayRial || 0)}</td>
                                                     <td className={`${td} font-semibold`}>{fa(r?.fleetTotalCost || 0)}</td>
+                                                    <td className={td}>{fa(r?.incomeFromRentRial || 0)}</td>
                                                     <td className={td}>
                                                         {r ? (
                                                             <CostDetailButtons
@@ -1612,6 +1622,8 @@ function PeriodTable({
     const repairSum = rows.reduce((s, r) => s + (r.fmsRepairCost || 0), 0);
     const missionSum = rows.reduce((s, r) => s + (r.missionCost || 0), 0);
     const payrollSum = rows.reduce((s, r) => s + (r.companyGrossPayRial || 0), 0);
+    const bolSum = rows.reduce((s, r) => s + (r.driverBolSheetCostRial || 0), 0);
+    const incomeSum = rows.reduce((s, r) => s + (r.incomeFromRentRial || 0), 0);
     const admSum = rows.reduce((s, r) => s + (r.fmsAdmissionCount || 0), 0);
     return (
         <div className="overflow-auto border rounded-lg">
@@ -1636,14 +1648,20 @@ function PeriodTable({
                         <th className="p-1 border" title="قطعه + اجرت همان پلاک‌های خودش">
                             هزینه تعمیر
                         </th>
-                        <th className="p-1 border" title="همهٔ هزینه‌های سفر بایگانی به‌جز اجرت/پورسانت">
+                        <th className="p-1 border" title="بایگانی سفر + جمع هزینه‌های اکسل بارنامه (تطبیق شماره بارنامه)">
                             هزینه سفر
+                        </th>
+                        <th className="p-1 border" title="جمع هزینه‌ها در اکسل برای بارنامه‌های همین دوره">
+                            هزینه بارنامه
                         </th>
                         <th
                             className="p-1 border"
                             title="جمع حقوق و مزایا + ۲۳٪ بیمه کارفرما (از ستون ۷٪ بیمه در فایل حقوق)"
                         >
                             ناخالص پرداختی شرکت
+                        </th>
+                        <th className="p-1 border" title="جمع هزینه‌ها + کرایه پایه (اکسل)">
+                            درآمد از کرایه
                         </th>
                         <th className="p-1 border">حادثه</th>
                         <th className="p-1 border">جزئیات</th>
@@ -1681,7 +1699,13 @@ function PeriodTable({
                             <td className="p-1 border">{fa(r.fmsRepairCost || 0)}</td>
                             <td className="p-1 border">{fa(r.missionCost || 0)}</td>
                             <td className="p-1 border">
+                                {r.driverBolSheetCostRial == null ? '—' : fa(r.driverBolSheetCostRial)}
+                            </td>
+                            <td className="p-1 border">
                                 {r.companyGrossPayRial == null ? '—' : fa(r.companyGrossPayRial)}
+                            </td>
+                            <td className="p-1 border">
+                                {r.incomeFromRentRial == null ? '—' : fa(r.incomeFromRentRial)}
                             </td>
                             <td className="p-1 border">{r.fmsIncidentCount == null ? '—' : fa(r.fmsIncidentCount)}</td>
                             <td className="p-1 border">
@@ -1702,7 +1726,9 @@ function PeriodTable({
                         <td className="p-1 border">{fa(admSum)}</td>
                         <td className="p-1 border">{fa(repairSum)}</td>
                         <td className="p-1 border">{fa(missionSum)}</td>
+                        <td className="p-1 border">{fa(bolSum)}</td>
                         <td className="p-1 border">{fa(payrollSum)}</td>
+                        <td className="p-1 border">{fa(incomeSum)}</td>
                         <td className="p-1 border" />
                         <td className="p-1 border" />
                     </tr>

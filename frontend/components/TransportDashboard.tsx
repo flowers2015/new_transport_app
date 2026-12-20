@@ -14,8 +14,6 @@ import HeavyFleetPerformanceTab from './HeavyFleetPerformanceTab';
 import FreightOpsDashboardTab from './FreightOpsDashboardTab';
 import HrResourcesDashboardTab from './HrResourcesDashboardTab';
 import GpsTourAnalyticsDashboardTab from './GpsTourAnalyticsDashboardTab';
-import FreightHistoryContainer from './FreightHistoryContainer';
-
 type DashTab =
   | 'daily'
   | 'lines'
@@ -26,7 +24,6 @@ type DashTab =
   | 'gpsLive'
   | 'openTours'
   | 'heavyFleet'
-  | 'freightArchive'
   | 'hrResources'
   | 'gpsTourExplore';
 
@@ -1235,7 +1232,6 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     };
     const firstAllowedTab = ((): DashTab => {
         const order: DashTab[] = [
-            'freightArchive',
             'hrResources',
             'freightOps',
             'heavyFleet',
@@ -1607,18 +1603,6 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         }`}
                     >
                         عملکرد ترابری سنگین
-                    </button>
-                    )}
-                    {tabOn('freightArchive') && (
-                    <button
-                        onClick={() => handleTabChange('freightArchive')}
-                        className={`flex-1 min-w-[150px] px-4 py-4 text-sm font-semibold transition-colors ${
-                            activeTab === 'freightArchive'
-                                ? 'border-b-2 border-sky-600 text-sky-600 bg-sky-50'
-                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-                        }`}
-                    >
-                        آرشیو اعلام بار
                     </button>
                     )}
                     {tabOn('openTours') && (
@@ -2550,11 +2534,6 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         </div>
                     )}
 
-                    {activeTab === 'freightArchive' && loadedTabs.has('freightArchive') && (
-                        <div className="space-y-4">
-                            <FreightHistoryContainer currentUser={currentUser} />
-                        </div>
-                    )}
 
                     {loadedTabs.has('openTours') && (
                         <div className={activeTab === 'openTours' ? 'space-y-4' : 'hidden'}>

@@ -118,7 +118,8 @@ type TabType =
   | 'personal-drivers'
   | 'personal-vehicles'
   | 'hr-excel'
-  | 'driver-payroll';
+  | 'driver-payroll'
+  | 'bol-cost-excel';
 
 // ============================================
 // Main Component
@@ -458,6 +459,7 @@ const AdminResourceManagement: React.FC = () => {
 
   const tabs = [
     { key: 'driver-payroll' as TabType, label: 'حقوق رانندگان (اکسل)', count: 0 },
+    { key: 'bol-cost-excel' as TabType, label: 'هزینه بارنامه (اکسل)', count: 0 },
     { key: 'hr-excel' as TabType, label: 'منابع انسانی (اکسل)', count: 0 },
     { key: 'company-drivers' as TabType, label: 'رانندگان شرکتی', count: companyDrivers.length },
     { key: 'company-vehicles' as TabType, label: 'خودروهای شرکتی', count: companyVehicles.length },
@@ -830,6 +832,12 @@ const AdminResourceManagement: React.FC = () => {
               <strong>پرداختی کدام دوره</strong> آپلود کنید. در تب عملکرد ترابری سنگین به‌صورت «ناخالص پرداختی شرکت»
               نمایش داده می‌شود.
             </div>
+          ) : activeTab === 'bol-cost-excel' ? (
+            <div className="text-sm text-gray-600 bg-emerald-50 border border-emerald-200 rounded-lg p-3">
+              خروجی هزینه بارنامه با ستون‌های شماره بارنامه، تاریخ، کرایه پایه و <strong>جمع هزینه‌ها (ریال)</strong>.
+              هر آپلود کل جدول را جایگزین می‌کند. در عملکرد سنگین: تجمیع تاریخی برای ناوگان و تطبیق شماره بارنامه برای
+              پروفایل راننده.
+            </div>
           ) : activeTab === 'hr-excel' ? (
             <div className="text-sm text-gray-600 bg-amber-50 border border-amber-200 rounded-lg p-3">
               فایل خروجی Power Query با شیت <strong>HR</strong> را اینجا بارگذاری کنید. جدول پرسنل در پایگاه داده
@@ -883,6 +891,8 @@ const AdminResourceManagement: React.FC = () => {
         <div className="p-4">
           {activeTab === 'driver-payroll' ? (
             <DriverPayrollImportTab />
+          ) : activeTab === 'bol-cost-excel' ? (
+            <BolCostImportTab />
           ) : activeTab === 'hr-excel' ? (
             <p className="text-center text-gray-500 py-8">پس از Import، آمار را در داشبورد ترابری → منابع انسانی ببینید.</p>
           ) : loading ? (
@@ -1406,6 +1416,96 @@ const PersonalVehicleForm: React.FC<{
         </button>
       </div>
     </form>
+  );
+};
+
+// ============================================
+// Bill-of-lading costs Excel (full replace)
+// ============================================
+const BolCostImportTab: React.FC = () => {
+  const [file, setFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [meta, setMeta] = useState<{ imports: { source_filename: string; row_count: number; uploaded_at: string }[]; rowCount: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = async () => {
+    setError(null);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(getApiUrl('bol-costs/imports'), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error('خطا در خواندن وضعیت');
+      setMeta(await res.json());
+    } catch (e: any) {
+      setError(e.message || 'خطا');
+    }
+  };
+
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  const handleUpload = async () => {
+    if (!file) {
+      alert('فایل اکسل را انتخاب کنید.');
+      return;
+    }
+    setUploading(true);
+    try {
+      const token = localStorage.getItem('token');
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('originalFileName', file.name);
+      const res = await fetch(getApiUrl('bol-costs/import-excel'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'خطا در آپلود');
+      alert(`✅ ${data.message}\nردیف: ${data.rowCount}`);
+      setFile(null);
+      await refresh();
+    } catch (e: any) {
+      alert(`❌ ${e.message}`);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="max-w-3xl space-y-4">
+      {error && <div className="text-red-700 bg-red-50 border border-red-200 rounded p-3">{error}</div>}
+      <div className="border rounded-lg p-4 bg-gray-50 space-y-4">
+        <p className="text-xs text-gray-600">
+          فایل می‌تواند چند ماه را داشته باشد؛ در گزارش دوره، ردیف‌ها با <strong>تاریخ</strong> داخل بازهٔ همان دوره مالی
+          جمع می‌شوند.
+        </p>
+        <input type="file" accept=".xlsx,.xls" onChange={(e) => setFile(e.target.files?.[0] || null)} disabled={uploading} />
+        {file && <p className="text-sm text-gray-600">{file.name}</p>}
+        <button
+          type="button"
+          onClick={handleUpload}
+          disabled={uploading || !file}
+          className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+        >
+          {uploading ? 'در حال ذخیره…' : 'بررسی و جایگزینی جدول هزینه بارنامه'}
+        </button>
+      </div>
+      {meta && (
+        <p className="text-sm text-gray-700">
+          ردیف‌های فعلی در پایگاه: <strong>{meta.rowCount.toLocaleString('fa-IR')}</strong>
+          {meta.imports[0] && (
+            <>
+              {' '}
+              — آخرین فایل: {meta.imports[0].source_filename} (
+              {new Date(meta.imports[0].uploaded_at).toLocaleString('fa-IR')})
+            </>
+          )}
+        </p>
+      )}
+    </div>
   );
 };
 

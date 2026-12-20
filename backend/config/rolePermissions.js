@@ -229,7 +229,7 @@ const rolePermissions = {
       'freight_tracking',
       'freight_archive'
     ],
-    description: 'انباردار — بارگیری، پیگیری زنده و آرشیو اعلام بار (بدون داشبورد ترابری)'
+    description: 'انباردار — پیگیری زنده و آرشیو اعلام بار (صفحه مستقل؛ بدون داشبورد ترابری)'
   },
 
   branch_finance_manager: {
