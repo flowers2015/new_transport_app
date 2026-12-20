@@ -227,10 +227,9 @@ const rolePermissions = {
   warehouse_keeper: {
     menus: [
       'freight_tracking',
-      'freight_archive',
-      'transport_dashboard'
+      'freight_archive'
     ],
-    description: 'انباردار — بارگیری، پیگیری زنده، آرشیو اعلام بار و تب آرشیو در داشبورد ترابری'
+    description: 'انباردار — بارگیری، پیگیری زنده و آرشیو اعلام بار (بدون داشبورد ترابری)'
   },
 
   branch_finance_manager: {

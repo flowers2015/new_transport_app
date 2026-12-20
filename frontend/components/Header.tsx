@@ -127,7 +127,6 @@ const Header: React.FC<HeaderProps> = ({
           UserRole.Transportation_Personal_Vehicle_User,
           UserRole.Admin,
           UserRole.Inspection,
-          UserRole.WarehouseKeeper,
         ],
       },
       { view: View.TransportDispatchQueue, label: 'ثبت نوبت', roles: [UserRole.TransportationUser] },

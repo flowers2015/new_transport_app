@@ -10,9 +10,6 @@ const SHOW_LEGACY_STAT_TABS = false;
 /** تب‌های داشبورد ترابری برای نقش بازرسی */
 const INSPECTION_TRANSPORT_DASH_TABS = ['openTours', 'gpsLive', 'gpsTourExplore'] as const;
 
-/** تب‌های داشبورد ترابری برای انباردار */
-const WAREHOUSE_KEEPER_DASH_TABS = ['freightArchive'] as const;
-
 function allowedTabsForUser(
     currentUser: User,
     shareTabs: string[] | null | undefined
@@ -20,9 +17,6 @@ function allowedTabsForUser(
     if (shareTabs?.length) return shareTabs;
     if (currentUser.role === UserRole.Inspection) {
         return [...INSPECTION_TRANSPORT_DASH_TABS];
-    }
-    if (currentUser.role === UserRole.WarehouseKeeper) {
-        return [...WAREHOUSE_KEEPER_DASH_TABS];
     }
     return null;
 }
