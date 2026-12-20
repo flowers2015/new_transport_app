@@ -376,6 +376,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             baseFreightRial: number;
             totalCostsRial: number;
             incomeFromRentRial: number;
+            viaTourBol?: boolean;
         }[];
         totalIncome: number;
     } | null>(null);
@@ -930,7 +931,7 @@ const VIEW_META: { key: 'all' | 'trailer' | 'ten'; label: string; head: string; 
 ];
 
 const FLEET_PAIR_META = VIEW_META.filter((v) => v.key === 'trailer' || v.key === 'ten');
-const FLEET_GROUP_COLS = 17;
+const FLEET_GROUP_COLS = 15;
 
 function CostDetailButtons({
     onTravel,
@@ -1068,6 +1069,7 @@ function BolIncomeDialog({
         baseFreightRial: number;
         totalCostsRial: number;
         incomeFromRentRial: number;
+        viaTourBol?: boolean;
     }[];
     totalIncome: number;
     onClose: () => void;
@@ -1085,7 +1087,7 @@ function BolIncomeDialog({
                     </button>
                 </div>
                 <p className="text-[11px] text-slate-500 mb-2">
-                    ردیف‌های اکسل هزینه بارنامه که شماره بارنامه با تورهای همین دوره در بایگانی سنگین یکی است.
+                    تطبیق با شماره بارنامه تور + بارهای همان نام راننده در بازهٔ دوره (مثلاً برگشتی بدون شماره در تور).
                 </p>
                 {!lines.length ? (
                     <p className="text-sm text-center py-6 text-slate-600">ردیفی برای نمایش نیست.</p>
@@ -1099,6 +1101,7 @@ function BolIncomeDialog({
                                 <th className="p-1 border">کرایه پایه</th>
                                 <th className="p-1 border">جمع هزینه‌ها</th>
                                 <th className="p-1 border">کرایه پایه + جمع هزینه</th>
+                                <th className="p-1 border">منبع</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1112,12 +1115,15 @@ function BolIncomeDialog({
                                     <td className="p-1 border">{fa(l.baseFreightRial)}</td>
                                     <td className="p-1 border">{fa(l.totalCostsRial)}</td>
                                     <td className="p-1 border font-semibold">{fa(l.incomeFromRentRial)}</td>
+                                    <td className="p-1 border text-[10px]">
+                                        {l.viaTourBol === false ? 'نام راننده' : 'بارنامه تور'}
+                                    </td>
                                 </tr>
                             ))}
                         </tbody>
                         <tfoot>
                             <tr className="bg-slate-200 font-bold">
-                                <td className="p-1 border" colSpan={5}>
+                                <td className="p-1 border" colSpan={6}>
                                     جمع درآمد از کرایه
                                 </td>
                                 <td className="p-1 border">{fa(totalIncome)}</td>
@@ -1395,8 +1401,6 @@ function FleetBoard({
                                             ناخالص حقوق
                                         </th>
                                         <th className={`p-1 border ${v.body} font-semibold`}>جمع هزینه</th>
-                                        <th className={`p-1 border ${v.body}`}>درآمد کرایه</th>
-                                        <th className={`p-1 border ${v.body}`}>خالص کارکرد</th>
                                         <th className={`p-1 border ${v.body}`}>جزئیات</th>
                                     </React.Fragment>
                                 ))}
@@ -1432,10 +1436,6 @@ function FleetBoard({
                                                     <td className={td}>{fa(r?.missionCost || 0)}</td>
                                                     <td className={td}>{fa(r?.companyGrossPayRial || 0)}</td>
                                                     <td className={`${td} font-semibold`}>{fa(r?.fleetTotalCost || 0)}</td>
-                                                    <td className={td}>{fa(r?.incomeFromRentRial || 0)}</td>
-                                                    <td className={td}>
-                                                        {r?.netPerformanceRial == null ? '—' : fa(r.netPerformanceRial)}
-                                                    </td>
                                                     <td className={td}>
                                                         {r ? (
                                                             <CostDetailButtons
