@@ -273,9 +273,9 @@ function receiverIsDriver(c: Record<string, unknown>, employeeId: string) {
 
 const PAGE_SIZE = 20;
 
-/** table-fixed: عدد از سلول نزند بیرون ستون بغلی */
+/** عدد یک خط؛ اگر جا نشد داخل همان سلول بریده شود نه ستون بغلی */
 const CLIP_TABLE =
-    '[&_th]:overflow-hidden [&_th]:break-words [&_th]:leading-tight [&_th]:max-w-0 [&_th]:align-middle [&_td]:overflow-hidden [&_td]:break-all [&_td]:leading-tight [&_td]:max-w-0 [&_td]:align-middle';
+    '[&_th]:overflow-hidden [&_th]:whitespace-nowrap [&_th]:px-1 [&_th]:align-middle [&_td]:overflow-hidden [&_td]:whitespace-nowrap [&_td]:px-1 [&_td]:align-middle';
 
 function TablePager({
     page,
@@ -843,9 +843,9 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             )}
 
             {profileOpen && profile && last && (
-                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setProfileOpen(false)}>
+                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-1.5" onClick={() => setProfileOpen(false)}>
                     <div
-                        className="bg-white rounded-xl w-[min(96vw,90rem)] max-w-[96vw] max-h-[94vh] overflow-y-auto overflow-x-hidden p-4 space-y-3"
+                        className="bg-white rounded-xl w-[99vw] max-w-[99vw] max-h-[97vh] overflow-y-auto overflow-x-hidden p-3 space-y-3"
                         onClick={(e) => e.stopPropagation()}
                     >
                     <div className="flex justify-between items-center border-b border-indigo-200 pb-2">
