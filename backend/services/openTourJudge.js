@@ -11,6 +11,22 @@ const {
 
 const MIN_TOUR_KM = 20;
 const INTRA_CAMPUS_REENTER_MS = 3 * 3600000;
+const MAX_TOUR_START_AFTER_ASSIGN_MS = 2 * 86400000;
+
+function tourStartBoundsForItem(item) {
+  const assignMs = item.assignedAt ? new Date(item.assignedAt).getTime() : NaN;
+  const dairy = /Dairy|پاستوریزه/i.test(String(item.lineType || '')) || item.warehouseLoading?.isDairyLine;
+  const loadEndMs =
+    dairy && item.warehouseLoading?.endedAt
+      ? new Date(item.warehouseLoading.endedAt).getTime()
+      : NaN;
+  let minMs = Number.isFinite(assignMs) ? assignMs : NaN;
+  if (Number.isFinite(loadEndMs)) {
+    minMs = Number.isFinite(minMs) ? Math.max(minMs, loadEndMs) : loadEndMs;
+  }
+  const maxMs = Number.isFinite(assignMs) ? assignMs + MAX_TOUR_START_AFTER_ASSIGN_MS : Infinity;
+  return { minMs, maxMs };
+}
 
 function normZone(s) {
   return String(s || '')
@@ -178,12 +194,13 @@ function collectExitEventsAfterAnchor(item) {
     ? new Date(item.warehouseLoading.startedAt).getTime()
     : NaN;
   const assignMs = item.assignedAt ? new Date(item.assignedAt).getTime() : NaN;
-  const dairy = /Dairy|پاستوریزه/i.test(String(item.lineType || '')) || item.warehouseLoading?.isDairyLine;
-  let anchor = NaN;
-  if (dairy && Number.isFinite(loadEndMs)) anchor = loadEndMs - 20 * 60 * 1000;
-  else if (Number.isFinite(assignMs)) anchor = assignMs - 6 * 3600000;
-  else if (Number.isFinite(loadStartMs)) anchor = loadStartMs;
-  else anchor = 0;
+  const bounds = tourStartBoundsForItem(item);
+  let anchor = Number.isFinite(bounds.minMs) ? bounds.minMs : NaN;
+  if (!Number.isFinite(anchor)) {
+    if (Number.isFinite(assignMs)) anchor = assignMs;
+    else if (Number.isFinite(loadStartMs)) anchor = loadStartMs;
+    else anchor = 0;
+  }
 
   const outs = [];
   for (const m of markers) {
@@ -194,6 +211,7 @@ function collectExitEventsAfterAnchor(item) {
     if (!dt) continue;
     const tms = dt.getTime();
     if (tms < anchor) continue;
+    if (Number.isFinite(bounds.maxMs) && tms > bounds.maxMs) continue;
     outs.push({ zone, time: m.time, tms, iso: dt.toISOString() });
   }
   outs.sort((a, b) => a.tms - b.tms);

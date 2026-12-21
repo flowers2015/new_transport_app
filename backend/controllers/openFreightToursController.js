@@ -296,6 +296,25 @@ const ZONE_FLICKER_MS = 3 * 60 * 1000;
 const MIN_LOAD_STAY_MS = 25 * 60 * 1000;
 const TYPICAL_DEPART_MS = 2 * 86400000;
 const MAX_LOAD_LOOK_MS = 12 * 86400000;
+const MAX_TOUR_START_AFTER_ASSIGN_MS = 2 * 86400000;
+
+function tourStartBoundsFromTimes(assignedAt, loadingEndedAt) {
+  const assignMs = assignedAt ? new Date(assignedAt).getTime() : NaN;
+  const loadEndMs = loadingEndedAt ? new Date(loadingEndedAt).getTime() : NaN;
+  let minMs = Number.isFinite(assignMs) ? assignMs : NaN;
+  if (Number.isFinite(loadEndMs)) {
+    minMs = Number.isFinite(minMs) ? Math.max(minMs, loadEndMs) : loadEndMs;
+  }
+  const maxMs = Number.isFinite(assignMs) ? assignMs + MAX_TOUR_START_AFTER_ASSIGN_MS : Infinity;
+  return { minMs, maxMs, assignMs };
+}
+
+function tmsInTourStartWindow(tms, bounds) {
+  if (!Number.isFinite(tms)) return false;
+  if (Number.isFinite(bounds.minMs) && tms < bounds.minMs) return false;
+  if (Number.isFinite(bounds.maxMs) && tms > bounds.maxMs) return false;
+  return true;
+}
 
 function normZoneText(s) {
   return String(s || '')
@@ -415,9 +434,14 @@ function parseFenceEvents(markers) {
       if (b.tms - a.tms > ZONE_FLICKER_MS) break;
       if (a.zone !== b.zone) continue;
       if ((a.isIn && b.isOut) || (a.isOut && b.isIn)) {
-        // میپینگ: ورود را نگه دار، خروجِ چندثانیه‌ای را دور بریز — برگشت ستاد/شعبه پاک نشود
-        if (a.isIn && b.isOut) drop.add(j);
-        else drop.add(i);
+        const campus = isTehranCampusZone(a.zone) || isHqReturnOrWorkshop(a.zone);
+        if (campus) {
+          if (a.isIn && b.isOut) drop.add(j);
+          else drop.add(i);
+        } else {
+          drop.add(i);
+          drop.add(j);
+        }
       }
     }
     if (
@@ -454,6 +478,12 @@ function collectZoneStays(events) {
         out = b;
         break;
       }
+    }
+    if (!out) {
+      const leftForOther = events.some(
+        (b) => b.tms > a.tms + 90 * 1000 && b.zone !== a.zone && !isRouteFence(b.zone)
+      );
+      if (leftForOther) continue;
     }
     const outMs = out ? out.tms : null;
     stays.push({
@@ -498,10 +528,12 @@ function applyFenceStopCards(it) {
   const events = parseFenceEvents(markers);
   const stays = collectZoneStays(events);
   const now = Date.now();
+  const assignMs = it.assignedAt ? new Date(it.assignedAt).getTime() : NaN;
   const seen = new Set();
   const cards = [];
   for (const s of stays) {
     if (!s.zone || isRouteFence(s.zone) || isTehranCampusZone(s.zone)) continue;
+    if (Number.isFinite(assignMs) && s.inMs < assignMs) continue;
     const closed = s.outMs != null;
     const endMs = closed ? s.outMs : now;
     const dur = endMs - s.inMs;
@@ -539,10 +571,12 @@ function inferTourWindows(markers, ctx = {}) {
   const assignedMs = ctx.assignedAt ? new Date(ctx.assignedAt).getTime() : NaN;
   const loadStartMs = ctx.loadingStartedAt ? new Date(ctx.loadingStartedAt).getTime() : NaN;
   const loadEndMs = ctx.loadingEndedAt ? new Date(ctx.loadingEndedAt).getTime() : NaN;
-  const fromCandidates = [];
-  if (Number.isFinite(assignedMs)) fromCandidates.push(assignedMs - 24 * 3600000);
-  if (Number.isFinite(loadStartMs)) fromCandidates.push(loadStartMs - 8 * 3600000);
-  const fromMs = fromCandidates.length ? Math.min(...fromCandidates) : events[0]?.tms || 0;
+  const bounds = tourStartBoundsFromTimes(ctx.assignedAt, ctx.loadingEndedAt);
+  const fromMs = Number.isFinite(assignedMs)
+    ? assignedMs
+    : Number.isFinite(loadStartMs)
+      ? loadStartMs
+      : events[0]?.tms || 0;
   const scoped = events.filter((e) => e.tms >= fromMs);
   const stays = collectZoneStays(scoped);
 
@@ -622,26 +656,27 @@ function inferTourWindows(markers, ctx = {}) {
     if (!pick && originOuts.length) {
       pick = originOuts.sort((a, b) => b.tms - a.tms)[0];
     }
+    if (pick && Number.isFinite(assignedMs) && pick.tms < assignedMs) pick = null;
+    if (pick && Number.isFinite(loadEndMs) && pick.tms < loadEndMs) pick = null;
     if (pick) {
       const outIso = parseKingEventTime(pick.time) || pick.time;
       exit = stampFromIso(outIso, pick.zone);
     }
   }
 
-  const startMs = exit ? new Date(exit.iso).getTime() : null;
+  if (exit) {
+    const exMs = new Date(exit.iso).getTime();
+    if (Number.isFinite(assignedMs) && exMs < assignedMs) exit = null;
+    if (exit && Number.isFinite(loadEndMs) && new Date(exit.iso).getTime() < loadEndMs) exit = null;
+  }
+
   const destCities = ctx.destCities || [];
   const routeCities = ctx.routeCities || [];
-  const dairy = Number.isFinite(loadEndMs);
-  const afterMs = dairy
-    ? loadEndMs - 20 * 60 * 1000
-    : Number.isFinite(assignedMs)
-      ? assignedMs - 6 * 3600000
-      : Number.isFinite(startMs)
-        ? startMs
-        : scoped[0]?.tms || 0;
+  const afterMs = Number.isFinite(bounds.minMs) ? bounds.minMs : scoped[0]?.tms || 0;
   let lastLeave = null;
   for (const out of scoped) {
     if (!out.isOut || !isTehranCampusZone(out.zone) || out.tms < afterMs) continue;
+    if (!tmsInTourStartWindow(out.tms, bounds)) continue;
     const nextIn = scoped.find(
       (e) => e.isIn && !isRouteFence(e.zone) && e.tms > out.tms + 90 * 1000
     );
@@ -654,7 +689,11 @@ function inferTourWindows(markers, ctx = {}) {
     : null;
 
   let tourEnd = null;
-  const destHits = scoped.filter((e) => isDestLikeZone(e.zone, destCities, routeCities));
+  const destHits = scoped.filter(
+    (e) =>
+      isDestLikeZone(e.zone, destCities, routeCities) &&
+      (!Number.isFinite(assignedMs) || e.tms >= assignedMs)
+  );
   if (destHits.length) {
     const firstDestMs = Math.min(...destHits.map((e) => e.tms));
     for (const ev of scoped) {
@@ -691,13 +730,42 @@ function buildWarehouseGpsFromMarkers(markers, tourStart, startHub, ctx = {}) {
   return { entry, exit, tourEnd: inferred.tourEnd };
 }
 
+function applyTourStartWindowGuard(it) {
+  const bounds = tourStartBoundsFromTimes(it.assignedAt, it.warehouseLoading?.endedAt);
+  const startIso = it.gpsTour?.tourStart;
+  const startMs = startIso ? new Date(startIso).getTime() : NaN;
+  if (startIso && !tmsInTourStartWindow(startMs, bounds)) {
+    it.gpsTour = {
+      ...(it.gpsTour || {}),
+      tourStart: null,
+      startHub: null,
+      startDisplay: { jalali: null, time: null },
+      leftCampus: false,
+      mileageCan: null,
+      odoStartCan: null,
+    };
+  }
+  const exitIso = it.warehouseGps?.exit?.iso;
+  if (exitIso) {
+    const ex = new Date(exitIso).getTime();
+    if (Number.isFinite(bounds.assignMs) && ex < bounds.assignMs) {
+      it.warehouseGps = { ...it.warehouseGps, exit: null };
+    } else if (Number.isFinite(bounds.minMs) && ex < bounds.minMs && it.warehouseLoading?.endedAt) {
+      it.warehouseGps = { ...it.warehouseGps, exit: null };
+    }
+  }
+}
+
 function applyInferredTourToItem(it) {
   const markers = (it.zoneMarkerEvents || []).length
     ? it.zoneMarkerEvents
     : (it.zoneVisits || [])
         .filter((v) => v.iso)
         .map((v) => ({ type: v.type, zone: v.zone, time: v.iso }));
-  if (!markers.length) return;
+  if (!markers.length) {
+    applyTourStartWindowGuard(it);
+    return;
+  }
   const inferred = inferTourWindows(markers, {
     loadingPlace: it.loadingPlace,
     assignedAt: it.assignedAt,
@@ -707,25 +775,29 @@ function applyInferredTourToItem(it) {
     routeCities: it.routeCityNames || [],
   });
   const prevWh = it.warehouseGps || {};
+  const bounds = tourStartBoundsFromTimes(it.assignedAt, it.warehouseLoading?.endedAt);
+  let startIso = inferred.leaveExit?.iso || (inferred.leftCampus ? inferred.exit?.iso : null) || null;
+  if (startIso && !tmsInTourStartWindow(new Date(startIso).getTime(), bounds)) startIso = null;
+  const leftCampus = Boolean(startIso);
   it.warehouseGps = {
     entry: inferred.entry || prevWh.entry || null,
     exit: inferred.exit || prevWh.exit || null,
-    tourEnd: inferred.tourEnd || prevWh.tourEnd || null,
+    tourEnd: inferred.tourEnd || null,
   };
-  const leftCampus = Boolean(inferred.leftCampus) || Boolean(inferred.tourEnd);
-  const startIso = inferred.leaveExit?.iso || (inferred.leftCampus ? inferred.exit?.iso : null) || null;
   it.gpsTour = {
     ...(it.gpsTour || {}),
     tourStart: startIso,
     tourEnd: inferred.tourEnd?.iso || null,
-    startHub: inferred.leaveExit?.zone || (startIso ? inferred.exit?.zone : null) || it.gpsTour?.startHub || null,
+    startHub: startIso
+      ? inferred.leaveExit?.zone || inferred.exit?.zone || it.gpsTour?.startHub || null
+      : null,
     endHub: inferred.tourEnd?.zone || null,
     startDisplay: startIso ? toTehranDisplay(startIso) : { jalali: null, time: null },
     endDisplay: inferred.tourEnd ? toTehranDisplay(inferred.tourEnd.iso) : { jalali: null, time: null },
     endedAtStaff: Boolean(inferred.tourEnd),
     leftCampus,
-    mileageCan: it.gpsTour?.mileageCan ?? null,
-    odoStartCan: it.gpsTour?.odoStartCan ?? null,
+    mileageCan: startIso ? it.gpsTour?.mileageCan ?? null : null,
+    odoStartCan: startIso ? it.gpsTour?.odoStartCan ?? null : null,
   };
 }
 
@@ -2291,6 +2363,7 @@ async function getOpenFreightTours(req, res) {
       applyKmSinceTourStart(it);
     }
     for (const it of items) applyOpenTourJudgment(it, { phase: 'afterKm' });
+    for (const it of items) applyTourStartWindowGuard(it);
     for (const it of items) {
       applyKmSinceTourStart(it);
       applyTourResolutionToItem(it);
@@ -2424,7 +2497,7 @@ async function getOpenFreightTours(req, res) {
           ? 'شرکتی: شامل وضعیت نهایی‌شده مانند تابلو؛ GPS/حصار فقط غنی‌سازی خواندنی است.'
           : 'شخصی: فقط assignment_type شخصی روی تابلو زنده.',
         'نویز حصار: فقط انبار شخصی (امین‌زاده) شب — ورود/خروج زیر ۳ دقیقه حذف می‌شود؛ شیفت شب ستاد دست نخورده.',
-        'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج از آخرین نقطهٔ مجموعه ستاد (شهرلبنیات/انبار/پارکینگ/کارخانه) وقتی بعدش وارد حصار ستاد دیگری نشود؛ جابه‌جایی داخل تهران تور نیست. پایان = برگشت ستاد بعد از دیدن حصار مقصد.',
+        'شروع تور از تخصیص زودتر نیست؛ اگر پایان بارگیری انبار باشد از آن هم زودتر نیست؛ حداکثر ۲ روز بعد از تخصیص. حصار/تور GPS قبل از این اعلام‌بار چسبانده نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
         'مدت مصوب = ستون روزهای مورد انتظار همان ردیف شهر در مدیریت مسیرها (خواندن از دیتابیس، تطبیق دقیق نام شهر آخرین مقصد).',
