@@ -238,10 +238,16 @@ function mapDriverPeriod(r, totals) {
   };
 }
 
-const plateOverlap = (a, b) => {
-  const setA = new Set(plateDigitVariants(a));
-  return plateDigitVariants(b).some((x) => setA.has(x));
-};
+function empIdNorm(id) {
+  const s = String(id || '').replace(/^0+/, '').trim();
+  return s;
+}
+
+function costReceiverMatchesDriver(c, employeeId) {
+  const empNorm = empIdNorm(employeeId);
+  if (!empNorm) return false;
+  return empIdNorm(c.receiver_personnel_code) === empNorm;
+}
 
 async function loadDriverPlatesInPeriods(periodIds, employeeIds) {
   if (!periodIds.length || !employeeIds.length) return [];
@@ -270,15 +276,6 @@ async function loadDriverPlatesInPeriods(periodIds, employeeIds) {
 async function enrichMappedDriverRows(periodIds, mappedRows, opts = {}) {
   if (!mappedRows.length) return [];
   const employeeIds = [...new Set(mappedRows.map((r) => String(r.employeeId)).filter(Boolean))];
-  const plateRows = opts.plateRows || (await loadDriverPlatesInPeriods(periodIds, employeeIds));
-
-  const ownPlatesByEmpPeriod = new Map();
-  for (const p of plateRows) {
-    const key = `${p.period_id}::${p.employee_id}`;
-    const list = ownPlatesByEmpPeriod.get(key) || [];
-    list.push(p.plate);
-    ownPlatesByEmpPeriod.set(key, list);
-  }
 
   let costRows = opts.costRows;
   if (!costRows) {
@@ -297,20 +294,6 @@ async function enrichMappedDriverRows(periodIds, mappedRows, opts = {}) {
     } catch {
       costRows = [];
     }
-  }
-
-  const normByEmp = new Map();
-  for (const eid of employeeIds) {
-    normByEmp.set(eid, String(eid).replace(/^0+/, '') || String(eid));
-  }
-
-  function costOwnsToDriver(c, employeeId) {
-    const empNorm = normByEmp.get(employeeId);
-    const m = String(c.matched_employee_id || '').replace(/^0+/, '') || String(c.matched_employee_id || '');
-    const r = String(c.receiver_personnel_code || '').replace(/^0+/, '') || String(c.receiver_personnel_code || '');
-    if (m === empNorm || r === empNorm) return true;
-    const own = ownPlatesByEmpPeriod.get(`${c.period_id}::${employeeId}`) || [];
-    return own.some((pl) => plateOverlap(c.plate, pl) || plateOverlap(c.plate_digits, pl));
   }
 
   let financeByKey = {};
@@ -348,7 +331,7 @@ async function enrichMappedDriverRows(periodIds, mappedRows, opts = {}) {
   return mappedRows.map((row) => {
     const eid = String(row.employeeId);
     const ownCosts = costRows.filter(
-      (c) => c.period_id === row.periodId && costOwnsToDriver(c, eid)
+      (c) => c.period_id === row.periodId && costReceiverMatchesDriver(c, eid)
     );
     const travel = packTravel(financeByKey[`${row.periodId}::${eid}`] || {});
     const pay = getPayrollForRow(payrollMap, row.periodId, eid);
@@ -436,7 +419,7 @@ async function getDriverProfile(req, res) {
 
     const plateRows = await loadDriverPlatesInPeriods(periodIds, [employeeId]);
 
-    const empNorm = employeeId.replace(/^0+/, '') || employeeId;
+    const empNorm = empIdNorm(employeeId);
 
     let costRows = [];
     let incidentRows = [];
@@ -447,19 +430,10 @@ async function getDriverProfile(req, res) {
       FROM heavy_perf_vehicle_costs vc
       JOIN financial_periods fp ON fp.id = vc.period_id
       WHERE vc.period_id = ANY($1::varchar[])
-        AND (
-          regexp_replace(COALESCE(vc.matched_employee_id,''), '^0+', '') = $3
-          OR regexp_replace(COALESCE(vc.receiver_personnel_code,''), '^0+', '') = $3
-          OR regexp_replace(COALESCE(vc.plate,''), '[^0-9]', '', 'g') IN (
-            SELECT DISTINCT regexp_replace(TRIM(vehicle_plate), '[^0-9]', '', 'g') FROM heavy_perf_tours
-            WHERE employee_id = $2 AND period_id = ANY($1::varchar[])
-              AND NULLIF(TRIM(vehicle_plate), '') IS NOT NULL
-              AND NULLIF(regexp_replace(TRIM(vehicle_plate), '[^0-9]', '', 'g'), '') IS NOT NULL
-          )
-        )
+        AND NULLIF(regexp_replace(COALESCE(vc.receiver_personnel_code,''), '^0+', ''), '') = $2
       ORDER BY NULLIF(regexp_replace(COALESCE(vc.repair_center_admission_id,''), '[^0-9]', '', 'g'), '')::bigint ASC NULLS LAST
       `,
-      [periodIds, employeeId, empNorm]
+      [periodIds, empNorm]
     );
     costRows = costRes.rows;
 
@@ -559,17 +533,10 @@ async function getDriverProfile(req, res) {
       };
     });
 
-    const ownPlatesByPeriod = new Map();
-    for (const p of plateRows) {
-      const list = ownPlatesByPeriod.get(p.period_id) || [];
-      list.push(p.plate);
-      ownPlatesByPeriod.set(p.period_id, list);
-    }
-    const isOwnCost = (c) => {
-      const own = ownPlatesByPeriod.get(c.period_id) || [];
-      return own.some((pl) => plateOverlap(c.plate, pl) || plateOverlap(c.plate_digits, pl));
-    };
-    costRows = costRows.map((r) => ({ ...r, charged_to_driver: isOwnCost(r) }));
+    costRows = costRows.map((r) => ({
+      ...r,
+      charged_to_driver: costReceiverMatchesDriver(r, employeeId),
+    }));
 
     mapped = await enrichMappedDriverRows(periodIds, mapped, { costRows, plateRows });
     lastPeriod = mapped[0] || null;

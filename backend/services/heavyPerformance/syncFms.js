@@ -211,11 +211,13 @@ async function syncPeriod(period, callState) {
     max: Number(process.env.FMS_MAX_CALLS_PER_SYNC || 80),
   };
   const usedBefore = budget.used;
-  const { rows: empPlates } = await pool.query(
+  const { rows: periodEmps } = await pool.query(
     `
-    SELECT DISTINCT employee_id, TRIM(vehicle_plate) AS plate
-    FROM heavy_perf_tours
-    WHERE period_id = $1 AND employee_id IS NOT NULL
+    SELECT DISTINCT employee_id FROM heavy_perf_driver_periods
+    WHERE period_id = $1 AND NULLIF(TRIM(employee_id), '') IS NOT NULL
+    UNION
+    SELECT DISTINCT employee_id FROM heavy_perf_tours
+    WHERE period_id = $1 AND NULLIF(TRIM(employee_id), '') IS NOT NULL
     `,
     [period.id]
   );
@@ -232,8 +234,7 @@ async function syncPeriod(period, callState) {
       const hours = Number.isFinite(minutes) ? Math.round((minutes / 60) * 100) / 100 : null;
       const receiver = String(item.receiverPersonnelCode || '').trim();
       const matched =
-        empPlates.find((e) => normalizeEmp(e.employee_id) === normalizeEmp(receiver))?.employee_id ||
-        empPlates.find((e) => plateDigits(e.plate) === digits)?.employee_id ||
+        periodEmps.find((e) => normalizeEmp(e.employee_id) === normalizeEmp(receiver))?.employee_id ||
         null;
       await upsertRow('heavy_perf_vehicle_costs', ['period_id', 'repair_center_admission_id'], {
         id: crypto.randomUUID(),
@@ -338,11 +339,11 @@ async function syncPeriod(period, callState) {
     throw e;
   }
 
-  const vcCols = await colsOf('heavy_perf_vehicle_costs');
   const incCols = await colsOf('heavy_perf_incidents');
-  const matchEmp = vcCols.has('matched_employee_id')
-    ? 'vc.matched_employee_id = d.employee_id OR'
-    : '';
+  const receiverMatch = `
+    NULLIF(regexp_replace(COALESCE(vc.receiver_personnel_code,''), '^0+', ''), '')
+      = NULLIF(regexp_replace(d.employee_id, '^0+', ''), '')
+  `;
   const inRange = incCols.has('in_period_range') ? 'AND COALESCE(i.in_period_range, TRUE) IS TRUE' : '';
   await pool.query(
     `
@@ -355,27 +356,13 @@ async function syncPeriod(period, callState) {
         (
           SELECT COUNT(*)::int FROM heavy_perf_vehicle_costs vc
           WHERE vc.period_id = $1
-            AND (
-              ${matchEmp}
-              ${DIGITS_SQL('vc.plate')} IN (
-                SELECT DISTINCT ${DIGITS_SQL('t.vehicle_plate')} FROM heavy_perf_tours t
-                WHERE t.period_id = $1 AND t.employee_id = d.employee_id
-                  AND NULLIF(${DIGITS_SQL('t.vehicle_plate')}, '') IS NOT NULL
-              )
-            )
+            AND (${receiverMatch})
         ) AS adm,
         (
           SELECT COALESCE(SUM(COALESCE(vc.parts_cost,0)+COALESCE(vc.activities_cost,0)),0)
           FROM heavy_perf_vehicle_costs vc
           WHERE vc.period_id = $1
-            AND (
-              ${matchEmp}
-              ${DIGITS_SQL('vc.plate')} IN (
-                SELECT DISTINCT ${DIGITS_SQL('t.vehicle_plate')} FROM heavy_perf_tours t
-                WHERE t.period_id = $1 AND t.employee_id = d.employee_id
-                  AND NULLIF(${DIGITS_SQL('t.vehicle_plate')}, '') IS NOT NULL
-              )
-            )
+            AND (${receiverMatch})
         ) AS cost,
         (
           SELECT COUNT(*)::int FROM heavy_perf_incidents i

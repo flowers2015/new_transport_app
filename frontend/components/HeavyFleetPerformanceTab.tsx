@@ -260,6 +260,17 @@ function receiverLabel(c: Record<string, unknown>) {
     return `${String(c.receiver_full_name || '')} ${String(c.receiver_personnel_code || '')}`.trim();
 }
 
+function personnelNorm(v: unknown) {
+    const s = String(v || '').replace(/^0+/, '').trim();
+    return s;
+}
+
+function receiverIsDriver(c: Record<string, unknown>, employeeId: string) {
+    const e = personnelNorm(employeeId);
+    if (!e) return false;
+    return personnelNorm(c.receiver_personnel_code) === e;
+}
+
 const PAGE_SIZE = 20;
 
 function TablePager({
@@ -830,7 +841,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             {profileOpen && profile && last && (
                 <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setProfileOpen(false)}>
                     <div
-                        className="bg-white rounded-xl max-w-6xl w-full max-h-[92vh] overflow-auto p-4 space-y-3"
+                        className="bg-white rounded-xl w-[min(96vw,90rem)] max-w-[96vw] max-h-[94vh] overflow-y-auto overflow-x-hidden p-4 space-y-3"
                         onClick={(e) => e.stopPropagation()}
                     >
                     <div className="flex justify-between items-center border-b border-indigo-200 pb-2">
@@ -892,8 +903,8 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                         </div>
                     )}
                     {(profile.incidentsSinceBaseline?.items || []).length > 0 && (
-                        <div className="mt-2 overflow-auto">
-                            <table className="w-full text-[11px] text-center">
+                        <div className="mt-2 overflow-x-hidden">
+                            <table className="w-full text-[11px] text-center table-fixed">
                                 <thead>
                                     <tr className="bg-rose-100">
                                         <th className="p-1 border">زمان</th>
@@ -930,6 +941,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                         rows={profile.rows}
                         showDriver={false}
                         showPeriod
+                        fitWidth
                         bandCounts={profile.bandCounts}
                         onOpen={(row) => openPeriodDialog(profile.employeeId, row)}
                         onTravel={(row) =>
@@ -951,6 +963,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     />
                     {(profile.plates.length > 0 || (profile.vehicleCosts || []).length > 0) && (
                         <RepairCostTable
+                            employeeId={profile.employeeId}
                             plates={profile.plates}
                             costs={profile.vehicleCosts || []}
                             resources={profile.vehicleResources || {}}
@@ -1663,10 +1676,12 @@ function FleetBoard({
 }
 
 function RepairCostTable({
+    employeeId,
     plates,
     costs,
     resources,
 }: {
+    employeeId: string;
     plates: Profile['plates'];
     costs: Array<Record<string, unknown>>;
     resources: NonNullable<Profile['vehicleResources']>;
@@ -1729,7 +1744,8 @@ function RepairCostTable({
             .map((c, idx) => ({ c, idx }))
             .filter(({ c, idx }) => {
                 const samePeriod = !c.period_id || String(c.period_id) === String(p.periodId);
-                const ok = samePeriod && platesMatch(c.plate, p.plate);
+                const ok =
+                    samePeriod && platesMatch(c.plate, p.plate) && receiverIsDriver(c, employeeId);
                 if (ok) used.add(idx);
                 return ok;
             })
@@ -1750,13 +1766,13 @@ function RepairCostTable({
             labor: sum.labor,
             downtime: sum.downtime,
             visits: sum.visits,
-            ownMachine: true,
+            ownMachine: matches.length > 0,
         });
     });
 
     const extraByPlate = new Map<string, Record<string, unknown>[]>();
     costs.forEach((c, idx) => {
-        if (used.has(idx)) return;
+        if (used.has(idx) || !receiverIsDriver(c, employeeId)) return;
         const d = `${String(c.period_id || '')}|${plateDigitVariants(c.plate)[0] || String(c.plate || idx)}`;
         const list = extraByPlate.get(d) || [];
         list.push(c);
@@ -1779,7 +1795,7 @@ function RepairCostTable({
             labor: sum.labor,
             downtime: sum.downtime,
             visits: sum.visits,
-            ownMachine: false,
+            ownMachine: list.some((c) => receiverIsDriver(c, employeeId)),
         });
     });
 
@@ -1789,10 +1805,10 @@ function RepairCostTable({
                 جزئیات خودرو در همان دوره‌های جدول بالا
             </div>
             <p className="px-3 py-1 text-[11px] text-amber-900 bg-amber-50 border-b">
-                فقط ردیف «ماشین خودش» در جدول دوره به حساب راننده می‌رود. خودروی غریبه (تحویل به نام او بدون تور روی آن پلاک) جداست و به عملکردش وصل نمی‌شود.
+                هزینه فقط وقتی «ماشین خودش» است که تحویل‌گیرنده FMS همان راننده باشد. تور روی پلاک دیگری مالکیت تعمیرگاه نیست و به عملکرد وصل نمی‌شود.
             </p>
-            <div className="overflow-auto">
-                <table className="w-full text-xs text-center">
+            <div className="overflow-x-hidden">
+                <table className="w-full text-[11px] text-center table-fixed">
                     <thead>
                         <tr className="bg-amber-50">
                             <th className="p-1 border">دوره</th>
@@ -1968,6 +1984,7 @@ function DriverPerfTable({
     sortKey,
     sortAsc,
     onSort,
+    fitWidth,
 }: {
     rows: PeriodRow[];
     showDriver: boolean;
@@ -1982,6 +1999,7 @@ function DriverPerfTable({
     sortKey?: RosterSortKey;
     sortAsc?: boolean;
     onSort?: (k: RosterSortKey) => void;
+    fitWidth?: boolean;
 }) {
     const [page, setPage] = useState(0);
     const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -1997,8 +2015,8 @@ function DriverPerfTable({
     const metaCols = (showDriver ? 2 : 0) + (showPeriod ? 1 : 0);
     const leadingSpan = metaCols + 7;
     return (
-        <div className="overflow-auto border rounded-lg bg-white">
-            <table className="w-full text-xs text-center min-w-[1100px]">
+        <div className={`${fitWidth ? 'overflow-x-hidden' : 'overflow-auto'} border rounded-lg bg-white`}>
+            <table className={`w-full text-xs text-center ${fitWidth ? 'table-fixed' : 'min-w-[1100px]'}`}>
                 <thead>
                     <tr className="bg-slate-100">
                         {showDriver && (
