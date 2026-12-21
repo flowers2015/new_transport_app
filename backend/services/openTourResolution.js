@@ -6,6 +6,7 @@ const {
   isHqCoords,
   isHqZoneName,
   isStaffCampusName,
+  isTehranCampusZone,
   isStaffCampusCoords,
   loadingZoneMatchesOrigin,
 } = require('./openTourGeoSites');
@@ -26,8 +27,13 @@ function isStopped(item) {
   return item.liveGps?.statusLabel?.includes('متوقف') || item.liveGps?.statusLabel?.includes('موتور');
 }
 
+function hasLeftCampus(item) {
+  return item.gpsTour?.leftCampus === true;
+}
+
 function exitedIso(item) {
-  return item.warehouseGps?.exit?.iso || null;
+  if (!hasLeftCampus(item)) return null;
+  return item.gpsTour?.tourStart || item.warehouseGps?.exit?.iso || null;
 }
 
 function tourEndIso(item) {
@@ -41,7 +47,9 @@ function atStaffCampusNow(item) {
     return true;
   }
   const zone = item.liveGps?.nearestZone;
-  if (zone && (isStaffCampusName(zone) || isHqZoneName(zone))) return true;
+  if (zone && (isStaffCampusName(zone) || isHqZoneName(zone) || isTehranCampusZone(zone))) {
+    return true;
+  }
   if (item.liveGps?.atStaffDepot) return true;
   return false;
 }
@@ -66,6 +74,7 @@ function destVisitedLegacy(item) {
 }
 
 function hqReturnAfterExit(item) {
+  if (!hasLeftCampus(item)) return false;
   if (tourEndIso(item)) return true;
   const visits = item.zoneVisits || [];
   const destTimes = visits
@@ -88,6 +97,7 @@ function hqReturnAfterExit(item) {
 }
 
 function assessFakeExit(item) {
+  if (!hasLeftCampus(item)) return false;
   const exitMs = parseMs(exitedIso(item));
   if (!Number.isFinite(exitMs)) return false;
   const km = Number(item.kmSinceTourStart);
@@ -178,7 +188,11 @@ function assessTourResolution(item) {
     };
   }
 
-  if (tourEndIso(item) && isHqZoneName(item.warehouseGps?.tourEnd?.zone || item.gpsTour?.endHub)) {
+  if (
+    hasLeftCampus(item) &&
+    tourEndIso(item) &&
+    isHqZoneName(item.warehouseGps?.tourEnd?.zone || item.gpsTour?.endHub)
+  ) {
     reasons.push('پایان تور در ستاد (حصار)');
     return {
       status: 'closed',
@@ -189,7 +203,14 @@ function assessTourResolution(item) {
     };
   }
 
-  if (campus && stopped && Number.isFinite(km) && km >= MIN_REAL_MOVE_KM && !loading) {
+  if (
+    hasLeftCampus(item) &&
+    campus &&
+    stopped &&
+    Number.isFinite(km) &&
+    km >= MIN_REAL_MOVE_KM &&
+    !loading
+  ) {
     reasons.push(`در مجموعه ستاد با پیمایش ${km} کیلومتر`);
     return {
       status: 'closed',

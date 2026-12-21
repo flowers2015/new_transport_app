@@ -177,6 +177,7 @@ type PeriodRow = {
 type RosterSortKey =
     | 'driverName'
     | 'employeeId'
+    | 'periodName'
     | 'tourCount'
     | 'kilometers'
     | 'netPerformanceRial'
@@ -382,7 +383,8 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         title: string;
         source: CostShareSource;
     } | null>(null);
-    const [activePeriodId, setActivePeriodId] = useState('');
+    const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
+    const [profileOpen, setProfileOpen] = useState(false);
     const [rosterRows, setRosterRows] = useState<PeriodRow[]>([]);
     const [rosterBandCounts, setRosterBandCounts] = useState<Record<string, number>>({});
     const [rosterLoading, setRosterLoading] = useState(false);
@@ -423,13 +425,9 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     const allowed = new Set(list.map((p) => p.id));
                     const kept = prev.filter((id) => allowed.has(id));
                     if (!initialized || kept.length === 0) {
-                        return list.slice(0, 12).map((p) => p.id);
+                        return list.map((p) => p.id);
                     }
                     return kept;
-                });
-                setActivePeriodId((prev) => {
-                    if (prev && list.some((p) => p.id === prev)) return prev;
-                    return list[0]?.id || '';
                 });
                 if (!initialized) setInitialized(true);
             } catch {
@@ -458,15 +456,14 @@ const HeavyFleetPerformanceTab: React.FC = () => {
     }, [initialized, loadFleet]);
 
     const loadRoster = useCallback(async () => {
-        if (!activePeriodId) {
+        if (!initialized) return;
+        if (!qs && selectedIds.length === 0) {
             setRosterRows([]);
             return;
         }
         setRosterLoading(true);
         try {
-            const res = await fetch(getApiUrl(`heavy-performance/periods/${encodeURIComponent(activePeriodId)}/drivers`), {
-                headers: authHeaders(),
-            });
+            const res = await fetch(getApiUrl(`heavy-performance/roster?${qs}`), { headers: authHeaders() });
             if (!res.ok) throw new Error('roster');
             const data = await res.json();
             setRosterRows(data.rows || []);
@@ -477,11 +474,11 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         } finally {
             setRosterLoading(false);
         }
-    }, [activePeriodId]);
+    }, [initialized, qs, selectedIds.length]);
 
     useEffect(() => {
-        if (initialized && activePeriodId) loadRoster().catch(() => undefined);
-    }, [initialized, activePeriodId, loadRoster]);
+        if (initialized) loadRoster().catch(() => undefined);
+    }, [initialized, loadRoster]);
 
     const filteredRoster = useMemo(() => {
         const q = driverSearch.trim().toLowerCase().replace(/\s+/g, '');
@@ -500,12 +497,23 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             const n = Number(v);
             return Number.isFinite(n) ? n : null;
         };
+        if (!q) {
+            const seen = new Set<string>();
+            list = list.filter((r) => {
+                const id = String(r.employeeId || '');
+                if (!id || seen.has(id)) return false;
+                seen.add(id);
+                return true;
+            });
+        }
         const sorted = [...list].sort((a, b) => {
             let cmp = 0;
             if (rosterSortKey === 'driverName') {
                 cmp = String(a.driverName || '').localeCompare(String(b.driverName || ''), 'fa');
             } else if (rosterSortKey === 'employeeId') {
                 cmp = String(a.employeeId || '').localeCompare(String(b.employeeId || ''), 'fa');
+            } else if (rosterSortKey === 'periodName') {
+                cmp = String(b.startDate || '').localeCompare(String(a.startDate || ''));
             } else if (rosterSortKey === 'band') {
                 cmp =
                     (bandOrder[a.band || ''] ?? 9) - (bandOrder[b.band || ''] ?? 9) ||
@@ -545,6 +553,8 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                 setCompare(await res.json());
                 setProfile(null);
             } else {
+                setProfile(null);
+                setProfileOpen(true);
                 const res = await fetch(
                     getApiUrl(`heavy-performance/drivers/${encodeURIComponent(emp)}?${qs}`),
                     { headers: authHeaders() }
@@ -594,12 +604,82 @@ const HeavyFleetPerformanceTab: React.FC = () => {
         setDialog({
             title: `${row.periodName} — ${emp}`,
             tours: data.tours || [],
-            paid: data.paidToDriverRial || 0,
+            paid: data.travelCostRial || data.paidToDriverRial || 0,
             row,
         });
     };
 
     const last = profile?.lastPeriod;
+    const allPeriodsSelected = periods.length > 0 && selectedIds.length === periods.length;
+    const searching = Boolean(driverSearch.trim());
+
+    const driversTable = (
+        <div className="border-2 border-emerald-300 rounded-xl p-3 bg-emerald-50/30 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-bold text-emerald-900">جدول رانندگان</div>
+                <label className="flex items-center gap-2 text-xs">
+                    جستجو (نام یا کد پرسنلی)
+                    <input
+                        className="border rounded px-2 py-1 min-w-[14rem]"
+                        value={driverSearch}
+                        onChange={(e) => setDriverSearch(e.target.value)}
+                        placeholder="مثلاً رادان یا ۱۰۰۶۵"
+                    />
+                </label>
+            </div>
+            <p className="text-[11px] text-slate-600">
+                بدون جستجو: هر راننده یک ردیف (آخرین دورهٔ انتخاب‌شده). با جستجو: همهٔ دوره‌های تیک‌خوردهٔ همان راننده. کلیک روی
+                نام → پروفایل کامل در دیالوگ.
+            </p>
+            {rosterLoading ? (
+                <div className="text-xs text-slate-500 py-4 text-center">در حال بارگذاری رانندگان…</div>
+            ) : (
+                <DriverPerfTable
+                    rows={filteredRoster}
+                    showDriver
+                    showPeriod={searching || selectedIds.length !== 1}
+                    bandCounts={rosterBandCounts}
+                    sortKey={rosterSortKey}
+                    sortAsc={rosterSortAsc}
+                    onSort={(key) => {
+                        if (rosterSortKey === key) setRosterSortAsc((v) => !v);
+                        else {
+                            setRosterSortKey(key);
+                            setRosterSortAsc(key === 'driverName' || key === 'employeeId');
+                        }
+                    }}
+                    onOpen={(row) => {
+                        const emp = row.employeeId || '';
+                        if (emp) openPeriodDialog(emp, row);
+                    }}
+                    onTravel={(row) => {
+                        const name = row.driverName || row.employeeId || '';
+                        setTravelDialog({
+                            title: `هزینه سفر ${row.periodName} — ${name}`,
+                            breakdown: row.travelBreakdown,
+                        });
+                    }}
+                    onCostShare={(row) => {
+                        const name = row.driverName || row.employeeId || '';
+                        setCostShareDialog({
+                            title: `ترکیب هزینه‌ها — ${row.periodName} — ${name}`,
+                            source: row,
+                        });
+                    }}
+                    onBolIncome={(row) => {
+                        const emp = row.employeeId || '';
+                        if (emp) openBolIncomeDialog(emp, row, row.driverName);
+                    }}
+                    onOpenProfile={(row) => {
+                        const emp = row.employeeId || '';
+                        if (!emp) return;
+                        setMode('one');
+                        loadProfileFor(emp);
+                    }}
+                />
+            )}
+        </div>
+    );
 
     return (
         <div className="space-y-4 text-sm">
@@ -610,8 +690,41 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             <RankLegend />
 
             <div className="border rounded-lg p-3 bg-slate-50">
-                <p className="text-xs font-medium text-slate-700 mb-2">دوره‌ها برای جدول ناوگان و پروفایل چند‌ماههٔ راننده</p>
-                <div className="flex flex-wrap gap-2 mb-2">
+                <div className="flex flex-wrap gap-2 items-center">
+                    <div className="relative">
+                        <button
+                            type="button"
+                            className="px-3 py-1.5 text-xs bg-white border rounded min-w-[12rem] text-right"
+                            onClick={() => setPeriodMenuOpen((v) => !v)}
+                        >
+                            {allPeriodsSelected
+                                ? `همه دوره‌ها (${fa(periods.length)})`
+                                : `${fa(selectedIds.length)} دوره انتخاب‌شده`}{' '}
+                            ▾
+                        </button>
+                        {periodMenuOpen && (
+                            <div className="absolute right-0 mt-1 z-30 w-80 max-h-72 overflow-auto bg-white border shadow-lg rounded p-2 space-y-1">
+                                <label className="flex items-center gap-2 text-xs font-medium border-b pb-1">
+                                    <input
+                                        type="checkbox"
+                                        checked={allPeriodsSelected}
+                                        onChange={() => (allPeriodsSelected ? setSelectedIds([]) : selectAll())}
+                                    />
+                                    انتخاب همه
+                                </label>
+                                {periods.map((p) => (
+                                    <label key={p.id} className="flex items-center gap-2 text-xs py-0.5">
+                                        <input
+                                            type="checkbox"
+                                            checked={selectedIds.includes(p.id)}
+                                            onChange={() => togglePeriod(p.id)}
+                                        />
+                                        {p.periodName}
+                                    </label>
+                                ))}
+                            </div>
+                        )}
+                    </div>
                     <button type="button" onClick={selectDefault12} className="px-2 py-1 text-xs bg-white border rounded">
                         ۱۲ دورهٔ آخر
                     </button>
@@ -666,7 +779,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                 );
                                 await loadFleet();
                                 await loadRoster();
-                                if (employeeId.trim()) await loadProfile();
+                                if (profileOpen && employeeId.trim()) await loadProfile();
                             } catch {
                                 setSyncMsg('ارتباط با سرور برای FMS برقرار نشد.');
                             }
@@ -676,104 +789,13 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     </button>
                     )}
                     <span className="text-xs text-slate-500 self-center">
-                        {selectedIds.length.toLocaleString('fa-IR')} دوره انتخاب شده
+                        داده از {fa(selectedIds.length)} دورهٔ تیک‌خورده
                     </span>
                 </div>
-                {syncMsg && <div className="text-xs text-amber-800 mb-1">{syncMsg}</div>}
-                <div className="max-h-28 overflow-auto flex flex-wrap gap-2">
-                    {periods.map((p) => (
-                        <label key={p.id} className="flex items-center gap-1 text-xs bg-white border rounded px-2 py-1">
-                            <input
-                                type="checkbox"
-                                checked={selectedIds.includes(p.id)}
-                                onChange={() => togglePeriod(p.id)}
-                            />
-                            {p.periodName}
-                        </label>
-                    ))}
-                </div>
+                {syncMsg && <div className="text-xs text-amber-800 mt-1">{syncMsg}</div>}
             </div>
 
-            <div className="border-2 border-emerald-300 rounded-xl p-3 bg-emerald-50/30 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-sm font-bold text-emerald-900">جدول رانندگان (پیش‌فرض)</div>
-                    <label className="flex items-center gap-2 text-xs">
-                        جستجو (نام یا کد پرسنلی)
-                        <input
-                            className="border rounded px-2 py-1 min-w-[14rem]"
-                            value={driverSearch}
-                            onChange={(e) => setDriverSearch(e.target.value)}
-                            placeholder="مثلاً رادان یا ۱۰۰۶۵"
-                        />
-                    </label>
-                </div>
-                <div className="flex flex-wrap gap-1 max-h-24 overflow-auto">
-                    {periods.map((p) => (
-                        <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => setActivePeriodId(p.id)}
-                            className={`px-2 py-1 text-xs rounded border whitespace-nowrap ${
-                                activePeriodId === p.id
-                                    ? 'bg-emerald-700 text-white border-emerald-800'
-                                    : 'bg-white text-slate-700 hover:bg-emerald-100'
-                            }`}
-                        >
-                            {p.periodName}
-                        </button>
-                    ))}
-                </div>
-                {rosterLoading ? (
-                    <div className="text-xs text-slate-500 py-4 text-center">در حال بارگذاری رانندگان دوره…</div>
-                ) : (
-                    <DriverPerfTable
-                        rows={filteredRoster}
-                        showDriver
-                        showPeriod={false}
-                        bandCounts={rosterBandCounts}
-                        sortKey={rosterSortKey}
-                        sortAsc={rosterSortAsc}
-                        onSort={(key) => {
-                            if (rosterSortKey === key) setRosterSortAsc((v) => !v);
-                            else {
-                                setRosterSortKey(key);
-                                setRosterSortAsc(key === 'driverName' || key === 'employeeId');
-                            }
-                        }}
-                        onOpen={(row) => {
-                            const emp = row.employeeId || '';
-                            if (emp) openPeriodDialog(emp, row);
-                        }}
-                        onTravel={(row) => {
-                            const name = row.driverName || row.employeeId || '';
-                            setTravelDialog({
-                                title: `هزینه سفر ${row.periodName} — ${name}`,
-                                breakdown: row.travelBreakdown,
-                            });
-                        }}
-                        onCostShare={(row) => {
-                            const name = row.driverName || row.employeeId || '';
-                            setCostShareDialog({
-                                title: `ترکیب هزینه‌ها — ${row.periodName} — ${name}`,
-                                source: row,
-                            });
-                        }}
-                        onBolIncome={(row) => {
-                            const emp = row.employeeId || '';
-                            if (emp) openBolIncomeDialog(emp, row, row.driverName);
-                        }}
-                        onOpenProfile={(row) => {
-                            const emp = row.employeeId || '';
-                            if (!emp) return;
-                            setMode('one');
-                            loadProfileFor(emp);
-                        }}
-                    />
-                )}
-                <p className="text-[11px] text-slate-600">
-                    یک دوره از تب بالا انتخاب کنید؛ برای چند دوره و جزئیات تعمیر، کد پرسنلی را پایین وارد کنید و «نمایش» بزنید.
-                </p>
-            </div>
+            {error && <div className="text-rose-700 bg-rose-50 border border-rose-200 rounded px-3 py-2">{error}</div>}
 
             {fleet?.views && (
                 <FleetBoard
@@ -782,6 +804,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     onActive={setFleetView}
                     zoomed={fleetZoom}
                     onZoom={setFleetZoom}
+                    middle={driversTable}
                     onTravel={(row, label) =>
                         setTravelDialog({
                             title: `هزینه سفر ${row.periodName} — ${label}`,
@@ -796,58 +819,27 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     }
                 />
             )}
+            {!fleet?.views && driversTable}
 
-            <div className="flex flex-wrap gap-2 items-end">
-                <label className="flex flex-col text-xs">
-                    راننده (کد پرسنلی)
-                    <input
-                        list="hfp-drivers"
-                        className="border rounded px-2 py-1 min-w-[12rem]"
-                        value={employeeId}
-                        onChange={(e) => setEmployeeId(e.target.value)}
-                    />
-                </label>
-                <datalist id="hfp-drivers">
-                    {drivers.map((d) => (
-                        <option key={d.employeeId} value={d.employeeId}>
-                            {d.driverName}
-                        </option>
-                    ))}
-                </datalist>
-                <label className="flex items-center gap-1 text-xs mb-1">
-                    <input
-                        type="checkbox"
-                        checked={mode === 'compare'}
-                        onChange={(e) => setMode(e.target.checked ? 'compare' : 'one')}
-                    />
-                    مقایسه دو راننده
-                </label>
-                {mode === 'compare' && (
-                    <label className="flex flex-col text-xs">
-                        راننده دوم
-                        <input
-                            list="hfp-drivers"
-                            className="border rounded px-2 py-1 min-w-[12rem]"
-                            value={compareId}
-                            onChange={(e) => setCompareId(e.target.value)}
-                        />
-                    </label>
-                )}
-                <button
-                    type="button"
-                    onClick={loadProfile}
-                    disabled={loading}
-                    className="px-3 py-1.5 bg-sky-600 text-white rounded text-xs"
-                >
-                    {loading ? '...' : 'نمایش'}
-                </button>
-            </div>
+            {profileOpen && loading && !profile && (
+                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-lg px-6 py-4 text-sm">در حال بارگذاری پروفایل…</div>
+                </div>
+            )}
 
-            {error && <div className="text-rose-700 bg-rose-50 border border-rose-200 rounded px-3 py-2">{error}</div>}
-
-            {profile && last && (
-                <div className="border-2 border-indigo-300 rounded-xl p-3 bg-indigo-50/40 space-y-3">
-                    <div className="text-sm font-bold text-indigo-900 border-b border-indigo-200 pb-1">پروفایل راننده</div>
+            {profileOpen && profile && last && (
+                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setProfileOpen(false)}>
+                    <div
+                        className="bg-white rounded-xl max-w-6xl w-full max-h-[92vh] overflow-auto p-4 space-y-3"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                    <div className="flex justify-between items-center border-b border-indigo-200 pb-2">
+                        <div className="text-sm font-bold text-indigo-900">پروفایل راننده</div>
+                        <button type="button" className="text-sm" onClick={() => setProfileOpen(false)}>
+                            بستن
+                        </button>
+                    </div>
+                    <div className="bg-indigo-50/40 rounded-lg p-3 border border-indigo-100">
                     <div className="bg-white rounded-lg p-3 border border-indigo-100">
                     <div className="flex justify-between gap-2 mb-2">
                         <div>
@@ -957,15 +949,16 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                             profile.lastPeriod && openPeriodDialog(profile.employeeId, profile.lastPeriod)
                         }
                     />
+                    {(profile.plates.length > 0 || (profile.vehicleCosts || []).length > 0) && (
+                        <RepairCostTable
+                            plates={profile.plates}
+                            costs={profile.vehicleCosts || []}
+                            resources={profile.vehicleResources || {}}
+                        />
+                    )}
+                    </div>
+                    </div>
                 </div>
-            )}
-
-            {profile && (profile.plates.length > 0 || (profile.vehicleCosts || []).length > 0) && (
-                <RepairCostTable
-                    plates={profile.plates}
-                    costs={profile.vehicleCosts || []}
-                    resources={profile.vehicleResources || {}}
-                />
             )}
 
             {compare && (
@@ -1062,7 +1055,8 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                     {fa(dialog.row.eventOffrouteCount)}
                                 </div>
                                 <div>
-                                    پرداخت این دوره (جمع ریز): {fa(dialog.paid)} ریال — باید با بایگانی یکی باشد
+                                    جمع هزینه سفر این دوره (ریز تورها): {fa(dialog.paid)} ریال — همان بایگانی غذا/سوخت/عوارض/…
+                                    بدون اکسل بارنامه (اکسل روی جمع ستون دوره اضافه می‌شود)
                                 </div>
                             </div>
                         )}
@@ -1075,7 +1069,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                     <th className="p-1 border">پلاک</th>
                                     <th className="p-1 border">کیلومتر</th>
                                     <th className="p-1 border">برگشتی</th>
-                                    <th className="p-1 border">پرداخت</th>
+                                    <th className="p-1 border">هزینه سفر</th>
                                     <th className="p-1 border">سرعت</th>
                                     <th className="p-1 border">خروج مسیر</th>
                                 </tr>
@@ -1089,12 +1083,25 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                                         <td className="p-1 border font-mono">{String(t.vehicle_plate || '')}</td>
                                         <td className="p-1 border">{fa(Number(t.kilometers || 0))}</td>
                                         <td className="p-1 border">{t.has_return ? 'بله' : ''}</td>
-                                        <td className="p-1 border">{fa(Number(t.paid_to_driver_rial || 0))}</td>
+                                        <td className="p-1 border">
+                                            {t.role === 'helper'
+                                                ? '—'
+                                                : fa(Number(t.travelCostRial ?? t.paid_to_driver_rial ?? 0))}
+                                        </td>
                                         <td className="p-1 border">{fa(Number(t.event_overspeed_count || 0))}</td>
                                         <td className="p-1 border">{fa(Number(t.event_offroute_count || 0))}</td>
                                     </tr>
                                 ))}
                             </tbody>
+                            <tfoot>
+                                <tr className="bg-slate-100 font-semibold">
+                                    <td className="p-1 border text-right" colSpan={6}>
+                                        جمع هزینه سفر (تورهای اصلی)
+                                    </td>
+                                    <td className="p-1 border">{fa(dialog.paid)}</td>
+                                    <td className="p-1 border" colSpan={2} />
+                                </tr>
+                            </tfoot>
                         </table>
                     </div>
                 </div>
@@ -1498,6 +1505,7 @@ function FleetBoard({
     onActive,
     zoomed,
     onZoom,
+    middle,
     onTravel,
     onCostShare,
 }: {
@@ -1506,6 +1514,7 @@ function FleetBoard({
     onActive: (k: 'all' | 'trailer' | 'ten') => void;
     zoomed: boolean;
     onZoom: (v: boolean) => void;
+    middle?: React.ReactNode;
     onTravel: (row: FleetPeriodRow, label: string) => void;
     onCostShare: (row: FleetPeriodRow, label: string) => void;
 }) {
@@ -1549,6 +1558,7 @@ function FleetBoard({
     return (
         <div className="border-2 border-slate-300 rounded-xl p-3 bg-white space-y-4">
             {panel}
+            {middle}
             <div>
                 <div className="text-xs font-semibold mb-1">تریلی و ده‌چرخ کنار هم (جدول بالا «کل» را دارد)</div>
                 <div className="overflow-auto border-2 border-slate-300 rounded-lg">
@@ -2009,7 +2019,15 @@ function DriverPerfTable({
                                 />
                             </>
                         )}
-                        {showPeriod && <th className="p-1 border">دوره</th>}
+                        {showPeriod && (
+                            <SortTh
+                                label="دوره"
+                                sortKey="periodName"
+                                activeKey={sortKey}
+                                asc={sortAsc}
+                                onSort={onSort}
+                            />
+                        )}
                         <th className="p-1 border">دسته</th>
                         <SortTh
                             label="تور"

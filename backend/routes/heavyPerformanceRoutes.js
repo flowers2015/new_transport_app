@@ -38,6 +38,7 @@ const hpShare = [
 ];
 
 router.get('/meta', ...hpShare, getMeta);
+router.get('/roster', ...hpShare, getPeriodDrivers);
 router.get('/periods/:periodId/drivers', ...hpShare, getPeriodDrivers);
 router.get('/fleet', ...hpShare, getFleet);
 router.get('/compare', ...hpShare, getCompare);

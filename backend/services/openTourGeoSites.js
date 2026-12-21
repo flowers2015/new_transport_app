@@ -168,6 +168,29 @@ function isHqZoneName(zoneName) {
   return false;
 }
 
+/**
+ * کل مجموعه تهران: کارخانه/بارگیری + انبار/پارکینگ/تعمیرگاه.
+ * جابه‌جایی بین این حصارها تور نیست.
+ */
+function isTehranCampusZone(zoneName) {
+  if (findSiteForZoneName(zoneName) || isStaffCampusName(zoneName) || isHqZoneName(zoneName)) {
+    return true;
+  }
+  const n = norm(zoneName);
+  if (!n) return false;
+  if (n.includes('شهرلبنیات') || n.includes('شهر لبنیات')) return true;
+  if (n.includes('انبار مرکزی') || n.includes('پخش تهران')) return true;
+  if (n.includes('پارکینگ') && n.includes('میهن')) return true;
+  if (n.includes('تعمیرگاه') && (n.includes('میهن') || n.includes('ستاد'))) return true;
+  if (n.includes('سکو شیر')) return true;
+  if (n.includes('امین زاد')) return true;
+  if (n.includes('پاندا') || n.includes('گلفام')) return true;
+  if (n.includes('فروتلند') || n.includes('شهر نوشیدنی') || n.includes('شهرنوشیدنی')) return true;
+  if (n.includes('کارخانه میهن')) return true;
+  if (n.includes('آریا') && n.includes('دیزل')) return true;
+  return false;
+}
+
 function loadingZoneMatchesOrigin(zoneName, originCity) {
   if (!originCity) return false;
   const aliases = loadingZonesForOrigin(originCity);
@@ -187,6 +210,7 @@ module.exports = {
   isHqCoords,
   isHqZoneName,
   isStaffCampusName,
+  isTehranCampusZone,
   isStaffCampusCoords,
   zoneMatchesSite,
   haversineM,

@@ -31,6 +31,7 @@ const {
   isHqCoords,
   isHqZoneName,
   isStaffCampusName,
+  isTehranCampusZone,
   isStaffCampusCoords,
   loadingZonesForOrigin,
 } = require('../services/openTourGeoSites');
@@ -39,7 +40,11 @@ const {
   pastApprovedWindow,
   settledHomeWithoutEvidence,
 } = require('../services/openTourResolution');
-const { applyOpenTourJudgment } = require('../services/openTourJudge');
+const {
+  applyOpenTourJudgment,
+  liveStillOnCampus,
+  MIN_TOUR_KM,
+} = require('../services/openTourJudge');
 
 const DRIVER_NAME_JOINS = `
   LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
@@ -177,6 +182,10 @@ function applyTourResolutionToItem(it) {
 /** پیمایش از شروع تور: odo_start ذخیره‌شده، یا ورود/خروج حصار نزدیک خروج بارگیری، منهای CAN/io192 لحظه‌ای */
 function applyKmSinceTourStart(it) {
   if (!it) return;
+  if (!it.gpsTour?.leftCampus) {
+    it.kmSinceTourStart = null;
+    return;
+  }
   let odoStart = safeFloat(it.gpsTour?.odoStartCan);
   let odoEnd = it.liveGps?.odoCanNow != null ? safeFloat(it.liveGps.odoCanNow) : null;
 
@@ -458,6 +467,63 @@ function collectZoneStays(events) {
   return stays;
 }
 
+const MIN_FENCE_STOP_MS = 30 * 60 * 1000;
+
+function formatStayFa(ms) {
+  if (!Number.isFinite(ms) || ms < 0) ms = 0;
+  const mins = Math.max(0, Math.round(ms / 60000));
+  if (mins < 60) return `${mins}د`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h}س ${m}د` : `${h}س`;
+}
+
+function clockHm(timeStr) {
+  const s = String(timeStr || '');
+  return s.length >= 5 ? s.slice(0, 5) : s || null;
+}
+
+function applyFenceStopCards(it) {
+  const markers = (it.zoneMarkerEvents || []).length
+    ? it.zoneMarkerEvents
+    : (it.zoneVisits || [])
+        .filter((v) => v.iso || v.time)
+        .map((v) => ({ type: v.type, zone: v.zone, time: v.iso || v.time }));
+  if (!markers.length) {
+    it.fenceStops = [];
+    return;
+  }
+  const events = parseFenceEvents(markers);
+  const stays = collectZoneStays(events);
+  const now = Date.now();
+  const seen = new Set();
+  const cards = [];
+  for (const s of stays) {
+    if (!s.zone || isRouteFence(s.zone) || isTehranCampusZone(s.zone)) continue;
+    const closed = s.outMs != null;
+    const endMs = closed ? s.outMs : now;
+    const dur = endMs - s.inMs;
+    if (dur < MIN_FENCE_STOP_MS) continue;
+    const key = `${s.zone}|${s.inMs}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const inDisp = toTehranDisplay(s.inEv.time);
+    const outDisp = closed ? toTehranDisplay(s.outEv.time) : { jalali: null, time: null };
+    cards.push({
+      zone: s.zone,
+      inJalali: inDisp.jalali,
+      inTime: clockHm(inDisp.time),
+      outJalali: outDisp.jalali,
+      outTime: clockHm(outDisp.time),
+      inside: !closed,
+      durationFa: formatStayFa(dur),
+      inMs: s.inMs,
+    });
+  }
+  cards.sort((a, b) => a.inMs - b.inMs);
+  it.fenceStops = cards.map(({ inMs, ...rest }) => rest);
+}
+
 function isDestLikeZone(zoneName, destCities, routeCities) {
   return fenceMatchesDestCities(zoneName, destCities, routeCities);
 }
@@ -563,6 +629,11 @@ function inferTourWindows(markers, ctx = {}) {
   const startMs = exit ? new Date(exit.iso).getTime() : null;
   const destCities = ctx.destCities || [];
   const routeCities = ctx.routeCities || [];
+  const nextInAfterLoadExit = Number.isFinite(startMs)
+    ? scoped.find((e) => e.isIn && !isRouteFence(e.zone) && e.tms > startMs + 90 * 1000)
+    : null;
+  const leftCampus = Boolean(exit) && !(nextInAfterLoadExit && isTehranCampusZone(nextInAfterLoadExit.zone));
+
   const hqEndAfterMs = Number.isFinite(startMs)
     ? startMs
     : Number.isFinite(loadEndMs)
@@ -572,26 +643,28 @@ function inferTourWindows(markers, ctx = {}) {
         : scoped[0]?.tms || 0;
 
   let tourEnd = null;
-  for (const ev of scoped) {
-    if (!ev.isIn || ev.tms <= hqEndAfterMs) continue;
-    if (!isHqReturnOrWorkshop(ev.zone)) continue;
-    if (loadStay && ev.zone === loadStay.zone) continue;
-    if (isLoadingPlantZone(ev.zone)) continue;
-    const destVisited = scoped.some(
-      (x) =>
-        x.tms > hqEndAfterMs &&
-        x.tms < ev.tms &&
-        isDestLikeZone(x.zone, destCities, routeCities)
-    );
-    const longAway = startMs != null && ev.tms - startMs >= 4 * 3600000;
-    if (destVisited || longAway) {
-      const endIso = parseKingEventTime(ev.time) || ev.time;
-      tourEnd = stampFromIso(endIso, ev.zone);
-      break;
+  if (leftCampus) {
+    for (const ev of scoped) {
+      if (!ev.isIn || ev.tms <= hqEndAfterMs) continue;
+      if (!isHqReturnOrWorkshop(ev.zone)) continue;
+      if (isTehranCampusZone(ev.zone) && ev.tms - hqEndAfterMs < 45 * 60 * 1000) continue;
+      if (loadStay && ev.zone === loadStay.zone) continue;
+      if (isLoadingPlantZone(ev.zone)) continue;
+      const destVisited = scoped.some(
+        (x) =>
+          x.tms > hqEndAfterMs &&
+          x.tms < ev.tms &&
+          isDestLikeZone(x.zone, destCities, routeCities)
+      );
+      if (destVisited) {
+        const endIso = parseKingEventTime(ev.time) || ev.time;
+        tourEnd = stampFromIso(endIso, ev.zone);
+        break;
+      }
     }
   }
 
-  return { entry, exit, tourEnd };
+  return { entry, exit, tourEnd, leftCampus };
 }
 
 function buildWarehouseGpsFromMarkers(markers, tourStart, startHub, ctx = {}) {
@@ -634,19 +707,24 @@ function applyInferredTourToItem(it) {
   it.warehouseGps = {
     entry: inferred.entry || prevWh.entry || null,
     exit: inferred.exit || prevWh.exit || null,
-    tourEnd: inferred.tourEnd || prevWh.tourEnd || null,
+    tourEnd: inferred.leftCampus ? inferred.tourEnd || prevWh.tourEnd || null : null,
   };
-  if (!inferred.exit?.iso && !inferred.entry?.iso && !inferred.tourEnd?.iso) return;
-  const startIso = inferred.exit?.iso || it.gpsTour?.tourStart || null;
+  const liveCampus = liveStillOnCampus(it);
+  const leftCampus = Boolean(inferred.leftCampus) && !liveCampus;
+  const startIso = leftCampus ? inferred.exit?.iso || it.gpsTour?.tourStart || null : null;
   it.gpsTour = {
     ...(it.gpsTour || {}),
     tourStart: startIso,
-    tourEnd: inferred.tourEnd?.iso || null,
-    startHub: inferred.exit?.zone || it.gpsTour?.startHub || null,
-    endHub: inferred.tourEnd?.zone || null,
-    startDisplay: startIso ? toTehranDisplay(startIso) : it.gpsTour?.startDisplay,
-    endDisplay: inferred.tourEnd ? toTehranDisplay(inferred.tourEnd.iso) : { jalali: null, time: null },
-    endedAtStaff: Boolean(inferred.tourEnd),
+    tourEnd: leftCampus ? inferred.tourEnd?.iso || null : null,
+    startHub: leftCampus ? inferred.exit?.zone || it.gpsTour?.startHub || null : null,
+    endHub: leftCampus ? inferred.tourEnd?.zone || null : null,
+    startDisplay: startIso ? toTehranDisplay(startIso) : { jalali: null, time: null },
+    endDisplay:
+      leftCampus && inferred.tourEnd
+        ? toTehranDisplay(inferred.tourEnd.iso)
+        : { jalali: null, time: null },
+    endedAtStaff: Boolean(leftCampus && inferred.tourEnd),
+    leftCampus,
     mileageCan: it.gpsTour?.mileageCan ?? null,
     odoStartCan: it.gpsTour?.odoStartCan ?? null,
   };
@@ -1092,7 +1170,9 @@ function isOpenTourResolved(item) {
   if (item.tourResolution?.status === 'closed') return true;
   if (item.tourResolution?.status === 'open') return false;
   if (destinationVisited(item) && returnedToHqAfterExit(item)) return true;
-  if (item.gpsTour?.endedAtStaff || item.warehouseGps?.tourEnd?.iso) return true;
+  if (item.gpsTour?.leftCampus && (item.gpsTour?.endedAtStaff || item.warehouseGps?.tourEnd?.iso)) {
+    return true;
+  }
   if (!tourHasExited(item)) return false;
   if (!returnedToHqAfterExit(item)) return false;
   const assignedMs = item.assignedAt ? new Date(item.assignedAt).getTime() : NaN;
@@ -1150,11 +1230,7 @@ function assessLoadTimeGap(item) {
 }
 
 function tourDepartureRecorded(item) {
-  return Boolean(
-    item.warehouseGps?.exit?.iso ||
-    item.gpsTour?.tourStart ||
-    item.warehouseGps?.exit?.jalali,
-  );
+  return Boolean(item.gpsTour?.leftCampus && (item.gpsTour?.tourStart || item.warehouseGps?.exit?.iso));
 }
 
 function tourHasExited(item) {
@@ -1162,12 +1238,11 @@ function tourHasExited(item) {
 }
 
 function clearlyEnRouteFromDepot(item) {
+  if (liveStillOnCampus(item)) return false;
+  const km = Number(item.kmSinceTourStart);
+  if (Number.isFinite(km) && km >= MIN_TOUR_KM) return true;
   const speed = item.liveGps?.speed;
-  if (item.liveGps?.moving && speed != null && speed > 12) return true;
-  if (speed != null && speed > 25) return true;
-  const km = item.kmSinceTourStart;
-  if (km != null && Number.isFinite(km) && km > 2) return true;
-  if (item.liveGps?.atStaffDepot === false && speed != null && speed > 8) return true;
+  if (item.liveGps?.atStaffDepot === false && speed != null && speed > 25) return true;
   return false;
 }
 
@@ -1205,6 +1280,7 @@ function returnedToHqAfterDest(item) {
 }
 
 function returnedToHqAfterExit(item) {
+  if (!item.gpsTour?.leftCampus) return false;
   if (item.warehouseGps?.tourEnd?.iso) return true;
   if (returnedToHqAfterDest(item)) return true;
   const exitMs = item.warehouseGps?.exit?.iso
@@ -2220,6 +2296,7 @@ async function getOpenFreightTours(req, res) {
       it.operationalOpen = isPhysicallyEnRoute(it);
       it.enRoute = it.onLiveBoard;
       it.departureAlert = assessDepartureAlert(it);
+      applyFenceStopCards(it);
     }
 
     const boardItems = items.filter((i) => i.onLiveBoard);
@@ -2340,12 +2417,13 @@ async function getOpenFreightTours(req, res) {
           ? 'شرکتی: شامل وضعیت نهایی‌شده مانند تابلو؛ GPS/حصار فقط غنی‌سازی خواندنی است.'
           : 'شخصی: فقط assignment_type شخصی روی تابلو زنده.',
         'نویز حصار: فقط انبار شخصی (امین‌زاده) شب — ورود/خروج زیر ۳ دقیقه حذف می‌شود؛ شیفت شب ستاد دست نخورده.',
-        'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج بارگیری. پایان = برگشت ستاد بعد از مقصد — سفر بعدی قاطی نمی‌شود.',
+        'تور: ورود/خروج محل بارگیری از حصار همان محل (نه اولین فلیکر ستاد). شروع تور = خروج از آخرین نقطهٔ مجموعه ستاد (شهرلبنیات/انبار/پارکینگ/کارخانه) وقتی بعدش وارد حصار ستاد دیگری نشود؛ جابه‌جایی داخل تهران تور نیست. پایان = برگشت ستاد بعد از دیدن حصار مقصد.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
         'مدت مصوب = ستون روزهای مورد انتظار همان ردیف شهر در مدیریت مسیرها (خواندن از دیتابیس، تطبیق دقیق نام شهر آخرین مقصد).',
         'پاستوریزه: بعد از «پایان بارگیری انبار» اگر خروج/شروع تور خالی باشد → هشدار زرد. بستنی: قبل از شروع تور هشدار حرکت نمی‌آید.',
         'رویداد حصار: دالان جاده‌ای (نام چند شهر با خط تیره، مثل کرمان-جیرفت-بندرعباس) نشان داده نمی‌شود؛ فقط ورود/خروج مشتری و ستاد.',
+        'ستون توقف حصار: ماندن ≥۳۰ دقیقه در حصار غیرستاد (دالان و مجموعه تهران حذف). تا ۴ کارت در یک نگاه؛ بقیه اسکرول افقی.',
         'مدت مصوب = ستون approved_allowance (حق ماموریت مصوب) در dispatch_routes؛ بین مقاصد شهر با بیشترین کیلومتر. اگر خالی بود از عدد داخل expected_days.',
         'ورود ستاد بعد از حصار شعبه/شهر مقصد (با تطبیق نام شهرهای مدیریت مسیر، مثل شعبه ساری) = پایان تور؛ خروج چندثانیه‌ای ستاد میپینگ است نه حرکت دوباره.',
         'از جدول خارج می‌شود اگر حصار/مقصد/کیلومتر تمام بودن را نشان دهد؛ اگر نه: مصوب گذشته و الان در مجموعه تهران ایستاده باشد.',
@@ -2353,7 +2431,7 @@ async function getOpenFreightTours(req, res) {
         'بعد از ثبت خروج/شروع تور: اگر هنوز در انبار مرکزی/ستاد/پارکینگ ایستاده و مقصد نرفته → هشدار قرمز (بستنی و پاستوریزه).',
         'ساعت حصار King به‌صورت UTC خوانده و به تهران (UTC+03:30) تبدیل می‌شود.',
         'اتمام تور: توقف در انبار مرکزی/پخش تهران/تعمیرگاه ستاد — این ردیف‌ها در جدول در مسیر نمی‌آیند.',
-        'پیمایش از شروع تور: فقط CAN یا IO192 لحظه‌ای منهای odo_start تور یا کیلومتر لحظهٔ ورود/خروج حصار نزدیک شروع تور.',
+        'پیمایش از شروع تور فقط بعد از خروج واقعی از مجموعه ستاد پر می‌شود؛ ۲–۳ کیلومتر شهرلبنیات→انبار پیمایش تور نیست.',
         'تشخیص باز/تمام تور: امتیاز شواهد (ستاد GPS، پیمایش، مقصد، خروج جعلی حصار) — فقط همین API داشبورد.',
         'نوبت اعلام‌بار: فقط خواندن dispatch_queue_entries — ثبت نوبت دست نخورده.',
       ],

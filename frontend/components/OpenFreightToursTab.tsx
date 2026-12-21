@@ -67,6 +67,15 @@ type OpenTourRow = {
     tourEnd?: (TimeStack & { zone?: string }) | null;
   };
   zoneVisits?: Array<{ type?: string; zone?: string } & TimeStack>;
+  fenceStops?: Array<{
+    zone?: string;
+    inJalali?: string | null;
+    inTime?: string | null;
+    outJalali?: string | null;
+    outTime?: string | null;
+    inside?: boolean;
+    durationFa?: string;
+  }>;
   liveGps?: LiveGps | null;
   gpsTour?: {
     startHub?: string | null;
@@ -142,6 +151,7 @@ const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTour
       return {
         ...r,
         zoneVisits: n.zoneVisits?.length ? n.zoneVisits : r.zoneVisits,
+        fenceStops: Array.isArray(n.fenceStops) ? n.fenceStops : r.fenceStops,
         zoneSource: n.zoneSource ?? r.zoneSource,
         warehouseGps:
           serverExit || n.warehouseGps?.entry?.jalali || n.warehouseGps?.tourEnd?.jalali || n.tourJudge?.exitFilledByJudge
@@ -267,6 +277,45 @@ const TimeCell: React.FC<{ stack?: TimeStack | null; sub?: string | null }> = ({
     {sub ? <div className="text-[10px] text-slate-600 mt-0.5">{sub}</div> : null}
   </div>
 );
+
+const FenceStopStrip: React.FC<{
+  stops?: OpenTourRow['fenceStops'];
+}> = ({ stops }) => {
+  if (!stops?.length) return <span className="text-slate-400">—</span>;
+  return (
+    <div
+      className="overflow-x-auto"
+      style={{ width: '27.5rem', maxWidth: '27.5rem' }}
+      title="توقف ≥۳۰ دقیقه در حصار غیرستاد — بعد از ۴ کارت اسکرول افقی"
+    >
+      <div className="flex flex-row flex-nowrap gap-1 w-max">
+        {stops.map((s, i) => (
+          <div
+            key={`${s.zone}-${s.inTime}-${i}`}
+            className="shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 py-1 leading-tight"
+            style={{ width: '6.5rem' }}
+            title={`${s.zone || ''} · ورود ${s.inJalali || ''} ${s.inTime || ''} · خروج ${
+              s.inside ? 'داخل' : `${s.outJalali || ''} ${s.outTime || ''}`
+            } · ${s.durationFa || ''}`}
+          >
+            <div className="text-[10px] font-semibold text-slate-800 truncate">{s.zone || '—'}</div>
+            <div className="tabular-nums text-[10px] text-slate-600">
+              {s.inTime || '—'}
+              {s.inJalali ? <span className="text-slate-400"> {s.inJalali.slice(5)}</span> : null}
+            </div>
+            <div className="tabular-nums text-[10px] text-slate-600">
+              {s.inside ? 'داخل' : s.outTime || '—'}
+              {!s.inside && s.outJalali && s.outJalali !== s.inJalali ? (
+                <span className="text-slate-400"> {s.outJalali.slice(5)}</span>
+              ) : null}
+            </div>
+            <div className="tabular-nums text-[10px] font-medium text-sky-800">{s.durationFa || '—'}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 const OpenFreightToursTab: React.FC = () => {
   const [loading, setLoading] = useState(false);
@@ -743,7 +792,7 @@ const OpenFreightToursTab: React.FC = () => {
       </div>
 
       <div className="border rounded-lg bg-white max-h-[calc(100vh-12rem)] overflow-auto">
-        <table className="w-full text-[11px] text-right min-w-[1400px] border-separate border-spacing-0">
+        <table className="w-full text-[11px] text-right min-w-[1680px] border-separate border-spacing-0">
           <thead className="sticky top-0 z-20">
             <tr className="text-[10px]">
               {(
@@ -777,6 +826,12 @@ const OpenFreightToursTab: React.FC = () => {
                 </th>
               ))}
               <th
+                className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0 min-w-[28rem]"
+                title="توقف ≥۳۰ دقیقه در حصار غیرستاد — دالان و مجموعه تهران نیست. ۴ کارت در یک نگاه، بقیه اسکرول افقی"
+              >
+                توقف حصار (≥۳۰د)
+              </th>
+              <th
                 className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0"
                 title="ورود/خروج حصار مشتری — دالان جاده‌ای (نام چند شهر با خط تیره) نشان داده نمی‌شود"
               >
@@ -788,7 +843,7 @@ const OpenFreightToursTab: React.FC = () => {
           <tbody>
             {!filtered.length && (
               <tr>
-                <td colSpan={15} className="p-8 text-center text-slate-500">
+                <td colSpan={16} className="p-8 text-center text-slate-500">
                   {loading ? 'در حال دریافت…' : 'ردیفی نیست'}
                 </td>
               </tr>
@@ -929,6 +984,9 @@ const OpenFreightToursTab: React.FC = () => {
                   ) : (
                     <span className="text-slate-400">—</span>
                   )}
+                </td>
+                <td className="p-2 border-l align-top">
+                  <FenceStopStrip stops={r.fenceStops} />
                 </td>
                 <td className="p-2 border-l max-w-[140px]">
                   {(r.zoneVisits || []).length ? (

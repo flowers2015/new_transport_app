@@ -646,28 +646,39 @@ async function getPeriodDrivers(req, res) {
     } catch (e) {
       console.warn('⚠️ [heavy-perf] ensureFmsColumns:', e.message);
     }
-    const periodId = String(req.params.periodId || '').trim();
-    if (!periodId) return res.status(400).json({ message: 'شناسه دوره الزامی است.' });
+    const allPeriods = await listClosedPeriods();
+    const fromParam = String(req.params.periodId || '').trim();
+    const requested = fromParam ? [fromParam] : parsePeriodIds(req.query.periodIds);
+    const selected = requested.length
+      ? allPeriods.filter((p) => requested.includes(p.id))
+      : allPeriods;
+    const periodIds = selected.map((p) => p.id);
+    if (!periodIds.length) {
+      return res.json({ periodIds: [], rows: [], bandCounts: bandCounts([]) });
+    }
     const { rows } = await pool.query(
       `
       SELECT dp.*, fp.period_name, fp.start_date, fp.end_date, fp.closed_at
       FROM heavy_perf_driver_periods dp
       JOIN financial_periods fp ON fp.id = dp.period_id
-      WHERE dp.period_id = $1
-      ORDER BY dp.driver_name ASC NULLS LAST, dp.employee_id ASC
+      WHERE dp.period_id = ANY($1::varchar[])
+      ORDER BY fp.closed_at DESC NULLS LAST, fp.start_date DESC, dp.driver_name ASC NULLS LAST, dp.employee_id ASC
       `,
-      [periodId]
+      [periodIds]
     );
-    const fleetTotals = {
-      tours: rows.reduce((s, r) => s + (Number(r.tour_count) || 0), 0),
-      km: rows.reduce((s, r) => s + (Number(r.kilometers) || 0), 0),
-    };
-    let mapped = rows.map((r) => mapDriverPeriod(r, fleetTotals));
-    mapped = await enrichMappedDriverRows([periodId], mapped);
-    const periodName = rows[0]?.period_name || '';
+    const totalsByPeriod = new Map();
+    for (const r of rows) {
+      const cur = totalsByPeriod.get(r.period_id) || { tours: 0, km: 0 };
+      cur.tours += Number(r.tour_count) || 0;
+      cur.km += Number(r.kilometers) || 0;
+      totalsByPeriod.set(r.period_id, cur);
+    }
+    let mapped = rows.map((r) =>
+      mapDriverPeriod(r, totalsByPeriod.get(r.period_id) || { tours: 0, km: 0 })
+    );
+    mapped = await enrichMappedDriverRows(periodIds, mapped);
     res.json({
-      periodId,
-      periodName,
+      periodIds,
       rows: mapped,
       bandCounts: bandCounts(mapped.filter((r) => r.rankEligible)),
     });
@@ -693,26 +704,62 @@ async function getDriverPeriodBolDetails(req, res) {
   }
 }
 
+function travelFromTourRow(r) {
+  if (String(r.role || '') !== 'main') return emptyTravel();
+  const helperId = String(r.dc_helper_employee_id || '').trim();
+  return packTravel({
+    food_cost: r.food_cost,
+    fuel_cost: r.fuel_cost,
+    toll_cost: r.toll_cost,
+    loading_cost: r.loading_cost,
+    bill_of_lading_cost: r.bill_of_lading_cost,
+    return_cargo_cost: r.return_cargo_cost,
+    return_inter_branch_cost: r.return_inter_branch_cost,
+    return_bill_cost: r.return_bill_cost,
+    multi_unload_cost: r.multi_unload_cost,
+    excess_mission_cost: r.excess_mission_cost,
+    fixed_allowance: r.dc_fixed_allowance,
+    helper_allowance: helperId ? r.dc_helper_allowance : 0,
+    helper_food: helperId ? r.dc_helper_food : 0,
+    helper_excess: helperId ? r.dc_helper_excess : 0,
+  });
+}
+
 async function getDriverPeriodTours(req, res) {
   try {
     const employeeId = String(req.params.employeeId || '').trim();
     const periodId = String(req.params.periodId || '').trim();
     const { rows } = await pool.query(
       `
-      SELECT t.*, fp.period_name
+      SELECT t.*, fp.period_name,
+             COALESCE(dc.fixed_allowance, 0) AS dc_fixed_allowance,
+             COALESCE(dc.helper_driver_allowance, 0) AS dc_helper_allowance,
+             COALESCE(dc.helper_driver_food_cost, 0) AS dc_helper_food,
+             COALESCE(dc.helper_driver_excess_mission_cost, 0) AS dc_helper_excess,
+             dc.helper_driver_employee_id AS dc_helper_employee_id
       FROM heavy_perf_tours t
       JOIN financial_periods fp ON fp.id = t.period_id
+      LEFT JOIN driver_calculations dc ON dc.id::text = t.source_calculation_id::text
       WHERE t.employee_id = $1 AND t.period_id = $2
       ORDER BY t.bill_of_lading_date DESC NULLS LAST, t.role ASC
       `,
       [employeeId, periodId]
     );
-    const paid = rows.reduce((s, r) => s + (Number(r.paid_to_driver_rial) || 0), 0);
+    const tours = rows.map((r) => {
+      const travel = travelFromTourRow(r);
+      return {
+        ...r,
+        travelCostRial: travel.total,
+        travelBreakdown: travel,
+      };
+    });
+    const travelTotal = tours.reduce((s, t) => s + (Number(t.travelCostRial) || 0), 0);
     res.json({
       employeeId,
       periodId,
-      tours: rows,
-      paidToDriverRial: paid,
+      tours,
+      travelCostRial: travelTotal,
+      paidToDriverRial: travelTotal,
     });
   } catch (e) {
     console.error('❌ [heavy-perf] getDriverPeriodTours', e);

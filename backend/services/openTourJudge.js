@@ -5,8 +5,12 @@
 const {
   isHqZoneName,
   isStaffCampusName,
+  isTehranCampusZone,
   loadingZoneMatchesOrigin,
 } = require('./openTourGeoSites');
+
+const MIN_TOUR_KM = 20;
+const INTRA_CAMPUS_REENTER_MS = 3 * 3600000;
 
 function normZone(s) {
   return String(s || '')
@@ -71,6 +75,45 @@ function isRouteFence(zoneName) {
 
 function isOutType(type) {
   return /خروج|out/i.test(String(type || ''));
+}
+
+function isInType(type) {
+  return /ورود|in/i.test(String(type || ''));
+}
+
+function liveStillOnCampus(item) {
+  if (item.liveGps?.atStaffDepot === true) return true;
+  const zone = item.liveGps?.nearestZone;
+  if (zone && isTehranCampusZone(zone)) return true;
+  return false;
+}
+
+/** خروج از یک حصار ستاد فقط وقتی شروع تور است که بعدش وارد حصار ستاد دیگری نشود. */
+function exitLeavesTehranCampus(item, exitTms) {
+  if (!Number.isFinite(exitTms)) return false;
+  const markers = markersFromItem(item);
+  let nextIn = null;
+  for (const m of markers) {
+    if (!isInType(m.type) || !m.zone || isRouteFence(m.zone)) continue;
+    const dt = parseKingEventTime(m.time);
+    if (!dt) continue;
+    const tms = dt.getTime();
+    if (tms <= exitTms + 90 * 1000) continue;
+    if (!nextIn || tms < nextIn.tms) nextIn = { zone: m.zone, tms };
+  }
+  if (nextIn && isTehranCampusZone(nextIn.zone) && nextIn.tms - exitTms <= INTRA_CAMPUS_REENTER_MS) {
+    return false;
+  }
+  if (liveStillOnCampus(item)) {
+    const km = Number(item.kmSinceTourStart);
+    if (!Number.isFinite(km) || km < MIN_TOUR_KM) return false;
+  }
+  if (nextIn && !isTehranCampusZone(nextIn.zone)) return true;
+  const km = Number(item.kmSinceTourStart);
+  if (!liveStillOnCampus(item) && Number.isFinite(km) && km >= MIN_TOUR_KM) return true;
+  const sp = item.liveGps?.speed;
+  if (!liveStillOnCampus(item) && sp != null && sp > 25) return true;
+  return false;
 }
 
 function zoneMatchesLoadingPlace(item, zoneName) {
@@ -145,34 +188,32 @@ function collectExitEventsAfterAnchor(item) {
 }
 
 function physicallyAwayFromCampus(item) {
+  if (liveStillOnCampus(item)) return false;
   const km = Number(item.kmSinceTourStart);
-  if (Number.isFinite(km) && km > 25) return true;
-  const zone = item.liveGps?.nearestZone;
-  if (zone && !isStaffCampusName(zone)) return true;
-  if (item.liveGps?.atStaffDepot === false) {
-    if (Number.isFinite(km) && km > 8) return true;
-    const sp = item.liveGps?.speed;
-    if (sp != null && sp > 10) return true;
-  }
+  if (Number.isFinite(km) && km >= MIN_TOUR_KM) return true;
+  const sp = item.liveGps?.speed;
+  if (item.liveGps?.atStaffDepot === false && sp != null && sp > 25) return true;
   return false;
 }
 
 function pickDepartureExit(item, exits, { allowAnyExit = false } = {}) {
   if (!exits.length) return null;
+  const leaving = exits.filter((e) => exitLeavesTehranCampus(item, e.tms));
+  if (!leaving.length) return null;
 
   const loadingDone = item.warehouseLoading?.endedAt || item.warehouseLoading?.status === 'completed';
-  const fromOrigin = exits.filter((e) => zoneMatchesLoadingPlace(item, e.zone));
-  if (fromOrigin.length) return fromOrigin[0];
+  const fromOrigin = leaving.filter((e) => zoneMatchesLoadingPlace(item, e.zone));
+  if (fromOrigin.length) return fromOrigin[fromOrigin.length - 1];
 
   if (loadingDone) {
-    const central = exits.filter((e) => isCentralWarehouseExitZone(e.zone));
-    if (central.length) return central[0];
+    const central = leaving.filter((e) => isCentralWarehouseExitZone(e.zone));
+    if (central.length) return central[central.length - 1];
   }
 
-  const campus = exits.filter((e) => isStaffCampusName(e.zone));
-  if (campus.length && (loadingDone || allowAnyExit)) return campus[0];
+  const campus = leaving.filter((e) => isTehranCampusZone(e.zone) || isStaffCampusName(e.zone));
+  if (campus.length && (loadingDone || allowAnyExit)) return campus[campus.length - 1];
 
-  if (allowAnyExit) return exits[0];
+  if (allowAnyExit) return leaving[leaving.length - 1];
   return null;
 }
 
@@ -203,22 +244,32 @@ function applyExitToItem(it, pick, source) {
     exitSource: source,
     exitSourceFa: 'از رویداد حصار',
   };
+  it.gpsTour.leftCampus = true;
   return true;
 }
 
-function looksLikeLowKmCampusExit(it) {
-  const iso = it.warehouseGps?.exit?.iso;
-  if (!iso) return false;
-  const km = Number(it.kmSinceTourStart);
-  if (Number.isFinite(km) && km >= 20) return false;
-  const zone = it.liveGps?.nearestZone;
-  if (it.liveGps?.atStaffDepot === true) return true;
-  if (zone && isStaffCampusName(zone)) {
-    const sp = it.liveGps?.speed;
-    if (sp == null || sp <= 8) return true;
+function clearInferredTourStart(it) {
+  it.gpsTour = {
+    ...(it.gpsTour || {}),
+    tourStart: null,
+    startHub: null,
+    startDisplay: { jalali: null, time: null },
+    tourEnd: null,
+    endHub: null,
+    endDisplay: { jalali: null, time: null },
+    endedAtStaff: false,
+    leftCampus: false,
+  };
+  if (it.warehouseGps) {
+    it.warehouseGps = { ...it.warehouseGps, tourEnd: null };
   }
-  const exitMs = new Date(iso).getTime();
-  if (!Number.isFinite(exitMs)) return false;
+}
+
+function looksLikeLowKmCampusExit(it) {
+  if (!it.gpsTour?.leftCampus && !it.gpsTour?.tourStart) return false;
+  const km = Number(it.kmSinceTourStart);
+  if (Number.isFinite(km) && km >= MIN_TOUR_KM) return false;
+  if (liveStillOnCampus(it)) return true;
   return physicallyAwayFromCampus(it) === false;
 }
 
@@ -233,37 +284,27 @@ function applyOpenTourJudgment(it, opts = {}) {
   const away = physicallyAwayFromCampus(it);
 
   if (phase === 'beforeKm') {
-    if (!it.warehouseGps?.exit?.iso) {
+    if (!it.gpsTour?.leftCampus) {
       const pick = pickDepartureExit(it, exits, { allowAnyExit: away });
       if (pick) applyExitToItem(it, pick, 'fence_before_km');
     }
     return;
   }
 
-  if (!it.warehouseGps?.exit?.iso) {
-    const pick = pickDepartureExit(it, exits, { allowAnyExit: true });
+  if (looksLikeLowKmCampusExit(it)) {
+    clearInferredTourStart(it);
+  }
+
+  if (!it.gpsTour?.leftCampus) {
+    const pick = pickDepartureExit(it, exits, { allowAnyExit: away });
     if (pick) applyExitToItem(it, pick, 'fence_after_km');
-    return;
-  }
-
-  if (looksLikeLowKmCampusExit(it) && exits.length > 1) {
-    const currentMs = new Date(it.warehouseGps.exit.iso).getTime();
-    const later = exits.filter((e) => e.tms > currentMs + 5 * 60 * 1000);
-    const pick = pickDepartureExit(it, later, { allowAnyExit: away });
-    if (pick && pick.zone !== it.warehouseGps.exit.zone) {
-      applyExitToItem(it, pick, 'fence_replaced_low_km');
-    }
-  }
-
-  if (!it.warehouseGps?.exit?.iso && away && exits.length) {
-    const pick = exits[exits.length - 1];
-    if (pick && !isStaffCampusName(pick.zone)) {
-      applyExitToItem(it, pick, 'fence_live_away');
-    }
   }
 }
 
 module.exports = {
   applyOpenTourJudgment,
   physicallyAwayFromCampus,
+  exitLeavesTehranCampus,
+  liveStillOnCampus,
+  MIN_TOUR_KM,
 };
