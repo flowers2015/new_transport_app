@@ -803,6 +803,9 @@ const OpenFreightToursTab: React.FC = () => {
         <table className="w-full text-[11px] text-right min-w-[1680px] border-separate border-spacing-0">
           <thead className="sticky top-0 z-20">
             <tr className="text-[10px]">
+              <th className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0 w-10 text-center">
+                #
+              </th>
               {(
                 [
                   ['line', 'لاین'],
@@ -851,12 +854,12 @@ const OpenFreightToursTab: React.FC = () => {
           <tbody>
             {!filtered.length && (
               <tr>
-                <td colSpan={16} className="p-8 text-center text-slate-500">
+                <td colSpan={17} className="p-8 text-center text-slate-500">
                   {loading ? 'در حال دریافت…' : 'ردیفی نیست'}
                 </td>
               </tr>
             )}
-            {filtered.map((r) => (
+            {filtered.map((r, idx) => (
               <tr
                 key={r.announcementId}
                 className={`border-t align-top ${
@@ -867,6 +870,7 @@ const OpenFreightToursTab: React.FC = () => {
                       : 'hover:bg-slate-50/80'
                 }`}
               >
+                <td className="p-2 border-l text-center tabular-nums text-slate-500">{fmtEn(idx + 1, 0)}</td>
                 <td className="p-2 border-l font-medium">{lineLabel(r.lineType)}</td>
                 <td className="p-2 border-l max-w-[120px]">{r.destinationsLabel || '—'}</td>
                 <td className="p-2 border-l">
