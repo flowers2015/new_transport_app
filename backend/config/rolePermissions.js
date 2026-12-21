@@ -219,9 +219,10 @@ const rolePermissions = {
       'inspection_workbench',
       'freight_tracking',
       'freight_archive',
-      'gps_resources'
+      'gps_resources',
+      'commission_archive'
     ],
-    description: 'بازرسی — کارتابل، پیگیری زنده، آرشیو اعلام بار و منابع GPS'
+    description: 'بازرسی — کارتابل، پیگیری زنده، آرشیو اعلام بار، منابع GPS و بایگانی دوره‌های مالی (فقط رویت)'
   },
 
   warehouse_keeper: {

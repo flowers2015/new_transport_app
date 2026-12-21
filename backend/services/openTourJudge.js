@@ -81,10 +81,21 @@ function isInType(type) {
   return /ورود|in/i.test(String(type || ''));
 }
 
+function liveLooksOnRoad(item) {
+  const zone = item.liveGps?.nearestZone;
+  const sp = item.liveGps?.speed;
+  if (zone && isTehranCampusZone(zone)) return false;
+  if (zone && !isTehranCampusZone(zone) && sp != null && sp > 15) return true;
+  if (zone && !isTehranCampusZone(zone) && item.liveGps?.moving) return true;
+  if (sp != null && sp > 40 && item.liveGps?.moving) return true;
+  return false;
+}
+
 function liveStillOnCampus(item) {
-  if (item.liveGps?.atStaffDepot === true) return true;
+  if (liveLooksOnRoad(item)) return false;
   const zone = item.liveGps?.nearestZone;
   if (zone && isTehranCampusZone(zone)) return true;
+  if (item.liveGps?.atStaffDepot === true) return true;
   return false;
 }
 
@@ -104,11 +115,12 @@ function exitLeavesTehranCampus(item, exitTms) {
   if (nextIn && isTehranCampusZone(nextIn.zone) && nextIn.tms - exitTms <= INTRA_CAMPUS_REENTER_MS) {
     return false;
   }
+  if (nextIn && !isTehranCampusZone(nextIn.zone)) return true;
+  if (liveLooksOnRoad(item) && (!nextIn || !isTehranCampusZone(nextIn.zone))) return true;
   if (liveStillOnCampus(item)) {
     const km = Number(item.kmSinceTourStart);
     if (!Number.isFinite(km) || km < MIN_TOUR_KM) return false;
   }
-  if (nextIn && !isTehranCampusZone(nextIn.zone)) return true;
   const km = Number(item.kmSinceTourStart);
   if (!liveStillOnCampus(item) && Number.isFinite(km) && km >= MIN_TOUR_KM) return true;
   const sp = item.liveGps?.speed;
@@ -166,10 +178,11 @@ function collectExitEventsAfterAnchor(item) {
     ? new Date(item.warehouseLoading.startedAt).getTime()
     : NaN;
   const assignMs = item.assignedAt ? new Date(item.assignedAt).getTime() : NaN;
+  const dairy = /Dairy|پاستوریزه/i.test(String(item.lineType || '')) || item.warehouseLoading?.isDairyLine;
   let anchor = NaN;
-  if (Number.isFinite(loadEndMs)) anchor = loadEndMs - 20 * 60 * 1000;
-  else if (Number.isFinite(loadStartMs)) anchor = loadStartMs;
+  if (dairy && Number.isFinite(loadEndMs)) anchor = loadEndMs - 20 * 60 * 1000;
   else if (Number.isFinite(assignMs)) anchor = assignMs - 6 * 3600000;
+  else if (Number.isFinite(loadStartMs)) anchor = loadStartMs;
   else anchor = 0;
 
   const outs = [];
@@ -188,11 +201,12 @@ function collectExitEventsAfterAnchor(item) {
 }
 
 function physicallyAwayFromCampus(item) {
+  if (liveLooksOnRoad(item)) return true;
   if (liveStillOnCampus(item)) return false;
   const km = Number(item.kmSinceTourStart);
   if (Number.isFinite(km) && km >= MIN_TOUR_KM) return true;
   const sp = item.liveGps?.speed;
-  if (item.liveGps?.atStaffDepot === false && sp != null && sp > 25) return true;
+  if (sp != null && sp > 25) return true;
   return false;
 }
 
@@ -200,21 +214,13 @@ function pickDepartureExit(item, exits, { allowAnyExit = false } = {}) {
   if (!exits.length) return null;
   const leaving = exits.filter((e) => exitLeavesTehranCampus(item, e.tms));
   if (!leaving.length) return null;
-
-  const loadingDone = item.warehouseLoading?.endedAt || item.warehouseLoading?.status === 'completed';
+  const campusLeaving = leaving.filter((e) => isTehranCampusZone(e.zone) || isStaffCampusName(e.zone));
+  if (campusLeaving.length) return campusLeaving[campusLeaving.length - 1];
   const fromOrigin = leaving.filter((e) => zoneMatchesLoadingPlace(item, e.zone));
   if (fromOrigin.length) return fromOrigin[fromOrigin.length - 1];
-
-  if (loadingDone) {
-    const central = leaving.filter((e) => isCentralWarehouseExitZone(e.zone));
-    if (central.length) return central[central.length - 1];
-  }
-
-  const campus = leaving.filter((e) => isTehranCampusZone(e.zone) || isStaffCampusName(e.zone));
-  if (campus.length && (loadingDone || allowAnyExit)) return campus[campus.length - 1];
-
-  if (allowAnyExit) return leaving[leaving.length - 1];
-  return null;
+  const central = leaving.filter((e) => isCentralWarehouseExitZone(e.zone));
+  if (central.length) return central[central.length - 1];
+  return leaving[leaving.length - 1];
 }
 
 function stampExit(pick) {
@@ -231,12 +237,17 @@ function stampExit(pick) {
 function applyExitToItem(it, pick, source) {
   const exit = stampExit(pick);
   if (!exit) return false;
-  it.warehouseGps = { ...(it.warehouseGps || {}), exit };
+  const prevExit = it.warehouseGps?.exit;
+  it.warehouseGps = {
+    ...(it.warehouseGps || {}),
+    exit: prevExit?.iso ? prevExit : exit,
+  };
   it.gpsTour = {
     ...(it.gpsTour || {}),
     tourStart: exit.iso,
     startHub: exit.zone,
     startDisplay: toTehranDisplay(exit.iso),
+    leftCampus: true,
   };
   it.tourJudge = {
     ...(it.tourJudge || {}),
@@ -244,7 +255,6 @@ function applyExitToItem(it, pick, source) {
     exitSource: source,
     exitSourceFa: 'از رویداد حصار',
   };
-  it.gpsTour.leftCampus = true;
   return true;
 }
 
@@ -266,7 +276,9 @@ function clearInferredTourStart(it) {
 }
 
 function looksLikeLowKmCampusExit(it) {
+  if (it.warehouseGps?.tourEnd?.iso || it.gpsTour?.endedAtStaff) return false;
   if (!it.gpsTour?.leftCampus && !it.gpsTour?.tourStart) return false;
+  if (liveLooksOnRoad(it)) return false;
   const km = Number(it.kmSinceTourStart);
   if (Number.isFinite(km) && km >= MIN_TOUR_KM) return false;
   if (liveStillOnCampus(it)) return true;
@@ -306,5 +318,6 @@ module.exports = {
   physicallyAwayFromCampus,
   exitLeavesTehranCampus,
   liveStillOnCampus,
+  liveLooksOnRoad,
   MIN_TOUR_KM,
 };

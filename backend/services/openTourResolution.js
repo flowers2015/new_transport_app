@@ -9,7 +9,9 @@ const {
   isTehranCampusZone,
   isStaffCampusCoords,
   loadingZoneMatchesOrigin,
+  destCityMatchesFence,
 } = require('./openTourGeoSites');
+const { liveLooksOnRoad } = require('./openTourJudge');
 
 const MIN_REAL_MOVE_KM = 20;
 const FAKE_EXIT_MAX_KM = 18;
@@ -23,8 +25,12 @@ function parseMs(iso) {
 
 function isStopped(item) {
   const sp = item.liveGps?.speed;
+  if (sp != null && sp > HQ_STOP_SPEED) return false;
   if (sp != null && sp <= HQ_STOP_SPEED) return true;
-  return item.liveGps?.statusLabel?.includes('متوقف') || item.liveGps?.statusLabel?.includes('موتور');
+  const lab = String(item.liveGps?.statusLabel || '');
+  if (lab.includes('متوقف')) return true;
+  if (/موتور\s*خاموش/.test(lab)) return true;
+  return false;
 }
 
 function hasLeftCampus(item) {
@@ -41,6 +47,7 @@ function tourEndIso(item) {
 }
 
 function atStaffCampusNow(item) {
+  if (liveLooksOnRoad(item)) return false;
   const lat = item.liveGps?.lat;
   const lng = item.liveGps?.lng;
   if (lat != null && lng != null && (isStaffCampusCoords(lat, lng) || isHqCoords(lat, lng))) {
@@ -59,23 +66,15 @@ const atHqNow = atStaffCampusNow;
 function destVisitedLegacy(item) {
   const cities = (item.destinations || []).map((d) => d.city).filter(Boolean);
   if (!cities.length) return false;
-  const norm = (s) =>
-    String(s || '')
-      .replace(/\s+/g, '')
-      .toLowerCase();
   return (item.zoneVisits || []).some((v) => {
-    const z = norm(v.zone);
-    if (!z || z.length < 2) return false;
-    return cities.some((c) => {
-      const p = norm(c);
-      return p.length >= 2 && (z.includes(p) || p.includes(z));
-    });
+    const z = v.zone;
+    if (!z || isTehranCampusZone(z)) return false;
+    return cities.some((c) => destCityMatchesFence(z, c));
   });
 }
 
 function hqReturnAfterExit(item) {
-  if (!hasLeftCampus(item)) return false;
-  if (tourEndIso(item)) return true;
+  if (tourEndIso(item) && destVisitedLegacy(item)) return true;
   const visits = item.zoneVisits || [];
   const destTimes = visits
     .filter((v) => destVisitedLegacy({ ...item, zoneVisits: [v] }))
@@ -88,6 +87,8 @@ function hqReturnAfterExit(item) {
   if (destTimes.length && hqEnters.some((v) => parseMs(v.iso || v.time) > Math.min(...destTimes) + 20 * 60 * 1000)) {
     return true;
   }
+  if (!hasLeftCampus(item)) return false;
+  if (tourEndIso(item)) return true;
   const exitMs = parseMs(exitedIso(item));
   if (!Number.isFinite(exitMs)) return false;
   return hqEnters.some((v) => {

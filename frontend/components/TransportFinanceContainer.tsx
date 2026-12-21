@@ -30,7 +30,8 @@ const TransportFinanceContainer: React.FC<TransportFinanceContainerProps> = ({ c
                 currentUser={currentUser}
                 archiveOnly={
                     currentUser.role === UserRole.Auditor ||
-                    currentUser.role === UserRole.TransportationUser
+                    currentUser.role === UserRole.TransportationUser ||
+                    currentUser.role === UserRole.Inspection
                 }
             />
         );

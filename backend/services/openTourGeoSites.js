@@ -191,6 +191,31 @@ function isTehranCampusZone(zoneName) {
   return false;
 }
 
+function destMatchKey(s) {
+  return norm(s)
+    .replace(/[()،,]/g, ' ')
+    .replace(/شعبه/g, ' ')
+    .replace(/سردخانه/g, ' ')
+    .replace(/دپو/g, ' ')
+    .replace(/سازمانی/g, ' ')
+    .replace(/زنجیره\s*ای/g, ' ')
+    .replace(/تخم\s*مرغ/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function destCityMatchesFence(zoneName, city) {
+  const z = destMatchKey(zoneName);
+  const c = destMatchKey(city);
+  if (!z || !c || c.length < 2) return false;
+  const zc = z.replace(/\s+/g, '');
+  const cc = c.replace(/\s+/g, '');
+  if (zc.includes(cc) || cc.includes(zc)) return true;
+  const zTok = z.split(' ').filter((t) => t.length >= 2);
+  const cTok = c.split(' ').filter((t) => t.length >= 2);
+  return cTok.some((t) => zTok.includes(t) || zc.includes(t));
+}
+
 function loadingZoneMatchesOrigin(zoneName, originCity) {
   if (!originCity) return false;
   const aliases = loadingZonesForOrigin(originCity);
@@ -207,6 +232,7 @@ module.exports = {
   findSiteForZoneName,
   loadingZonesForOrigin,
   loadingZoneMatchesOrigin,
+  destCityMatchesFence,
   isHqCoords,
   isHqZoneName,
   isStaffCampusName,

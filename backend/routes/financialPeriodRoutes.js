@@ -21,6 +21,8 @@ const financeReadRoles = [
   'حسابرس',
   'transport_user',
   'کاربر ترابری (شرکت)',
+  'inspector',
+  'بازرسی',
 ];
 // فقط ادمین می‌تونه دوره رو باز کنه
 const adminRoles = ['admin'];

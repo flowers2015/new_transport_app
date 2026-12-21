@@ -38,6 +38,8 @@ const financeReadRoles = [
   'حسابرس',
   'transport_user',
   'کاربر ترابری (شرکت)',
+  'inspector',
+  'بازرسی',
 ];
 
 // Routes for Food Regulations

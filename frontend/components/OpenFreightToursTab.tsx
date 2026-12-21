@@ -252,6 +252,14 @@ const sortValue = (r: OpenTourRow, key: SortKey): string | number | null => {
 };
 
 const tourExitCell = (r: OpenTourRow) => {
+  if (r.gpsTour?.leftCampus && r.gpsTour?.startDisplay?.jalali) {
+    return (
+      <TimeCell
+        stack={r.gpsTour.startDisplay}
+        sub={r.gpsTour.startHub ? `${r.gpsTour.startHub} · شروع تور` : 'شروع تور'}
+      />
+    );
+  }
   if (r.warehouseGps?.exit?.jalali) {
     return (
       <TimeCell
@@ -259,7 +267,7 @@ const tourExitCell = (r: OpenTourRow) => {
         sub={
           r.warehouseGps.exit.zone
             ? `${r.warehouseGps.exit.zone}${
-                r.tourJudge?.exitSourceFa || r.warehouseGps.exit.inferred ? ' · از رویداد حصار' : ''
+                r.tourJudge?.exitSourceFa || r.warehouseGps.exit.inferred ? ' · خروج بارگیری' : ''
               }`
             : null
         }
