@@ -91,7 +91,7 @@ async function ensureFmsColumns() {
   `);
   await pool.query(`
     INSERT INTO heavy_perf_fms_sync (period_id, complete, updated_at)
-    SELECT DISTINCT period_id, TRUE, NOW()
+    SELECT DISTINCT period_id, FALSE, NOW()
     FROM heavy_perf_vehicle_costs
     ON CONFLICT (period_id) DO NOTHING
   `);
@@ -452,7 +452,7 @@ async function syncClosedPeriods(periodIds, { force = false } = {}) {
   const results = [];
   for (const p of periods) {
     const prev = existing.get(p.id);
-    if (!force && prev && prev.complete) {
+    if (!force && prev && prev.complete && Number(prev.plate_count) > 0) {
       results.push({
         periodId: p.id,
         periodName: p.period_name,

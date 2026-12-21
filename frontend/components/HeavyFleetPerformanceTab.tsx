@@ -273,6 +273,10 @@ function receiverIsDriver(c: Record<string, unknown>, employeeId: string) {
 
 const PAGE_SIZE = 20;
 
+/** table-fixed: عدد از سلول نزند بیرون ستون بغلی */
+const CLIP_TABLE =
+    '[&_th]:overflow-hidden [&_th]:break-words [&_th]:leading-tight [&_th]:max-w-0 [&_th]:align-middle [&_td]:overflow-hidden [&_td]:break-all [&_td]:leading-tight [&_td]:max-w-0 [&_td]:align-middle';
+
 function TablePager({
     page,
     pages,
@@ -904,7 +908,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                     )}
                     {(profile.incidentsSinceBaseline?.items || []).length > 0 && (
                         <div className="mt-2 overflow-x-hidden">
-                            <table className="w-full text-[11px] text-center table-fixed">
+                            <table className={`w-full text-[11px] text-center table-fixed ${CLIP_TABLE}`}>
                                 <thead>
                                     <tr className="bg-rose-100">
                                         <th className="p-1 border">زمان</th>
@@ -1808,7 +1812,7 @@ function RepairCostTable({
                 هزینه فقط وقتی «ماشین خودش» است که تحویل‌گیرنده FMS همان راننده باشد. تور روی پلاک دیگری مالکیت تعمیرگاه نیست و به عملکرد وصل نمی‌شود.
             </p>
             <div className="overflow-x-hidden">
-                <table className="w-full text-[11px] text-center table-fixed">
+                <table className={`w-full text-[11px] text-center table-fixed ${CLIP_TABLE}`}>
                     <thead>
                         <tr className="bg-amber-50">
                             <th className="p-1 border">دوره</th>
@@ -2016,7 +2020,11 @@ function DriverPerfTable({
     const leadingSpan = metaCols + 7;
     return (
         <div className={`${fitWidth ? 'overflow-x-hidden' : 'overflow-auto'} border rounded-lg bg-white`}>
-            <table className={`w-full text-xs text-center ${fitWidth ? 'table-fixed' : 'min-w-[1100px]'}`}>
+            <table
+                className={`w-full text-xs text-center ${
+                    fitWidth ? `table-fixed ${CLIP_TABLE}` : 'min-w-[1100px]'
+                }`}
+            >
                 <thead>
                     <tr className="bg-slate-100">
                         {showDriver && (
