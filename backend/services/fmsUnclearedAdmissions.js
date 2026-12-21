@@ -6,6 +6,7 @@ const {
   apiKey,
   normalizePlate,
   plateDigits,
+  plateDigitVariants,
   toFmsPlate,
   fetchUnclearedAdmissionsBatched,
 } = require('./heavyPerformance/fmsClient');
@@ -102,16 +103,10 @@ function mapFmsRow(item, plateToResource) {
   let res =
     plateToResource.get(plateNorm) ||
     plateToResource.get(toFmsPlate(plateRaw)) ||
-    (digits ? plateToResource.get(`digits:${digits}`) : null);
-
-  if (!res && digits) {
-    for (const [k, v] of plateToResource) {
-      if (k.startsWith('digits:') && k.slice(7) === digits) {
-        res = v;
-        break;
-      }
-    }
-  }
+    plateDigitVariants(plateRaw).reduce(
+      (found, d) => found || plateToResource.get(`digits:${d}`),
+      null
+    );
 
   const admissionId = String(
     pickField(item, [
@@ -196,7 +191,7 @@ async function loadGpsResourcePlateMap() {
       const payload = { vehicleCode, plate: norm };
       if (norm) map.set(norm, payload);
       if (fms) map.set(fms, payload);
-      if (digits) map.set(`digits:${digits}`, payload);
+      for (const d of plateDigitVariants(p)) map.set(`digits:${d}`, payload);
     }
   }
   return { map, resourceCount: rows.length };
@@ -251,7 +246,7 @@ async function queryUnclearedRepairs({ forceRefresh = false } = {}) {
 
   const callState = {
     used: 0,
-    max: Math.min(120, Number(process.env.FMS_MAX_CALLS_UNCLEARED || 40)),
+    max: Math.min(600, Number(process.env.FMS_MAX_CALLS_UNCLEARED || 200)),
   };
 
   let raw = { items: [], incomplete: false, endpointMissing: false, endpointError: null };

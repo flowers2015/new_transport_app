@@ -195,7 +195,7 @@ function periodGregorian(period) {
   return { start, end };
 }
 
-async function syncPeriod(period, callState) {
+async function syncPeriod(period, callState, { force = false } = {}) {
   const { start, end } = periodGregorian(period);
   if (!start || !end) {
     return { periodId: period.id, skipped: 'bad_dates', costs: 0, incidents: 0, calls: 0 };
@@ -208,7 +208,7 @@ async function syncPeriod(period, callState) {
 
   const budget = callState || {
     used: 0,
-    max: Number(process.env.FMS_MAX_CALLS_PER_SYNC || 80),
+    max: Number(process.env.FMS_MAX_CALLS_PER_SYNC || 400),
   };
   const usedBefore = budget.used;
   const { rows: periodEmps } = await pool.query(
@@ -292,8 +292,8 @@ async function syncPeriod(period, callState) {
   let incN = 0;
   let incomplete = false;
   let incompleteReason = null;
-  const skipCosts = await loadDoneBatches(period.id, 'costs');
-  const skipIncs = await loadDoneBatches(period.id, 'incidents');
+  const skipCosts = force ? new Set() : await loadDoneBatches(period.id, 'costs');
+  const skipIncs = force ? new Set() : await loadDoneBatches(period.id, 'incidents');
 
   try {
     const costs = await fetchVehicleCosts({
@@ -448,7 +448,7 @@ async function syncClosedPeriods(periodIds, { force = false } = {}) {
     for (const r of rows) existing.set(r.period_id, r);
   }
 
-  const budget = { used: 0, max: Number(process.env.FMS_MAX_CALLS_PER_SYNC || 220) };
+  const budget = { used: 0, max: Number(process.env.FMS_MAX_CALLS_PER_SYNC || 1100) };
   const results = [];
   for (const p of periods) {
     const prev = existing.get(p.id);
@@ -467,7 +467,7 @@ async function syncClosedPeriods(periodIds, { force = false } = {}) {
       continue;
     }
     try {
-      const one = await syncPeriod(p, budget);
+      const one = await syncPeriod(p, budget, { force });
       results.push({ ...one, periodName: p.period_name });
     } catch (e) {
       results.push({ periodId: p.id, periodName: p.period_name, error: e.message, code: e.code });

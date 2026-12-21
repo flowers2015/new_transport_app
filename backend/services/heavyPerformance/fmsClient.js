@@ -26,13 +26,13 @@ function plateDigitVariants(raw) {
   return [...new Set([d, `${m[3]}${m[2]}${m[1]}`])];
 }
 
-/** فرمت درخواست FMS: 12-ع-912-78 */
+/** فرمت درخواست FMS: همیشه حرف ع — 12-ع-912-78 (ج/ب/… در ناوگان محلی هم ع استعلام می‌شود) */
 function toFmsPlate(raw) {
   const s = normalizePlate(raw);
-  const m = s.match(/^(\d{2,3})[-/]?([آ-یA-Za-z])?[-/]?(\d{3})[-/](\d{2})$/);
-  if (m && m[2]) return `${m[1]}-${m[2]}-${m[3]}-${m[4]}`;
+  const m = s.match(/^(\d{2,3})[-/]?(?:[آ-یA-Za-z]+)?[-/]?(\d{3})[-/](\d{2})$/);
+  if (m) return `${m[1]}-ع-${m[2]}-${m[3]}`;
   const d = s.match(/^(\d{2,3})[-/](\d{3})[-/](\d{2})$/);
-  if (d) return `${d[1]}-${d[2]}-${d[3]}`;
+  if (d) return `${d[1]}-ع-${d[2]}-${d[3]}`;
   return s;
 }
 
@@ -96,7 +96,7 @@ async function fetchAllPages(path, params, callState) {
   const items = [];
   let page = 1;
   const pageSize = Math.min(20, Number(process.env.FMS_PAGE_SIZE || 20));
-  const maxCalls = callState?.max ?? Number(process.env.FMS_MAX_CALLS_PER_SYNC || 80);
+    const maxCalls = callState?.max ?? Number(process.env.FMS_MAX_CALLS_PER_SYNC || 400);
   let calls = 0;
   let incomplete = false;
   while (true) {
