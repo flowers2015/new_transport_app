@@ -160,6 +160,7 @@ type PeriodRow = {
     band: string | null;
     rankEligible: boolean;
     fmsAdmissionCount: number | null;
+    vehicleOdometer?: number | null;
     fmsRepairCost: number | null;
     fmsIncidentCount: number | null;
     foodCost?: number;
@@ -178,13 +179,47 @@ type RosterSortKey =
     | 'driverName'
     | 'employeeId'
     | 'periodName'
+    | 'dominantCategory'
     | 'tourCount'
     | 'kilometers'
+    | 'kmPerTour'
+    | 'returnTourCount'
+    | 'helperTourCount'
+    | 'band'
+    | 'eventOverspeedCount'
+    | 'eventOffrouteCount'
+    | 'fmsIncidentCount'
+    | 'fmsAdmissionCount'
+    | 'vehicleOdometer'
+    | 'fmsRepairCost'
+    | 'missionCost'
+    | 'companyGrossPayRial'
+    | 'incomeFromRentRial'
     | 'netPerformanceRial'
     | 'costPerKmRial'
-    | 'costToIncomePercent'
-    | 'incomeFromRentRial'
-    | 'band';
+    | 'costToIncomePercent';
+
+const BAND_SORT: Record<string, number> = { عالی: 0, خوب: 1, متوسط: 2, ضعیف: 3 };
+
+function comparePeriodRows(a: PeriodRow, b: PeriodRow, key: RosterSortKey): number {
+    if (key === 'periodName') {
+        return String(b.startDate || '').localeCompare(String(a.startDate || ''));
+    }
+    if (key === 'band') {
+        return (
+            (BAND_SORT[a.band || ''] ?? 9) - (BAND_SORT[b.band || ''] ?? 9) ||
+            (Number(b.kilometers) || 0) - (Number(a.kilometers) || 0)
+        );
+    }
+    if (key === 'driverName' || key === 'employeeId' || key === 'dominantCategory') {
+        const av = key === 'dominantCategory' ? a.dominantCategory : key === 'driverName' ? a.driverName : a.employeeId;
+        const bv = key === 'dominantCategory' ? b.dominantCategory : key === 'driverName' ? b.driverName : b.employeeId;
+        return String(av || '').localeCompare(String(bv || ''), 'fa');
+    }
+    const av = Number((a as Record<string, unknown>)[key]);
+    const bv = Number((b as Record<string, unknown>)[key]);
+    return (Number.isFinite(av) ? av : -1) - (Number.isFinite(bv) ? bv : -1);
+}
 
 type Profile = {
     employeeId: string;
@@ -507,11 +542,6 @@ const HeavyFleetPerformanceTab: React.FC = () => {
                 return name.includes(q) || emp.includes(q);
             });
         }
-        const bandOrder: Record<string, number> = { عالی: 0, خوب: 1, متوسط: 2, ضعیف: 3 };
-        const num = (v: unknown) => {
-            const n = Number(v);
-            return Number.isFinite(n) ? n : null;
-        };
         if (!q) {
             const seen = new Set<string>();
             list = list.filter((r) => {
@@ -522,22 +552,7 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             });
         }
         const sorted = [...list].sort((a, b) => {
-            let cmp = 0;
-            if (rosterSortKey === 'driverName') {
-                cmp = String(a.driverName || '').localeCompare(String(b.driverName || ''), 'fa');
-            } else if (rosterSortKey === 'employeeId') {
-                cmp = String(a.employeeId || '').localeCompare(String(b.employeeId || ''), 'fa');
-            } else if (rosterSortKey === 'periodName') {
-                cmp = String(b.startDate || '').localeCompare(String(a.startDate || ''));
-            } else if (rosterSortKey === 'band') {
-                cmp =
-                    (bandOrder[a.band || ''] ?? 9) - (bandOrder[b.band || ''] ?? 9) ||
-                    (num(b.kilometers) || 0) - (num(a.kilometers) || 0);
-            } else {
-                const av = num((a as Record<string, unknown>)[rosterSortKey]);
-                const bv = num((b as Record<string, unknown>)[rosterSortKey]);
-                cmp = (av ?? -1) - (bv ?? -1);
-            }
+            const cmp = comparePeriodRows(a, b, rosterSortKey);
             return rosterSortAsc ? cmp : -cmp;
         });
         return sorted;
@@ -843,9 +858,9 @@ const HeavyFleetPerformanceTab: React.FC = () => {
             )}
 
             {profileOpen && profile && last && (
-                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-1.5" onClick={() => setProfileOpen(false)}>
+                <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-0.5" onClick={() => setProfileOpen(false)}>
                     <div
-                        className="bg-white rounded-xl w-[99vw] max-w-[99vw] max-h-[97vh] overflow-y-auto overflow-x-hidden p-3 space-y-3"
+                        className="bg-white rounded-xl w-[calc(100vw-8px)] max-w-none max-h-[98vh] overflow-y-auto overflow-x-hidden p-2 space-y-3"
                         onClick={(e) => e.stopPropagation()}
                     >
                     <div className="flex justify-between items-center border-b border-indigo-200 pb-2">
@@ -2006,9 +2021,29 @@ function DriverPerfTable({
     fitWidth?: boolean;
 }) {
     const [page, setPage] = useState(0);
-    const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    const [innerKey, setInnerKey] = useState<RosterSortKey>('periodName');
+    const [innerAsc, setInnerAsc] = useState(false);
+    const activeKey = onSort ? sortKey : innerKey;
+    const activeAsc = onSort ? sortAsc : innerAsc;
+    const handleSort =
+        onSort ||
+        ((k: RosterSortKey) => {
+            if (innerKey === k) setInnerAsc((v) => !v);
+            else {
+                setInnerKey(k);
+                setInnerAsc(false);
+            }
+        });
+    const ordered = useMemo(() => {
+        if (onSort) return rows;
+        return [...rows].sort((a, b) => {
+            const cmp = comparePeriodRows(a, b, innerKey);
+            return innerAsc ? cmp : -cmp;
+        });
+    }, [rows, onSort, innerKey, innerAsc]);
+    const pages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
     const safe = Math.min(page, pages - 1);
-    const slice = rows.slice(safe * PAGE_SIZE, safe * PAGE_SIZE + PAGE_SIZE);
+    const slice = ordered.slice(safe * PAGE_SIZE, safe * PAGE_SIZE + PAGE_SIZE);
     const repairSum = rows.reduce((s, r) => s + (r.fmsRepairCost || 0), 0);
     const missionSum = rows.reduce((s, r) => s + (r.missionCost || 0), 0);
     const payrollSum = rows.reduce((s, r) => s + (r.companyGrossPayRial || 0), 0);
@@ -2025,6 +2060,37 @@ function DriverPerfTable({
                     fitWidth ? `table-fixed ${CLIP_TABLE}` : 'min-w-[1100px]'
                 }`}
             >
+                {fitWidth && (
+                    <colgroup>
+                        {showDriver && (
+                            <>
+                                <col style={{ width: '7%' }} />
+                                <col style={{ width: '5%' }} />
+                            </>
+                        )}
+                        {showPeriod && <col style={{ width: '5.2%' }} />}
+                        <col style={{ width: '3.2%' }} />
+                        <col style={{ width: '4.4%' }} />
+                        <col style={{ width: '5%' }} />
+                        <col style={{ width: '3.4%' }} />
+                        <col style={{ width: '3.8%' }} />
+                        <col style={{ width: '3.4%' }} />
+                        <col style={{ width: '3.2%' }} />
+                        <col style={{ width: '2.4%' }} />
+                        <col style={{ width: '3%' }} />
+                        <col style={{ width: '2.4%' }} />
+                        <col style={{ width: '2.4%' }} />
+                        <col style={{ width: '5.2%' }} />
+                        <col style={{ width: '8.2%' }} />
+                        <col style={{ width: '8.2%' }} />
+                        <col style={{ width: '8.6%' }} />
+                        <col style={{ width: '8.6%' }} />
+                        <col style={{ width: '8.2%' }} />
+                        <col style={{ width: '5%' }} />
+                        <col style={{ width: '3.8%' }} />
+                        <col style={{ width: '4.6%' }} />
+                    </colgroup>
+                )}
                 <thead>
                     <tr className="bg-slate-100">
                         {showDriver && (
@@ -2032,16 +2098,16 @@ function DriverPerfTable({
                                 <SortTh
                                     label="راننده"
                                     sortKey="driverName"
-                                    activeKey={sortKey}
-                                    asc={sortAsc}
-                                    onSort={onSort}
+                                    activeKey={activeKey}
+                                    asc={activeAsc}
+                                    onSort={handleSort}
                                 />
                                 <SortTh
                                     label="کد پرسنلی"
                                     sortKey="employeeId"
-                                    activeKey={sortKey}
-                                    asc={sortAsc}
-                                    onSort={onSort}
+                                    activeKey={activeKey}
+                                    asc={activeAsc}
+                                    onSort={handleSort}
                                 />
                             </>
                         )}
@@ -2049,82 +2115,145 @@ function DriverPerfTable({
                             <SortTh
                                 label="دوره"
                                 sortKey="periodName"
-                                activeKey={sortKey}
-                                asc={sortAsc}
-                                onSort={onSort}
+                                activeKey={activeKey}
+                                asc={activeAsc}
+                                onSort={handleSort}
                             />
                         )}
-                        <th className="p-1 border">دسته</th>
+                        <SortTh
+                            label="دسته"
+                            sortKey="dominantCategory"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                        />
                         <SortTh
                             label="تور"
                             sortKey="tourCount"
-                            activeKey={sortKey}
-                            asc={sortAsc}
-                            onSort={onSort}
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
                         />
                         <SortTh
                             label="پیمایش"
                             sortKey="kilometers"
-                            activeKey={sortKey}
-                            asc={sortAsc}
-                            onSort={onSort}
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
                         />
-                        <th className="p-1 border">پیمایش/سفر</th>
-                        <th className="p-1 border">برگشتی</th>
-                        <th className="p-1 border">کمکی</th>
-                        <SortTh label="جایگاه" sortKey="band" activeKey={sortKey} asc={sortAsc} onSort={onSort} />
-                        <th className="p-1 border">سرعت</th>
-                        <th className="p-1 border">خروج مسیر</th>
-                        <th className="p-1 border" title="تعداد حوادث FMS در این دوره">
-                            حادثه
-                        </th>
-                        <th className="p-1 border" title="فقط پذیرش پلاک‌هایی که در همان دوره تور خودش بوده">
-                            پذیرش
-                        </th>
-                        <th className="p-1 border" title="قطعه + اجرت همان پلاک‌های خودش">
-                            هزینه تعمیر
-                        </th>
-                        <th
-                            className="p-1 border"
+                        <SortTh
+                            label="پیمایش/سفر"
+                            sortKey="kmPerTour"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                        />
+                        <SortTh
+                            label="برگشتی"
+                            sortKey="returnTourCount"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                        />
+                        <SortTh
+                            label="کمکی"
+                            sortKey="helperTourCount"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                        />
+                        <SortTh label="جایگاه" sortKey="band" activeKey={activeKey} asc={activeAsc} onSort={handleSort} />
+                        <SortTh
+                            label="سرعت"
+                            sortKey="eventOverspeedCount"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                        />
+                        <SortTh
+                            label="خروج مسیر"
+                            sortKey="eventOffrouteCount"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                        />
+                        <SortTh
+                            label="حادثه"
+                            sortKey="fmsIncidentCount"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                            title="تعداد حوادث FMS در این دوره"
+                        />
+                        <SortTh
+                            label="پذیرش"
+                            sortKey="fmsAdmissionCount"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                            title="پذیرش‌هایی که تحویل‌گیرنده FMS همین راننده است"
+                        />
+                        <SortTh
+                            label="کیلومترکن خودرو"
+                            sortKey="vehicleOdometer"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                            title="کیلومترشمار لحظه‌ای خودرویی که در آن دوره بیشتر با آن تور رفته"
+                        />
+                        <SortTh
+                            label="هزینه تعمیر"
+                            sortKey="fmsRepairCost"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
+                            title="قطعه + اجرت پذیرش‌های همین راننده"
+                        />
+                        <SortTh
+                            label="هزینه سفر"
+                            sortKey="missionCost"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
                             title="بایگانی سفر + جمع هزینه‌های اکسل بارنامه (داخل همین ستون؛ جدا نمایش داده نمی‌شود)"
-                        >
-                            هزینه سفر
-                        </th>
-                        <th
-                            className="p-1 border"
+                        />
+                        <SortTh
+                            label="ناخالص پرداختی شرکت"
+                            sortKey="companyGrossPayRial"
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
                             title="جمع حقوق و مزایا + ۲۳٪ بیمه کارفرما (از ستون ۷٪ بیمه در فایل حقوق)"
-                        >
-                            ناخالص پرداختی شرکت
-                        </th>
+                        />
                         <SortTh
                             label="درآمد از کرایه"
                             sortKey="incomeFromRentRial"
-                            activeKey={sortKey}
-                            asc={sortAsc}
-                            onSort={onSort}
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
                             title="جمع هزینه‌ها + کرایه پایه — کلیک برای ریز بارنامه"
                         />
                         <SortTh
                             label="خالص کارکرد"
                             sortKey="netPerformanceRial"
-                            activeKey={sortKey}
-                            asc={sortAsc}
-                            onSort={onSort}
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
                         />
                         <SortTh
                             label="هزینه/پیمایش"
                             sortKey="costPerKmRial"
-                            activeKey={sortKey}
-                            asc={sortAsc}
-                            onSort={onSort}
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
                             title="مجموع هزینه تعمیر + سفر + ناخالص شرکت، تقسیم بر کیلومتر"
                         />
                         <SortTh
                             label="هزینه/درآمد"
                             sortKey="costToIncomePercent"
-                            activeKey={sortKey}
-                            asc={sortAsc}
-                            onSort={onSort}
+                            activeKey={activeKey}
+                            asc={activeAsc}
+                            onSort={handleSort}
                             title="درصد مجموع هزینه‌ها نسبت به درآمد از کرایه"
                         />
                         <th className="p-1 border">جزئیات</th>
@@ -2163,24 +2292,21 @@ function DriverPerfTable({
                                 {r.dominantCategory}
                                 {r.isMixedCategory ? ' *' : ''}
                             </td>
-                            <td className="p-1 border">
-                                {fa(r.tourCount)} ({fa(r.tourCountPercentOfRange)}٪)
-                            </td>
-                            <td className="p-1 border">
-                                {fa(r.kilometers)} ({fa(r.kmPercentOfRange)}٪)
-                            </td>
+                            <td className="p-1 border">{fa(r.tourCount)}</td>
+                            <td className="p-1 border">{fa(r.kilometers)}</td>
                             <td className="p-1 border">{fa(r.kmPerTour)}</td>
                             <td className="p-1 border">
                                 {fa(r.returnTourCount)} ({fa(r.returnTourPercent)}٪)
                             </td>
-                            <td className="p-1 border">
-                                {fa(r.helperTourCount)} ({fa(r.helperTourPercent)}٪)
-                            </td>
+                            <td className="p-1 border">{fa(r.helperTourCount)}</td>
                             <td className={`p-1 border ${bandClass(r.band)}`}>{r.band || '—'}</td>
                             <td className="p-1 border">{fa(r.eventOverspeedCount)}</td>
                             <td className="p-1 border">{fa(r.eventOffrouteCount)}</td>
                             <td className="p-1 border">{r.fmsIncidentCount == null ? '—' : fa(r.fmsIncidentCount)}</td>
                             <td className="p-1 border">{fa(r.fmsAdmissionCount || 0)}</td>
+                            <td className="p-1 border">
+                                {r.vehicleOdometer == null ? '—' : fa(r.vehicleOdometer)}
+                            </td>
                             <td className="p-1 border">{fa(r.fmsRepairCost || 0)}</td>
                             <td className="p-1 border">{fa(r.missionCost || 0)}</td>
                             <td className="p-1 border">
@@ -2233,6 +2359,7 @@ function DriverPerfTable({
                             <td className="p-1 border" />
                             <td className="p-1 border" />
                             <td className="p-1 border">{fa(admSum)}</td>
+                            <td className="p-1 border">—</td>
                             <td className="p-1 border">{fa(repairSum)}</td>
                             <td className="p-1 border">{fa(missionSum)}</td>
                             <td className="p-1 border">{fa(payrollSum)}</td>

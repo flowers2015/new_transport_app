@@ -1,4 +1,6 @@
 const pool = require('../db');
+const { isKingGpsConfigured, getLocations } = require('../services/kingGpsClient');
+const { extractOdometer } = require('../services/gpsTourAnalyzer');
 const {
   rebuildAllClosedPeriods,
   rebuildPeriod,
@@ -273,6 +275,96 @@ async function loadDriverPlatesInPeriods(periodIds, employeeIds) {
   return rows;
 }
 
+let locOdoCache = { at: 0, byImei: new Map() };
+
+async function loadLiveOdoByImei() {
+  if (Date.now() - locOdoCache.at < 90_000 && locOdoCache.byImei.size) {
+    return locOdoCache.byImei;
+  }
+  const byImei = new Map();
+  if (!isKingGpsConfigured()) return byImei;
+  let locMap = {};
+  try {
+    const raw = await Promise.race([
+      getLocations(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('GPS timeout')), 12000)),
+    ]);
+    locMap = raw && typeof raw === 'object' && !raw.error ? raw : {};
+  } catch (e) {
+    console.warn('⚠️ [heavy-perf] King locations:', e.message);
+    return locOdoCache.byImei.size ? locOdoCache.byImei : byImei;
+  }
+  const { rows: resources } = await pool.query(`
+    SELECT TRIM(r.imei) AS imei, m.name AS gps_model_name
+    FROM gps_resources r
+    LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
+    WHERE r.is_active = TRUE
+      AND NULLIF(TRIM(r.imei), '') IS NOT NULL
+  `);
+  for (const r of resources) {
+    const imei = String(r.imei || '').trim();
+    if (!imei || byImei.has(imei)) continue;
+    const loc = locMap[imei] || locMap[String(imei)] || null;
+    const params = loc?.params && typeof loc.params === 'object' ? loc.params : {};
+    const odo = extractOdometer(params, r.gps_model_name);
+    if (odo?.value != null && Number.isFinite(Number(odo.value))) {
+      byImei.set(imei, Math.round(Number(odo.value)));
+    }
+  }
+  locOdoCache = { at: Date.now(), byImei };
+  return byImei;
+}
+
+async function loadVehicleOdometers(periodIds, employeeIds) {
+  const odoByKey = new Map();
+  if (!periodIds.length || !employeeIds.length) return odoByKey;
+  const { rows } = await pool.query(
+    `
+    SELECT t.period_id, t.employee_id,
+      TRIM(t.vehicle_code) AS vehicle_code,
+      COALESCE(SUM(t.kilometers) FILTER (WHERE t.role = 'main'), 0)::int AS km
+    FROM heavy_perf_tours t
+    WHERE t.period_id = ANY($1::varchar[])
+      AND t.employee_id = ANY($2::text[])
+      AND NULLIF(TRIM(t.vehicle_code), '') IS NOT NULL
+    GROUP BY t.period_id, t.employee_id, TRIM(t.vehicle_code)
+    `,
+    [periodIds, employeeIds]
+  );
+  const best = new Map();
+  for (const r of rows) {
+    const k = `${r.period_id}::${r.employee_id}`;
+    const prev = best.get(k);
+    if (!prev || Number(r.km) > Number(prev.km)) best.set(k, r);
+  }
+  if (!best.size) return odoByKey;
+  const codes = [...new Set([...best.values()].map((r) => r.vehicle_code).filter(Boolean))];
+  const { rows: resRows } = await pool.query(
+    `
+    SELECT TRIM(vehicle_code) AS vehicle_code, TRIM(imei) AS imei
+    FROM gps_resources
+    WHERE is_active = TRUE
+      AND NULLIF(TRIM(imei), '') IS NOT NULL
+      AND TRIM(vehicle_code::text) = ANY($1::text[])
+    `,
+    [codes]
+  );
+  const imeiByCode = new Map();
+  for (const r of resRows) {
+    if (r.vehicle_code && r.imei && !imeiByCode.has(r.vehicle_code)) {
+      imeiByCode.set(r.vehicle_code, r.imei);
+    }
+  }
+  const byImei = await loadLiveOdoByImei();
+  for (const [k, rec] of best) {
+    const imei = imeiByCode.get(rec.vehicle_code);
+    if (!imei) continue;
+    const v = byImei.get(imei);
+    odoByKey.set(k, v == null ? null : v);
+  }
+  return odoByKey;
+}
+
 async function enrichMappedDriverRows(periodIds, mappedRows, opts = {}) {
   if (!mappedRows.length) return [];
   const employeeIds = [...new Set(mappedRows.map((r) => String(r.employeeId)).filter(Boolean))];
@@ -328,6 +420,13 @@ async function enrichMappedDriverRows(periodIds, mappedRows, opts = {}) {
     console.warn('⚠️ [heavy-perf] bol-cost batch skipped:', bolErr.message);
   }
 
+  let odoByKey = new Map();
+  try {
+    odoByKey = await loadVehicleOdometers(periodIds, employeeIds);
+  } catch (odoErr) {
+    console.warn('⚠️ [heavy-perf] vehicle odometer skipped:', odoErr.message);
+  }
+
   return mappedRows.map((row) => {
     const eid = String(row.employeeId);
     const ownCosts = costRows.filter(
@@ -339,6 +438,9 @@ async function enrichMappedDriverRows(periodIds, mappedRows, opts = {}) {
     const bolSheet = bol?.bolSheetCostRial || 0;
     const merged = {
       ...row,
+      vehicleOdometer: odoByKey.has(`${row.periodId}::${eid}`)
+        ? odoByKey.get(`${row.periodId}::${eid}`)
+        : null,
       fmsAdmissionCount: ownCosts.length,
       fmsRepairCost: ownCosts.reduce(
         (s, c) => s + (Number(c.parts_cost) || 0) + (Number(c.activities_cost) || 0),
