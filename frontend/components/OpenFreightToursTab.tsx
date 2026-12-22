@@ -323,14 +323,25 @@ const TimeCell: React.FC<{ stack?: TimeStack | null; sub?: string | null }> = ({
   </div>
 );
 
-const noteLine = (note?: DelayNote | null) => {
+const NoteDisplay: React.FC<{ note?: DelayNote | null; compact?: boolean }> = ({ note, compact }) => {
   if (!note) return null;
-  const bits = [note.justifiedFa, note.justified === 'no_reason' ? null : note.reasonLabel]
-    .filter(Boolean)
-    .join(' · ');
-  return `${bits}${note.durationFa ? ` · ${note.durationFa}` : ''}${
-    note.comment ? ` — ${note.comment}` : ''
-  }`;
+  const reason =
+    note.justified === 'no_reason'
+      ? note.justifiedFa || 'بی‌دلیل'
+      : [note.justifiedFa, note.reasonLabel].filter(Boolean).join(' · ');
+  return (
+    <div className={compact ? 'space-y-0.5' : 'space-y-1'}>
+      <div className="text-xs font-semibold text-slate-800">{reason}</div>
+      {note.comment ? (
+        <div className="text-sm text-slate-900 leading-snug">{note.comment}</div>
+      ) : null}
+      {note.durationFa ? (
+        <div className="text-xs text-slate-600">
+          مدت از شروع وضعیت تا پایان تور: {note.durationFa}
+        </div>
+      ) : null}
+    </div>
+  );
 };
 
 const DelayNoteForm: React.FC<{
@@ -376,6 +387,8 @@ const DelayNoteForm: React.FC<{
   }, [row.driverId]);
 
   const reasons = catalogs?.reasons?.[cardKind] || [];
+  const tourClosed =
+    Boolean(existing?.tourEndedAt) || row.tourResolution?.status === 'closed';
 
   const save = async () => {
     setErr(null);
@@ -389,6 +402,10 @@ const DelayNoteForm: React.FC<{
     }
     if (justified === 'with_reason' && String(comment || '').trim().length < 3) {
       setErr('برای ثبت با دلیل، توضیح را بنویسید.');
+      return;
+    }
+    if (tourClosed) {
+      setErr('تور تمام شده؛ ویرایش علت مجاز نیست.');
       return;
     }
     setSaving(true);
@@ -416,17 +433,32 @@ const DelayNoteForm: React.FC<{
 
   if (!canWrite) {
     return existing ? (
-      <div className="mt-2 text-[10px] text-slate-700 bg-slate-50 rounded px-2 py-1">{noteLine(existing)}</div>
+      <div className="mt-2 bg-slate-50 rounded px-2 py-2">
+        <NoteDisplay note={existing} />
+      </div>
     ) : (
-      <div className="mt-2 text-[10px] text-slate-500">ثبت علت فقط با نقش بازرسی است.</div>
+      <div className="mt-2 text-xs text-slate-500">ثبت علت فقط با نقش بازرسی است.</div>
+    );
+  }
+
+  if (tourClosed) {
+    return (
+      <div className="mt-2 bg-slate-50 rounded px-2 py-2 space-y-1">
+        <NoteDisplay note={existing} />
+        <div className="text-xs text-slate-500">تور تمام شده؛ ویرایش بسته است.</div>
+      </div>
     );
   }
 
   return (
     <div className="mt-2 border border-slate-200 rounded-md p-2 bg-white space-y-2">
-      <div className="text-[11px] font-semibold text-slate-800">ثبت علت — کد {row.vehicleCode || '—'}</div>
+      <div className="text-xs font-semibold text-slate-800">
+        {existing ? 'ویرایش علت (تا پایان تور)' : 'ثبت علت'} — کد {row.vehicleCode || '—'}
+      </div>
       {existing ? (
-        <div className="text-[10px] text-slate-700 bg-slate-50 rounded px-2 py-1">{noteLine(existing)}</div>
+        <div className="bg-slate-50 rounded px-2 py-2">
+          <NoteDisplay note={existing} />
+        </div>
       ) : null}
       <div className="flex flex-wrap gap-1">
         {(catalogs?.justified || [
@@ -436,7 +468,7 @@ const DelayNoteForm: React.FC<{
           <button
             key={j.code}
             type="button"
-            className={`text-[11px] px-2 py-1 rounded border ${
+            className={`text-xs px-2 py-1 rounded border ${
               justified === j.code ? 'bg-slate-800 text-white border-slate-800' : 'bg-white'
             }`}
             onClick={() => {
@@ -450,7 +482,7 @@ const DelayNoteForm: React.FC<{
       </div>
       {justified === 'with_reason' ? (
         <select
-          className="w-full border rounded px-2 py-1 text-[11px]"
+          className="w-full border rounded px-2 py-1 text-sm"
           value={reasonCode}
           onChange={(e) => setReasonCode(e.target.value)}
         >
@@ -463,7 +495,7 @@ const DelayNoteForm: React.FC<{
         </select>
       ) : null}
       <textarea
-        className="w-full border rounded px-2 py-1 text-[11px] min-h-[52px]"
+        className="w-full border rounded px-2 py-1 text-sm min-h-[64px]"
         placeholder={justified === 'no_reason' ? 'توضیح (اختیاری)' : 'توضیح (برای با دلیل الزامی)'}
         value={comment}
         onChange={(e) => setComment(e.target.value)}
@@ -473,20 +505,17 @@ const DelayNoteForm: React.FC<{
         type="button"
         disabled={saving}
         onClick={save}
-        className="text-[11px] px-3 py-1 rounded bg-slate-800 text-white disabled:opacity-50"
+        className="text-xs px-3 py-1.5 rounded bg-slate-800 text-white disabled:opacity-50"
       >
-        {saving ? '…' : 'ثبت در سابقه راننده'}
+        {saving ? '…' : existing ? 'ذخیره ویرایش' : 'ثبت در سابقه راننده'}
       </button>
       {history.length ? (
         <div className="pt-1 border-t">
-          <div className="text-[10px] font-semibold text-slate-600 mb-1">سابقه راننده (همین داشبورد)</div>
-          <ul className="space-y-1 max-h-28 overflow-y-auto">
+          <div className="text-xs font-semibold text-slate-600 mb-1">سابقه راننده (همین داشبورد)</div>
+          <ul className="space-y-2 max-h-36 overflow-y-auto">
             {history.map((h) => (
-              <li key={h.id} className="text-[10px] text-slate-700 leading-snug">
-                {h.vehicleCode || '—'} · {h.justifiedFa}
-                {h.reasonLabel && h.justified !== 'no_reason' ? ` · ${h.reasonLabel}` : ''}
-                {h.durationFa ? ` · ${h.durationFa}` : ''}
-                {h.comment ? ` — ${h.comment}` : ''}
+              <li key={h.id} className="border-b border-slate-100 pb-1">
+                <NoteDisplay note={h} />
               </li>
             ))}
           </ul>
@@ -511,7 +540,7 @@ const FenceStopStrip: React.FC<{
           <div
             key={`${s.zone}-${s.inTime}-${i}`}
             className="shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 py-1 leading-tight"
-            style={{ width: '6.5rem' }}
+            style={{ width: '7.25rem' }}
             title={`${s.zone || ''} · ورود ${s.inJalali || ''} ${s.inTime || ''} · خروج ${
               s.inside ? 'داخل' : `${s.outJalali || ''} ${s.outTime || ''}`
             } · ${s.durationFa || ''}`}
@@ -527,7 +556,9 @@ const FenceStopStrip: React.FC<{
                 <span className="text-slate-400"> {s.outJalali.slice(5)}</span>
               ) : null}
             </div>
-            <div className="tabular-nums text-[10px] font-medium text-sky-800">{s.durationFa || '—'}</div>
+            <div className="text-[10px] font-medium text-sky-800 leading-snug whitespace-normal">
+              {s.durationFa || '—'}
+            </div>
           </div>
         ))}
       </div>
@@ -1027,10 +1058,10 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
             setDialog({ type: 'excessive_stop' });
           }}
           className="text-right border rounded-lg p-3 bg-orange-50 hover:bg-orange-100 border-orange-300"
-          title="توقف جاری ≥۳۰ دقیقه در حصار غیرستاد، محدوده برون‌شهری GPS"
+          title="توقف جاری حداقل ۴ ساعت در حصار غیرستاد، محدوده برون‌شهری GPS"
         >
           <div className="text-[11px] text-orange-950 font-semibold leading-tight">
-            توقف بیش از حد (خارج ستاد)
+            توقف بیش از حد (≥۴ ساعت، خارج ستاد)
           </div>
           <div className="text-2xl font-bold tabular-nums text-orange-900">
             {fmtEn(excessiveStopCount, 0)}
@@ -1296,8 +1327,8 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                     </div>
                   ) : null}
                   {r.delayNotes?.over_approved ? (
-                    <div className="mt-1 text-[10px] text-rose-900 leading-snug">
-                      {noteLine(r.delayNotes.over_approved)}
+                    <div className="mt-1 text-rose-900">
+                      <NoteDisplay note={r.delayNotes.over_approved} compact />
                     </div>
                   ) : null}
                 </td>
@@ -1313,13 +1344,13 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                     <div className="mt-1 text-[10px] text-amber-800">{r.departureAlert.message}</div>
                   ) : null}
                   {r.delayNotes?.tour_started_stuck_depot ? (
-                    <div className="mt-1 text-[10px] text-red-900 leading-snug">
-                      {noteLine(r.delayNotes.tour_started_stuck_depot)}
+                    <div className="mt-1 text-red-900">
+                      <NoteDisplay note={r.delayNotes.tour_started_stuck_depot} compact />
                     </div>
                   ) : null}
                   {r.delayNotes?.dairy_load_done_no_tour ? (
-                    <div className="mt-1 text-[10px] text-amber-900 leading-snug">
-                      {noteLine(r.delayNotes.dairy_load_done_no_tour)}
+                    <div className="mt-1 text-amber-900">
+                      <NoteDisplay note={r.delayNotes.dairy_load_done_no_tour} compact />
                     </div>
                   ) : null}
                 </td>
@@ -1408,7 +1439,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
               {dialog.type === 'stuck_depot' && 'اخطار جدی — توقف در ستاد (باید حرکت کند)'}
               {dialog.type === 'tour_stuck_start' && 'شروع تور خورده، هنوز انبار/ستاد'}
               {dialog.type === 'dairy_no_tour' && 'پاستوریزه — بار تمام، شروع تور نشده'}
-              {dialog.type === 'excessive_stop' && 'توقف بیش از حد — خارج از حصار ستاد (برون‌شهری)'}
+              {dialog.type === 'excessive_stop' && 'توقف بیش از حد — حداقل ۴ ساعت خارج ستاد (برون‌شهری)'}
               {dialog.type === 'delay_history' && 'تاریخچه ثبت علت کارت‌ها'}
               {dialog.type === 'notes' && 'راهنمای منطق جدول تورهای باز'}
               {dialog.type === 'map' && `خودرو ${dialog.row.vehicleCode || ''}`}
@@ -1602,9 +1633,11 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                       <div className="font-bold text-orange-950">
                         {r.vehicleCode} — {r.driverName || '—'}
                       </div>
-                      <div className="text-orange-900 mt-1">
-                        {r.excessiveOffCampusStop?.zone || r.liveGps?.nearestZone || '—'} · توقف{' '}
-                        {r.excessiveOffCampusStop?.durationFa || '—'}
+                      <div className="text-sm text-orange-900 mt-1">
+                        {r.excessiveOffCampusStop?.zone || r.liveGps?.nearestZone || '—'}
+                      </div>
+                      <div className="text-sm font-semibold text-orange-950 mt-0.5">
+                        مدت توقف: {r.excessiveOffCampusStop?.durationFa || '—'}
                       </div>
                       <div className="text-slate-600 mt-1">
                         مقصد: {r.destinationsLabel || '—'} · محدوده برون‌شهری
@@ -1674,7 +1707,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                                 </td>
                                 <td className="p-2 tabular-nums">{n.durationFa || '—'}</td>
                                 <td className="p-2">{n.createdByName || '—'}</td>
-                                <td className="p-2 max-w-[220px] leading-snug">{n.comment || '—'}</td>
+                                <td className="p-2 max-w-[260px] text-sm leading-snug">{n.comment || '—'}</td>
                               </tr>
                             ))
                           ) : (

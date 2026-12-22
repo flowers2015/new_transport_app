@@ -521,14 +521,23 @@ function collectZoneStays(events) {
 }
 
 const MIN_FENCE_STOP_MS = 30 * 60 * 1000;
+const EXCESSIVE_OFFCAMPUS_STOP_MS = 4 * 60 * 60 * 1000;
 
 function formatStayFa(ms) {
   if (!Number.isFinite(ms) || ms < 0) ms = 0;
   const mins = Math.max(0, Math.round(ms / 60000));
-  if (mins < 60) return `${mins}د`;
+  if (mins < 60) return `${mins} دقیقه`;
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  return m ? `${h}س ${m}د` : `${h}س`;
+  const d = Math.floor(h / 24);
+  const rh = h % 24;
+  if (d > 0) {
+    if (rh && m) return `${d} روز و ${rh} ساعت و ${m} دقیقه`;
+    if (rh) return `${d} روز و ${rh} ساعت`;
+    if (m) return `${d} روز و ${m} دقیقه`;
+    return `${d} روز`;
+  }
+  return m ? `${h} ساعت و ${m} دقیقه` : `${h} ساعت`;
 }
 
 function clockHm(timeStr) {
@@ -580,21 +589,24 @@ function applyFenceStopCards(it) {
   it.fenceStops = cards.map(({ inMs, ...rest }) => rest);
 }
 
-/** توقف جاری ≥۳۰د در حصار غیرستاد + محدوده برون‌شهری (مثل داشبورد لحظه‌ای GPS) */
+/** توقف جاری ≥۴ ساعت در حصار غیرستاد + محدوده برون‌شهری */
 function assessExcessiveOffCampusStop(item) {
   if (!item.liveGps || item.liveGps.rangeScope !== 'interurban') return null;
   if (item.liveGps.atStaffDepot) return null;
   const zoneNow = item.liveGps.nearestZone;
   if (zoneNow && isTehranCampusZone(zoneNow)) return null;
-  const ongoing = (item.fenceStops || []).filter((s) => s.inside);
+  const ongoing = (item.fenceStops || []).filter(
+    (s) => s.inside && Number(s.durationMs || 0) >= EXCESSIVE_OFFCAMPUS_STOP_MS
+  );
   if (!ongoing.length) return null;
   const longest = ongoing.reduce((a, b) =>
     Number(a.durationMs || 0) >= Number(b.durationMs || 0) ? a : b
   );
+  const dur = Number(longest.durationMs) || 0;
   return {
     zone: longest.zone || zoneNow || null,
-    durationFa: longest.durationFa || null,
-    durationMs: Number(longest.durationMs) || null,
+    durationFa: formatStayFa(dur),
+    durationMs: dur,
     rangeScope: 'interurban',
   };
 }
@@ -2585,7 +2597,7 @@ async function computeOpenFreightTours(query) {
       },
       {
         key: 'excessive_offcampus_stop',
-        label: 'توقف بیش از حد (خارج ستاد، برون‌شهری)',
+        label: 'توقف بیش از حد (≥۴ ساعت، خارج ستاد، برون‌شهری)',
         count: excessiveOffCampusStop,
       },
     ];
@@ -2633,7 +2645,7 @@ async function computeOpenFreightTours(query) {
         'پاستوریزه: زرد فقط اگر بارگیری انبار تمام باشد و هنوز داخل مجموعه ستاد باشد. خروج کارخانه بعد توقف انبار شروع تور نیست؛ آخرین خروج ستاد به‌سمت جاده شروع است. بستنی: بارگیری انبار نادیده؛ شروع/پایان از GPS. مقصد دیده‌شده + ورود ستاد بعدی = برگشت تور.',
         'رویداد حصار: دالان جاده‌ای (نام چند شهر با خط تیره، مثل کرمان-جیرفت-بندرعباس) نشان داده نمی‌شود؛ فقط ورود/خروج مشتری و ستاد.',
         'ستون توقف حصار: ماندن ≥۳۰ دقیقه در حصار غیرستاد (دالان و مجموعه تهران حذف). تا ۴ کارت در یک نگاه؛ بقیه اسکرول افقی.',
-        'کارت توقف بیش از حد: همان توقف حصار که هنوز داخل است (≥۳۰د، غیرستاد) و GPS محدوده برون‌شهری است (تعریف داشبورد لحظه‌ای: دور از حصار ستاد/مجتمع).',
+        'کارت توقف بیش از حد: توقف جاری ≥۴ ساعت در حصار غیرستاد + GPS برون‌شهری. ستون توقف حصار همچنان از ۳۰ دقیقه به بالا نشان داده می‌شود.',
         'مدت مصوب = ستون approved_allowance (حق ماموریت مصوب) در dispatch_routes؛ بین مقاصد شهر با بیشترین کیلومتر. اگر خالی بود از عدد داخل expected_days.',
         'ورود ستاد بعد از حصار شعبه/شهر مقصد (با تطبیق نام شهرهای مدیریت مسیر، مثل شعبه ساری) = پایان تور؛ خروج چندثانیه‌ای ستاد میپینگ است نه حرکت دوباره.',
         'از جدول خارج می‌شود اگر حصار/مقصد/کیلومتر تمام بودن را نشان دهد؛ اگر نه: مصوب گذشته و الان در مجموعه تهران ایستاده باشد.',

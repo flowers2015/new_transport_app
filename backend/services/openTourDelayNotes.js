@@ -15,6 +15,7 @@ const REASONS = {
     { code: 'vehicle_breakdown', label: 'خرابی خودرو' },
     { code: 'road_blocked', label: 'مسدود بودن راه ارتباطی' },
     { code: 'moved_to_parking', label: 'انتقال به پارکینگ' },
+    { code: 'new_mission', label: 'ماموریت جدید' },
   ],
   tour_started_stuck_depot: [
     { code: 'plugged_in', label: 'زده به برق' },
@@ -46,14 +47,15 @@ function catalogs() {
 function formatStayFa(ms) {
   if (!Number.isFinite(ms) || ms < 0) ms = 0;
   const mins = Math.max(0, Math.round(ms / 60000));
-  if (mins < 60) return `${mins}د`;
+  if (mins < 60) return `${mins} دقیقه`;
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  if (h < 48 && m) return `${h}س ${m}د`;
-  if (h < 48) return `${h}س`;
   const d = Math.floor(h / 24);
   const rh = h % 24;
-  return rh ? `${d}ر ${rh}س` : `${d}ر`;
+  if (d > 0) {
+    return rh ? `${d} روز و ${rh} ساعت` : `${d} روز`;
+  }
+  return m ? `${h} ساعت و ${m} دقیقه` : `${h} ساعت`;
 }
 
 const CARD_KIND_FA = {
@@ -235,7 +237,17 @@ async function upsertDelayNote({ item, cardKind, justified, reasonCode, comment,
     err.status = 400;
     throw err;
   }
-  if (!itemMatchesCard(item, cardKind)) {
+  const prevRes = await pool.query(
+    `SELECT * FROM open_tour_delay_notes WHERE announcement_id = $1 AND card_kind = $2 LIMIT 1`,
+    [String(item.announcementId), cardKind]
+  );
+  const prev = prevRes.rows[0];
+  if (prev?.tour_ended_at) {
+    const err = new Error('تور تمام شده؛ ویرایش علت مجاز نیست.');
+    err.status = 400;
+    throw err;
+  }
+  if (!prev && !itemMatchesCard(item, cardKind)) {
     const err = new Error('این خودرو الان روی این کارت نیست.');
     err.status = 400;
     throw err;
@@ -293,6 +305,7 @@ async function upsertDelayNote({ item, cardKind, justified, reasonCode, comment,
        created_by_user_id = EXCLUDED.created_by_user_id,
        created_by_name = EXCLUDED.created_by_name,
        updated_at = NOW()
+     WHERE open_tour_delay_notes.tour_ended_at IS NULL
      RETURNING *`,
     [
       id,
@@ -311,6 +324,11 @@ async function upsertDelayNote({ item, cardKind, justified, reasonCode, comment,
       userName,
     ]
   );
+  if (!rows[0]) {
+    const err = new Error('تور تمام شده؛ ویرایش علت مجاز نیست.');
+    err.status = 400;
+    throw err;
+  }
   return publicNote(rows[0]);
 }
 
