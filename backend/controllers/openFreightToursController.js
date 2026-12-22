@@ -1413,27 +1413,88 @@ function stoppedInCampusOrDepot(item) {
  * پاستوریزه: بعد از پایان بارگیری انبار اگر خروج/شروع تور نیامده → هشدار.
  * بستنی: فقط بعد از ثبت خروج/شروع تور اگر هنوز در انبار/ستاد ایستاده → هشدار.
  */
+function liveAtWorkshopNow(item) {
+  const zone = item.liveGps?.nearestZone;
+  if (!zone) return false;
+  if (isHqReturnOrWorkshop(zone) && /تعمیرگاه|workshop|fms/i.test(String(zone))) return true;
+  return /تعمیرگاه/i.test(String(zone));
+}
+
+function dairyCampusZoneNow(item) {
+  const zone = item.liveGps?.nearestZone;
+  if (liveLooksOnRoad(item) || clearlyEnRouteFromDepot(item)) return false;
+  if (liveStillOnCampus(item) || stoppedInCampusOrDepot(item)) return true;
+  if (!zone) return false;
+  return (
+    isTehranCampusZone(zone) ||
+    isLoadingPlantZone(zone) ||
+    isHqReturnOrWorkshop(zone) ||
+    isHqZoneName(zone) ||
+    isStaffCampusName(zone)
+  );
+}
+
+function dairyLoadFinished(item) {
+  if (warehouseLoadingCompleted(item)) return true;
+  const origin = item.loadingPlace || item.warehouseLoading?.originCity;
+  const atLoad = (z) =>
+    Boolean(z) && (isLoadingPlantZone(z) || zoneMatchesPlace(z, origin));
+  const visits = item.zoneVisits || [];
+  if (visits.some((v) => /خروج|out/i.test(String(v.type || '')) && atLoad(v.zone))) return true;
+  const hadLoadIn = visits.some((v) => /ورود|in/i.test(String(v.type || '')) && atLoad(v.zone));
+  const nowZ = item.liveGps?.nearestZone;
+  if (hadLoadIn && nowZ && (liveAtWorkshopNow(item) || isHqReturnOrWorkshop(nowZ) || isHqZoneName(nowZ))) {
+    return true;
+  }
+  if (item.warehouseGps?.exit?.zone && atLoad(item.warehouseGps.exit.zone)) return true;
+  return false;
+}
+
+function dairyStillLoadingAtPlant(item) {
+  if (item.warehouseLoading?.status !== 'in_progress') return false;
+  if (liveAtWorkshopNow(item)) return false;
+  const zone = item.liveGps?.nearestZone;
+  if (isHqReturnOrWorkshop(zone) || isHqZoneName(zone)) return false;
+  return isLoadingPlantZone(zone);
+}
+
+function dairyNoTourAlert(item) {
+  const zone = item.liveGps?.nearestZone || '';
+  if (liveAtWorkshopNow(item)) {
+    return {
+      level: 'critical',
+      code: 'dairy_at_workshop_no_departure',
+      message: 'پاستوریزه — بارگیری تمام، خودرو در تعمیرگاه است و تور شروع نشده',
+    };
+  }
+  if (isLoadingPlantZone(zone) || zoneMatchesPlace(zone, item.loadingPlace || item.warehouseLoading?.originCity)) {
+    return {
+      level: 'warning',
+      code: 'dairy_loading_done_no_departure',
+      message: 'پاستوریزه — بارگیری تمام، هنوز در محل بارگیری/شهرلبنیات است و تور شروع نشده',
+    };
+  }
+  return {
+    level: 'warning',
+    code: 'dairy_loading_done_no_departure',
+    message: 'پاستوریزه — بارگیری تمام، خودرو در ستاد است و تور شروع نشده',
+  };
+}
+
 function assessDepartureAlert(item) {
   if (item.rowKind !== 'live_board' && item.rowKind !== 'dispatch_board') return null;
-  if (item.tourResolution?.status === 'closed') return null;
   const loading = item.warehouseLoading?.status === 'in_progress';
 
   if (!tourDepartureRecorded(item)) {
-    if (loading) return null;
     if (clearlyEnRouteFromDepot(item) || liveLooksOnRoad(item)) return null;
-    if (settledHomeWithoutEvidence(item) && stoppedInCampusOrDepot(item)) return null;
-    if (
-      isDairyLineItem(item) &&
-      warehouseLoadingCompleted(item) &&
-      !pastApprovedWindow(item) &&
-      (liveStillOnCampus(item) || stoppedInCampusOrDepot(item))
-    ) {
-      return {
-        level: 'warning',
-        code: 'dairy_loading_done_no_departure',
-        message: 'پاستوریزه — بارگیری انبار تمام شده اما خروج و شروع تور ثبت نشده',
-      };
+    if (isDairyLineItem(item) && dairyCampusZoneNow(item) && !dairyStillLoadingAtPlant(item)) {
+      if (dairyLoadFinished(item) || liveAtWorkshopNow(item) || warehouseLoadingCompleted(item)) {
+        return dairyNoTourAlert(item);
+      }
     }
+    if (item.tourResolution?.status === 'closed') return null;
+    if (loading) return null;
+    if (settledHomeWithoutEvidence(item) && stoppedInCampusOrDepot(item)) return null;
     return null;
   }
 
@@ -2434,7 +2495,9 @@ async function getOpenFreightTours(req, res) {
     };
 
     const dairyLoadingDoneNoTour = boardItems.filter(
-      (i) => i.departureAlert?.code === 'dairy_loading_done_no_departure',
+      (i) =>
+        i.departureAlert?.code === 'dairy_loading_done_no_departure' ||
+        i.departureAlert?.code === 'dairy_at_workshop_no_departure',
     ).length;
     const tourStartedStillAtDepot = boardItems.filter(
       (i) => i.departureAlert?.code === 'tour_started_still_at_depot',

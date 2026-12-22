@@ -491,7 +491,11 @@ const OpenFreightToursTab: React.FC = () => {
         return false;
       }
       if (filterPathKey === 'dairy_load_done_no_tour') {
-        if (r.departureAlert?.code !== 'dairy_loading_done_no_departure') return false;
+        if (
+          r.departureAlert?.code !== 'dairy_loading_done_no_departure' &&
+          r.departureAlert?.code !== 'dairy_at_workshop_no_departure'
+        )
+          return false;
       } else if (filterPathKey === 'tour_started_stuck_depot') {
         if (r.departureAlert?.code !== 'tour_started_still_at_depot') return false;
       } else if (filterPathKey === 'in_progress') {
@@ -536,7 +540,12 @@ const OpenFreightToursTab: React.FC = () => {
   );
   const stuckDepotCount = stuckDepotRows.length;
   const dairyAlertCount = useMemo(
-    () => items.filter((r) => r.departureAlert?.code === 'dairy_loading_done_no_departure').length,
+    () =>
+      items.filter(
+        (r) =>
+          r.departureAlert?.code === 'dairy_loading_done_no_departure' ||
+          r.departureAlert?.code === 'dairy_at_workshop_no_departure'
+      ).length,
     [items],
   );
   const tourStuckDepotCount = useMemo(

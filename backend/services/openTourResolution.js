@@ -244,7 +244,21 @@ function assessTourResolution(item) {
     };
   }
 
+  const dairyNeverLeft =
+    (/Dairy|پاستوریزه/i.test(String(item.lineType || '')) || item.warehouseLoading?.isDairyLine) &&
+    !hasLeftCampus(item);
+
   if (campus && stopped && settledHomeWithoutEvidence(item)) {
+    if (dairyNeverLeft) {
+      reasons.push('پاستوریزه هنوز از مجموعه ستاد/بارگیری خارج نشده — هشدار شروع‌نشدن تور');
+      return {
+        status: 'open',
+        score: 0.35,
+        reasons,
+        fakeExit: false,
+        statusFa: 'باز',
+      };
+    }
     const hours = hoursSinceLoadOrAssign(item);
     const approved = approvedDaysOf(item);
     reasons.push(
@@ -260,6 +274,16 @@ function assessTourResolution(item) {
   }
 
   if (pastApprovedWindow(item) && campus && stopped) {
+    if (dairyNeverLeft) {
+      reasons.push('پاستوریزه مصوب گذشته ولی تور شروع نشده و در مجموعه ستاد است');
+      return {
+        status: 'open',
+        score: 0.35,
+        reasons,
+        fakeExit: false,
+        statusFa: 'باز',
+      };
+    }
     const elapsed = elapsedMissionDays(item);
     const approved = approvedDaysOf(item);
     reasons.push(

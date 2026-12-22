@@ -5,7 +5,7 @@ const {
   rebuildAllClosedPeriods,
   rebuildPeriod,
 } = require('../services/heavyPerformance/rebuildHeavyPerformance');
-const { plateDigitVariants } = require('../services/heavyPerformance/fmsClient');
+const { plateDigitVariants, plateDigits, normalizePlate } = require('../services/heavyPerformance/fmsClient');
 const {
   payrollMapForEmployees,
   getPayrollForRow,
@@ -277,41 +277,55 @@ async function loadDriverPlatesInPeriods(periodIds, employeeIds) {
 
 let locOdoCache = { at: 0, byImei: new Map() };
 
-async function loadLiveOdoByImei() {
-  if (Date.now() - locOdoCache.at < 90_000 && locOdoCache.byImei.size) {
-    return locOdoCache.byImei;
-  }
+function codeKey(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  return s.replace(/^0+/, '') || s;
+}
+
+async function fetchOdoForImei(imei, gpsModelName) {
+  const locMap = await getLocations(imei);
+  if (!locMap || locMap.error || locMap.plainText) return null;
+  const loc = locMap[imei] || locMap[String(imei)] || Object.values(locMap)[0] || null;
+  const params = loc?.params && typeof loc.params === 'object' ? loc.params : {};
+  const odo = extractOdometer(params, gpsModelName);
+  if (odo?.value == null || !Number.isFinite(Number(odo.value))) return null;
+  return Math.round(Number(odo.value));
+}
+
+async function loadLiveOdoByImei(wanted) {
+  const unique = [...new Map(wanted.map((w) => [w.imei, w])).values()].filter((w) => w.imei);
   const byImei = new Map();
-  if (!isKingGpsConfigured()) return byImei;
-  let locMap = {};
-  try {
-    const raw = await Promise.race([
-      getLocations(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('GPS timeout')), 12000)),
-    ]);
-    locMap = raw && typeof raw === 'object' && !raw.error ? raw : {};
-  } catch (e) {
-    console.warn('⚠️ [heavy-perf] King locations:', e.message);
-    return locOdoCache.byImei.size ? locOdoCache.byImei : byImei;
-  }
-  const { rows: resources } = await pool.query(`
-    SELECT TRIM(r.imei) AS imei, m.name AS gps_model_name
-    FROM gps_resources r
-    LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
-    WHERE r.is_active = TRUE
-      AND NULLIF(TRIM(r.imei), '') IS NOT NULL
-  `);
-  for (const r of resources) {
-    const imei = String(r.imei || '').trim();
-    if (!imei || byImei.has(imei)) continue;
-    const loc = locMap[imei] || locMap[String(imei)] || null;
-    const params = loc?.params && typeof loc.params === 'object' ? loc.params : {};
-    const odo = extractOdometer(params, r.gps_model_name);
-    if (odo?.value != null && Number.isFinite(Number(odo.value))) {
-      byImei.set(imei, Math.round(Number(odo.value)));
+  if (!unique.length || !isKingGpsConfigured()) return byImei;
+  const fresh = Date.now() - locOdoCache.at < 90_000;
+  const missing = [];
+  for (const w of unique) {
+    if (fresh && locOdoCache.byImei.has(w.imei)) {
+      byImei.set(w.imei, locOdoCache.byImei.get(w.imei));
+    } else {
+      missing.push(w);
     }
   }
-  locOdoCache = { at: Date.now(), byImei };
+  const conc = 5;
+  for (let i = 0; i < missing.length; i += conc) {
+    const chunk = missing.slice(i, i + conc);
+    const parts = await Promise.all(
+      chunk.map(async (w) => {
+        try {
+          const v = await fetchOdoForImei(w.imei, w.gpsModelName);
+          return [w.imei, v];
+        } catch (e) {
+          console.warn('⚠️ [heavy-perf] odo', w.imei, e.message);
+          return [w.imei, null];
+        }
+      })
+    );
+    for (const [imei, v] of parts) {
+      byImei.set(imei, v);
+      locOdoCache.byImei.set(imei, v);
+    }
+  }
+  locOdoCache.at = Date.now();
   return byImei;
 }
 
@@ -322,12 +336,16 @@ async function loadVehicleOdometers(periodIds, employeeIds) {
     `
     SELECT t.period_id, t.employee_id,
       TRIM(t.vehicle_code) AS vehicle_code,
+      TRIM(t.vehicle_plate) AS plate,
       COALESCE(SUM(t.kilometers) FILTER (WHERE t.role = 'main'), 0)::int AS km
     FROM heavy_perf_tours t
     WHERE t.period_id = ANY($1::varchar[])
       AND t.employee_id = ANY($2::text[])
-      AND NULLIF(TRIM(t.vehicle_code), '') IS NOT NULL
-    GROUP BY t.period_id, t.employee_id, TRIM(t.vehicle_code)
+      AND (
+        NULLIF(TRIM(t.vehicle_code), '') IS NOT NULL
+        OR NULLIF(TRIM(t.vehicle_plate), '') IS NOT NULL
+      )
+    GROUP BY t.period_id, t.employee_id, TRIM(t.vehicle_code), TRIM(t.vehicle_plate)
     `,
     [periodIds, employeeIds]
   );
@@ -338,27 +356,41 @@ async function loadVehicleOdometers(periodIds, employeeIds) {
     if (!prev || Number(r.km) > Number(prev.km)) best.set(k, r);
   }
   if (!best.size) return odoByKey;
-  const codes = [...new Set([...best.values()].map((r) => r.vehicle_code).filter(Boolean))];
-  const { rows: resRows } = await pool.query(
-    `
-    SELECT TRIM(vehicle_code) AS vehicle_code, TRIM(imei) AS imei
-    FROM gps_resources
-    WHERE is_active = TRUE
-      AND NULLIF(TRIM(imei), '') IS NOT NULL
-      AND TRIM(vehicle_code::text) = ANY($1::text[])
-    `,
-    [codes]
-  );
-  const imeiByCode = new Map();
+
+  const { rows: resRows } = await pool.query(`
+    SELECT TRIM(r.vehicle_code) AS vehicle_code, TRIM(r.imei) AS imei,
+           TRIM(r.plate_number) AS plate_number, m.name AS gps_model_name
+    FROM gps_resources r
+    LEFT JOIN gps_device_models m ON m.id = r.gps_model_id
+    WHERE r.is_active = TRUE
+      AND NULLIF(TRIM(r.imei), '') IS NOT NULL
+  `);
+  const byCode = new Map();
+  const byPlate = new Map();
   for (const r of resRows) {
-    if (r.vehicle_code && r.imei && !imeiByCode.has(r.vehicle_code)) {
-      imeiByCode.set(r.vehicle_code, r.imei);
+    const rec = { imei: r.imei, gpsModelName: r.gps_model_name };
+    const ck = codeKey(r.vehicle_code);
+    if (ck && !byCode.has(ck)) byCode.set(ck, rec);
+    const pk = plateDigits(normalizePlate(r.plate_number));
+    if (pk && !byPlate.has(pk)) byPlate.set(pk, rec);
+    for (const d of plateDigitVariants(r.plate_number)) {
+      if (d && !byPlate.has(d)) byPlate.set(d, rec);
     }
   }
-  const byImei = await loadLiveOdoByImei();
+
+  const wanted = [];
+  const keyToImei = new Map();
   for (const [k, rec] of best) {
-    const imei = imeiByCode.get(rec.vehicle_code);
-    if (!imei) continue;
+    const hit =
+      byCode.get(codeKey(rec.vehicle_code)) ||
+      byPlate.get(plateDigits(normalizePlate(rec.plate))) ||
+      plateDigitVariants(rec.plate).map((d) => byPlate.get(d)).find(Boolean);
+    if (!hit?.imei) continue;
+    keyToImei.set(k, hit.imei);
+    wanted.push(hit);
+  }
+  const byImei = await loadLiveOdoByImei(wanted);
+  for (const [k, imei] of keyToImei) {
     const v = byImei.get(imei);
     odoByKey.set(k, v == null ? null : v);
   }
