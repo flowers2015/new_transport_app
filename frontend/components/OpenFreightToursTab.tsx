@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import GpsFleetLiveMap, { FleetMapVehicle } from './GpsFleetLiveMap';
+import { isInspectionRole } from '../utils/roleAccess';
 
 type TimeStack = { jalali?: string | null; time?: string | null };
 type LiveGps = {
   nearestZone?: string | null;
   atStaffDepot?: boolean;
+  rangeScope?: 'urban' | 'interurban' | string | null;
   speed?: number | null;
   statusLabel?: string;
   temp1?: number | null;
@@ -15,11 +17,34 @@ type LiveGps = {
   lng?: number | null;
 };
 
+type DelayNote = {
+  id?: string;
+  cardKind?: string;
+  justified?: string;
+  justifiedFa?: string | null;
+  reasonCode?: string | null;
+  reasonLabel?: string | null;
+  comment?: string | null;
+  durationFa?: string | null;
+  tourEndedAt?: string | null;
+  createdByName?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  cardKindFa?: string | null;
+  lineType?: string | null;
+};
+
+type DelayCatalogs = {
+  justified: Array<{ code: string; label: string }>;
+  reasons: Record<string, Array<{ code: string; label: string }>>;
+};
+
 type OpenTourRow = {
   announcementId: string;
   announcementCode?: string | null;
   lineType?: string;
   status?: string;
+  driverId?: string | number | null;
   driverName?: string | null;
   vehicleCode?: string | null;
   vehiclePlate?: string | null;
@@ -75,7 +100,14 @@ type OpenTourRow = {
     outTime?: string | null;
     inside?: boolean;
     durationFa?: string;
+    durationMs?: number;
   }>;
+  excessiveOffCampusStop?: {
+    zone?: string | null;
+    durationFa?: string | null;
+    durationMs?: number | null;
+    rangeScope?: string | null;
+  } | null;
   liveGps?: LiveGps | null;
   gpsTour?: {
     startHub?: string | null;
@@ -87,6 +119,11 @@ type OpenTourRow = {
   tourJudge?: {
     exitFilledByJudge?: boolean;
     exitSourceFa?: string | null;
+  } | null;
+  delayNotes?: {
+    over_approved?: DelayNote | null;
+    tour_started_stuck_depot?: DelayNote | null;
+    dairy_load_done_no_tour?: DelayNote | null;
   } | null;
 };
 
@@ -286,6 +323,179 @@ const TimeCell: React.FC<{ stack?: TimeStack | null; sub?: string | null }> = ({
   </div>
 );
 
+const noteLine = (note?: DelayNote | null) => {
+  if (!note) return null;
+  const bits = [note.justifiedFa, note.justified === 'no_reason' ? null : note.reasonLabel]
+    .filter(Boolean)
+    .join(' · ');
+  return `${bits}${note.durationFa ? ` · ${note.durationFa}` : ''}${
+    note.comment ? ` — ${note.comment}` : ''
+  }`;
+};
+
+const DelayNoteForm: React.FC<{
+  row: OpenTourRow;
+  cardKind: 'over_approved' | 'tour_started_stuck_depot' | 'dairy_load_done_no_tour';
+  catalogs: DelayCatalogs | null;
+  canWrite: boolean;
+  onSaved: (note: DelayNote) => void;
+}> = ({ row, cardKind, catalogs, canWrite, onSaved }) => {
+  const existing = row.delayNotes?.[cardKind];
+  const [justified, setJustified] = useState(existing?.justified || '');
+  const [reasonCode, setReasonCode] = useState(existing?.reasonCode || '');
+  const [comment, setComment] = useState(existing?.comment || '');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [history, setHistory] = useState<DelayNote[]>([]);
+
+  useEffect(() => {
+    setJustified(existing?.justified || '');
+    setReasonCode(existing?.reasonCode || '');
+    setComment(existing?.comment || '');
+  }, [row.announcementId, cardKind, existing?.id, existing?.updatedAt]);
+
+  useEffect(() => {
+    if (!row.driverId) {
+      setHistory([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(getApiUrl(`gps-live/open-freight-tours/delay-notes?driverId=${encodeURIComponent(String(row.driverId))}`), {
+      headers: authHeaders(),
+    })
+      .then((r) => r.json())
+      .then((body) => {
+        if (!cancelled) setHistory(Array.isArray(body.items) ? body.items : []);
+      })
+      .catch(() => {
+        if (!cancelled) setHistory([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [row.driverId]);
+
+  const reasons = catalogs?.reasons?.[cardKind] || [];
+
+  const save = async () => {
+    setErr(null);
+    if (justified !== 'with_reason' && justified !== 'no_reason') {
+      setErr('با دلیل یا بی‌دلیل را انتخاب کنید.');
+      return;
+    }
+    if (justified === 'with_reason' && !reasonCode) {
+      setErr('علت را انتخاب کنید.');
+      return;
+    }
+    if (justified === 'with_reason' && String(comment || '').trim().length < 3) {
+      setErr('برای ثبت با دلیل، توضیح را بنویسید.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(getApiUrl('gps-live/open-freight-tours/delay-notes'), {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          announcementId: row.announcementId,
+          cardKind,
+          justified,
+          reasonCode: justified === 'with_reason' ? reasonCode : undefined,
+          comment,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.message || 'ثبت نشد');
+      onSaved(body.note as DelayNote);
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : 'ثبت نشد');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!canWrite) {
+    return existing ? (
+      <div className="mt-2 text-[10px] text-slate-700 bg-slate-50 rounded px-2 py-1">{noteLine(existing)}</div>
+    ) : (
+      <div className="mt-2 text-[10px] text-slate-500">ثبت علت فقط با نقش بازرسی است.</div>
+    );
+  }
+
+  return (
+    <div className="mt-2 border border-slate-200 rounded-md p-2 bg-white space-y-2">
+      <div className="text-[11px] font-semibold text-slate-800">ثبت علت — کد {row.vehicleCode || '—'}</div>
+      {existing ? (
+        <div className="text-[10px] text-slate-700 bg-slate-50 rounded px-2 py-1">{noteLine(existing)}</div>
+      ) : null}
+      <div className="flex flex-wrap gap-1">
+        {(catalogs?.justified || [
+          { code: 'with_reason', label: 'با دلیل' },
+          { code: 'no_reason', label: 'بی‌دلیل' },
+        ]).map((j) => (
+          <button
+            key={j.code}
+            type="button"
+            className={`text-[11px] px-2 py-1 rounded border ${
+              justified === j.code ? 'bg-slate-800 text-white border-slate-800' : 'bg-white'
+            }`}
+            onClick={() => {
+              setJustified(j.code);
+              if (j.code === 'no_reason') setReasonCode('');
+            }}
+          >
+            {j.label}
+          </button>
+        ))}
+      </div>
+      {justified === 'with_reason' ? (
+        <select
+          className="w-full border rounded px-2 py-1 text-[11px]"
+          value={reasonCode}
+          onChange={(e) => setReasonCode(e.target.value)}
+        >
+          <option value="">انتخاب علت…</option>
+          {reasons.map((r) => (
+            <option key={r.code} value={r.code}>
+              {r.label}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      <textarea
+        className="w-full border rounded px-2 py-1 text-[11px] min-h-[52px]"
+        placeholder={justified === 'no_reason' ? 'توضیح (اختیاری)' : 'توضیح (برای با دلیل الزامی)'}
+        value={comment}
+        onChange={(e) => setComment(e.target.value)}
+      />
+      {err ? <div className="text-[10px] text-rose-700">{err}</div> : null}
+      <button
+        type="button"
+        disabled={saving}
+        onClick={save}
+        className="text-[11px] px-3 py-1 rounded bg-slate-800 text-white disabled:opacity-50"
+      >
+        {saving ? '…' : 'ثبت در سابقه راننده'}
+      </button>
+      {history.length ? (
+        <div className="pt-1 border-t">
+          <div className="text-[10px] font-semibold text-slate-600 mb-1">سابقه راننده (همین داشبورد)</div>
+          <ul className="space-y-1 max-h-28 overflow-y-auto">
+            {history.map((h) => (
+              <li key={h.id} className="text-[10px] text-slate-700 leading-snug">
+                {h.vehicleCode || '—'} · {h.justifiedFa}
+                {h.reasonLabel && h.justified !== 'no_reason' ? ` · ${h.reasonLabel}` : ''}
+                {h.durationFa ? ` · ${h.durationFa}` : ''}
+                {h.comment ? ` — ${h.comment}` : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
 const FenceStopStrip: React.FC<{
   stops?: OpenTourRow['fenceStops'];
 }> = ({ stops }) => {
@@ -325,7 +535,18 @@ const FenceStopStrip: React.FC<{
   );
 };
 
-const OpenFreightToursTab: React.FC = () => {
+type HistorySortKey =
+  | 'createdAt'
+  | 'vehicleCode'
+  | 'driverName'
+  | 'cardKind'
+  | 'justified'
+  | 'reason'
+  | 'duration'
+  | 'createdBy';
+
+const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
+  const canWriteDelay = isInspectionRole(userRole);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<OpenTourRow[]>([]);
@@ -356,9 +577,19 @@ const OpenFreightToursTab: React.FC = () => {
     | { type: 'early_return' }
     | { type: 'temp_drop' }
     | { type: 'stuck_depot' }
+    | { type: 'excessive_stop' }
+    | { type: 'dairy_no_tour' }
+    | { type: 'tour_stuck_start' }
+    | { type: 'delay_history' }
     | { type: 'notes' }
     | { type: 'map'; row: OpenTourRow }
   >(null);
+  const [delayCatalogs, setDelayCatalogs] = useState<DelayCatalogs | null>(null);
+  const [historyNotes, setHistoryNotes] = useState<DelayNote[]>([]);
+  const [historySearch, setHistorySearch] = useState('');
+  const [historySort, setHistorySort] = useState<HistorySortKey>('createdAt');
+  const [historyDir, setHistoryDir] = useState<'asc' | 'desc'>('desc');
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const fetchTours = useCallback(
     async (opts: {
@@ -408,66 +639,113 @@ const OpenFreightToursTab: React.FC = () => {
     else setKingEventsMeta(null);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
     const gen = ++loadGenRef.current;
-    setLoading(true);
-    setError(null);
-    setZoneBackgroundSync(false);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+      setZoneBackgroundSync(false);
+    }
     try {
-      const body1 = await fetchTours({ refreshLive: true, kingEvents: false });
+      const body1 = await fetchTours({ refreshLive: false, kingEvents: false });
       if (gen !== loadGenRef.current) return;
       applyListBody(body1);
-
-      const rows = Array.isArray(body1.items) ? (body1.items as OpenTourRow[]) : [];
-      const needsZones = rows.some(
-        (r) =>
-          !r.zoneVisits?.length ||
-          (!r.warehouseGps?.entry?.jalali && !r.warehouseGps?.exit?.jalali)
-      );
-      if (needsZones) {
-        setZoneBackgroundSync(true);
-        try {
-          let offset = 0;
-          for (let round = 0; round < 4; round++) {
-            const body2 = await fetchTours({
-              refreshLive: false,
-              kingEvents: true,
-              kingEventsAuto: true,
-              kingEventsOffset: offset,
-            });
-            if (gen !== loadGenRef.current) return;
-            const fresh = Array.isArray(body2.items) ? (body2.items as OpenTourRow[]) : [];
-            setItems((prev) => mergeZoneFromServer(prev, fresh));
-            const km = body2.kingEvents as KingEventsMeta | undefined;
-            if (km && typeof km === 'object') setKingEventsMeta(km);
-            if (Array.isArray(body2.earlyReturnItems)) {
-              setEarlyReturnItems(body2.earlyReturnItems as EarlyReturnRow[]);
-            }
-            if (body2.counts && typeof body2.counts === 'object') {
-              setCounts((c) => ({ ...c, ...(body2.counts as Record<string, number>) }));
-            }
-            const pending = km?.pendingTotal ?? 0;
-            if (pending <= 0) break;
-            const next = km?.nextOffset ?? 0;
-            if (round > 0 && next === offset) break;
-            offset = next;
-          }
-        } catch (zoneErr) {
-          console.warn('[open-tours] zone background sync:', zoneErr);
-        } finally {
-          if (gen === loadGenRef.current) setZoneBackgroundSync(false);
-        }
-      }
     } catch (e: unknown) {
-      if (gen === loadGenRef.current) setError(e instanceof Error ? e.message : 'خطا');
+      if (!silent && gen === loadGenRef.current) setError(e instanceof Error ? e.message : 'خطا');
     } finally {
-      if (gen === loadGenRef.current) setLoading(false);
+      if (!silent && gen === loadGenRef.current) setLoading(false);
     }
   }, [applyListBody, fetchTours]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      load({ silent: true });
+    }, 10 * 60 * 1000);
+    return () => window.clearInterval(t);
+  }, [load]);
+
+  useEffect(() => {
+    fetch(getApiUrl('gps-live/open-freight-tours/delay-catalogs'), { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((body) => {
+        if (body && body.reasons) setDelayCatalogs(body as DelayCatalogs);
+      })
+      .catch(() => {});
+  }, []);
+
+  const loadDelayHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const res = await fetch(getApiUrl('gps-live/open-freight-tours/delay-notes'), {
+        headers: authHeaders(),
+      });
+      const body = await res.json().catch(() => ({}));
+      setHistoryNotes(Array.isArray(body.items) ? body.items : []);
+    } catch {
+      setHistoryNotes([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    const rows = historyNotes.filter((n) => {
+      if (!q) return true;
+      return [
+        n.vehicleCode,
+        n.driverName,
+        n.justifiedFa,
+        n.reasonLabel,
+        n.comment,
+        n.cardKindFa,
+        n.createdByName,
+        n.lineType,
+      ]
+        .map((x) => String(x || '').toLowerCase())
+        .some((x) => x.includes(q));
+    });
+    const dir = historyDir === 'asc' ? 1 : -1;
+    const val = (n: DelayNote) => {
+      switch (historySort) {
+        case 'vehicleCode':
+          return n.vehicleCode || '';
+        case 'driverName':
+          return n.driverName || '';
+        case 'cardKind':
+          return n.cardKindFa || n.cardKind || '';
+        case 'justified':
+          return n.justifiedFa || '';
+        case 'reason':
+          return n.reasonLabel || '';
+        case 'duration':
+          return n.durationMs ?? -1;
+        case 'createdBy':
+          return n.createdByName || '';
+        default:
+          return n.createdAt || n.updatedAt || '';
+      }
+    };
+    return [...rows].sort((a, b) => {
+      const va = val(a);
+      const vb = val(b);
+      if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+      return String(va).localeCompare(String(vb), 'fa') * dir;
+    });
+  }, [historyNotes, historySearch, historySort, historyDir]);
+
+  const toggleHistorySort = (key: HistorySortKey) => {
+    if (historySort === key) setHistoryDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setHistorySort(key);
+      setHistoryDir(key === 'createdAt' ? 'desc' : 'asc');
+    }
+  };
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -502,6 +780,8 @@ const OpenFreightToursTab: React.FC = () => {
         if (r.warehouseLoading?.status !== 'in_progress') return false;
       } else if (filterPathKey === 'completed') {
         if (r.warehouseLoading?.status !== 'completed') return false;
+      } else if (filterPathKey === 'excessive_offcampus_stop') {
+        if (!r.excessiveOffCampusStop) return false;
       }
       if (!q) return true;
       return (
@@ -539,19 +819,40 @@ const OpenFreightToursTab: React.FC = () => {
     [items]
   );
   const stuckDepotCount = stuckDepotRows.length;
-  const dairyAlertCount = useMemo(
+  const dairyAlertRows = useMemo(
     () =>
       items.filter(
         (r) =>
           r.departureAlert?.code === 'dairy_loading_done_no_departure' ||
           r.departureAlert?.code === 'dairy_at_workshop_no_departure'
-      ).length,
+      ),
     [items],
   );
-  const tourStuckDepotCount = useMemo(
-    () => items.filter((r) => r.departureAlert?.code === 'tour_started_still_at_depot').length,
+  const dairyAlertCount = dairyAlertRows.length;
+  const tourStuckDepotRows = useMemo(
+    () => items.filter((r) => r.departureAlert?.code === 'tour_started_still_at_depot'),
     [items],
   );
+  const tourStuckDepotCount = tourStuckDepotRows.length;
+
+  const patchDelayNote = (
+    announcementId: string,
+    cardKind: keyof NonNullable<OpenTourRow['delayNotes']>,
+    note: DelayNote
+  ) => {
+    setItems((prev) =>
+      prev.map((r) =>
+        r.announcementId === announcementId
+          ? { ...r, delayNotes: { ...(r.delayNotes || {}), [cardKind]: note } }
+          : r
+      )
+    );
+  };
+  const excessiveStopRows = useMemo(
+    () => items.filter((r) => r.excessiveOffCampusStop),
+    [items],
+  );
+  const excessiveStopCount = excessiveStopRows.length || counts.excessiveOffCampusStop || 0;
 
   const mapVehicle: FleetMapVehicle | null = useMemo(() => {
     if (dialog?.type !== 'map') return null;
@@ -611,7 +912,7 @@ const OpenFreightToursTab: React.FC = () => {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2">
+      <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-9 gap-2">
         <button
           type="button"
           onClick={() => setDialog({ type: 'queue' })}
@@ -687,7 +988,7 @@ const OpenFreightToursTab: React.FC = () => {
             setFilterOverApproved(false);
             setFilterTempDrop(false);
             setFilterPathKey('dairy_load_done_no_tour');
-            setDialog(null);
+            setDialog({ type: 'dairy_no_tour' });
           }}
           className="text-right border rounded-lg p-3 bg-amber-50 hover:bg-amber-100 border-amber-300"
         >
@@ -705,7 +1006,7 @@ const OpenFreightToursTab: React.FC = () => {
             setFilterOverApproved(false);
             setFilterTempDrop(false);
             setFilterPathKey('tour_started_stuck_depot');
-            setDialog(null);
+            setDialog({ type: 'tour_stuck_start' });
           }}
           className="text-right border rounded-lg p-3 bg-red-100 hover:bg-red-200 border-red-400 ring-1 ring-red-300"
         >
@@ -715,6 +1016,36 @@ const OpenFreightToursTab: React.FC = () => {
           <div className="text-2xl font-bold tabular-nums text-red-900">
             {fmtEn(tourStuckDepotCount, 0)}
           </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setFilterStuckDepot(false);
+            setFilterOverApproved(false);
+            setFilterTempDrop(false);
+            setFilterPathKey('excessive_offcampus_stop');
+            setDialog({ type: 'excessive_stop' });
+          }}
+          className="text-right border rounded-lg p-3 bg-orange-50 hover:bg-orange-100 border-orange-300"
+          title="توقف جاری ≥۳۰ دقیقه در حصار غیرستاد، محدوده برون‌شهری GPS"
+        >
+          <div className="text-[11px] text-orange-950 font-semibold leading-tight">
+            توقف بیش از حد (خارج ستاد)
+          </div>
+          <div className="text-2xl font-bold tabular-nums text-orange-900">
+            {fmtEn(excessiveStopCount, 0)}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setDialog({ type: 'delay_history' });
+            loadDelayHistory();
+          }}
+          className="text-right border rounded-lg p-3 bg-slate-50 hover:bg-slate-100 border-slate-300"
+        >
+          <div className="text-[11px] text-slate-800 font-semibold leading-tight">تاریخچه ثبت علت</div>
+          <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.delayNotesTotal ?? historyNotes.length, 0)}</div>
         </button>
       </div>
 
@@ -964,6 +1295,11 @@ const OpenFreightToursTab: React.FC = () => {
                       {fmtEn(r.missionDaysDelta, 1)} d
                     </div>
                   ) : null}
+                  {r.delayNotes?.over_approved ? (
+                    <div className="mt-1 text-[10px] text-rose-900 leading-snug">
+                      {noteLine(r.delayNotes.over_approved)}
+                    </div>
+                  ) : null}
                 </td>
                 <td className="p-2 border-l">
                   <div className="font-medium">{r.driverName || '—'}</div>
@@ -975,6 +1311,16 @@ const OpenFreightToursTab: React.FC = () => {
                     </div>
                   ) : r.departureAlert?.level === 'warning' ? (
                     <div className="mt-1 text-[10px] text-amber-800">{r.departureAlert.message}</div>
+                  ) : null}
+                  {r.delayNotes?.tour_started_stuck_depot ? (
+                    <div className="mt-1 text-[10px] text-red-900 leading-snug">
+                      {noteLine(r.delayNotes.tour_started_stuck_depot)}
+                    </div>
+                  ) : null}
+                  {r.delayNotes?.dairy_load_done_no_tour ? (
+                    <div className="mt-1 text-[10px] text-amber-900 leading-snug">
+                      {noteLine(r.delayNotes.dairy_load_done_no_tour)}
+                    </div>
                   ) : null}
                 </td>
                 <td className="p-2 border-l min-w-[100px]">
@@ -1048,7 +1394,9 @@ const OpenFreightToursTab: React.FC = () => {
           onClick={() => setDialog(null)}
         >
           <div
-            className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[85vh] overflow-hidden flex flex-col"
+            className={`bg-white rounded-xl shadow-xl w-full max-h-[85vh] overflow-hidden flex flex-col ${
+              dialog.type === 'delay_history' ? 'max-w-5xl' : 'max-w-xl'
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b font-bold text-slate-800">
@@ -1058,6 +1406,10 @@ const OpenFreightToursTab: React.FC = () => {
               {dialog.type === 'early_return' && 'برگشت زودتر از مصوب (تور تمام)'}
               {dialog.type === 'temp_drop' && 'هشدار افت دما (temp1 از King)'}
               {dialog.type === 'stuck_depot' && 'اخطار جدی — توقف در ستاد (باید حرکت کند)'}
+              {dialog.type === 'tour_stuck_start' && 'شروع تور خورده، هنوز انبار/ستاد'}
+              {dialog.type === 'dairy_no_tour' && 'پاستوریزه — بار تمام، شروع تور نشده'}
+              {dialog.type === 'excessive_stop' && 'توقف بیش از حد — خارج از حصار ستاد (برون‌شهری)'}
+              {dialog.type === 'delay_history' && 'تاریخچه ثبت علت کارت‌ها'}
               {dialog.type === 'notes' && 'راهنمای منطق جدول تورهای باز'}
               {dialog.type === 'map' && `خودرو ${dialog.row.vehicleCode || ''}`}
             </div>
@@ -1124,7 +1476,7 @@ const OpenFreightToursTab: React.FC = () => {
               {dialog.type === 'over_approved' &&
                 (overApprovedRows.length ? (
                   overApprovedRows.map((r) => (
-                    <div key={r.announcementId} className="border-b py-1 text-xs">
+                    <div key={r.announcementId} className="border-b py-2 text-xs">
                       <div>
                         کد {r.vehicleCode} — {r.driverName}
                       </div>
@@ -1132,6 +1484,13 @@ const OpenFreightToursTab: React.FC = () => {
                         از تور {fmtEn(r.tourElapsedDays, 1)} d / مصوب{' '}
                         {fmtEn(r.approvedMissionDays, 0)} (+{fmtEn(r.daysOverApproved, 1)})
                       </div>
+                      <DelayNoteForm
+                        row={r}
+                        cardKind="over_approved"
+                        catalogs={delayCatalogs}
+                        canWrite={canWriteDelay}
+                        onSaved={(note) => patchDelayNote(r.announcementId, 'over_approved', note)}
+                      />
                     </div>
                   ))
                 ) : (
@@ -1163,6 +1522,56 @@ const OpenFreightToursTab: React.FC = () => {
                 ) : (
                   <div className="text-slate-500">موردی نیست</div>
                 ))}
+              {dialog.type === 'tour_stuck_start' &&
+                (tourStuckDepotRows.length ? (
+                  tourStuckDepotRows.map((r) => (
+                    <div
+                      key={r.announcementId}
+                      className="border-b py-2 text-xs border-red-100 bg-red-50/50 rounded px-2 mb-1"
+                    >
+                      <div className="font-bold text-red-900">
+                        {r.vehicleCode} — {r.driverName || '—'}
+                      </div>
+                      <div className="text-red-800 mt-1">{r.departureAlert?.message}</div>
+                      <DelayNoteForm
+                        row={r}
+                        cardKind="tour_started_stuck_depot"
+                        catalogs={delayCatalogs}
+                        canWrite={canWriteDelay}
+                        onSaved={(note) =>
+                          patchDelayNote(r.announcementId, 'tour_started_stuck_depot', note)
+                        }
+                      />
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">موردی نیست</div>
+                ))}
+              {dialog.type === 'dairy_no_tour' &&
+                (dairyAlertRows.length ? (
+                  dairyAlertRows.map((r) => (
+                    <div
+                      key={r.announcementId}
+                      className="border-b py-2 text-xs border-amber-100 bg-amber-50/50 rounded px-2 mb-1"
+                    >
+                      <div className="font-bold text-amber-950">
+                        {r.vehicleCode} — {r.driverName || '—'}
+                      </div>
+                      <div className="text-amber-900 mt-1">{r.departureAlert?.message}</div>
+                      <DelayNoteForm
+                        row={r}
+                        cardKind="dairy_load_done_no_tour"
+                        catalogs={delayCatalogs}
+                        canWrite={canWriteDelay}
+                        onSaved={(note) =>
+                          patchDelayNote(r.announcementId, 'dairy_load_done_no_tour', note)
+                        }
+                      />
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">موردی نیست</div>
+                ))}
               {dialog.type === 'stuck_depot' &&
                 (stuckDepotRows.length ? (
                   stuckDepotRows.map((r) => (
@@ -1183,6 +1592,107 @@ const OpenFreightToursTab: React.FC = () => {
                 ) : (
                   <div className="text-slate-500">موردی نیست</div>
                 ))}
+              {dialog.type === 'excessive_stop' &&
+                (excessiveStopRows.length ? (
+                  excessiveStopRows.map((r) => (
+                    <div
+                      key={r.announcementId}
+                      className="border-b py-2 text-xs border-orange-100 bg-orange-50/50 rounded px-2 mb-1"
+                    >
+                      <div className="font-bold text-orange-950">
+                        {r.vehicleCode} — {r.driverName || '—'}
+                      </div>
+                      <div className="text-orange-900 mt-1">
+                        {r.excessiveOffCampusStop?.zone || r.liveGps?.nearestZone || '—'} · توقف{' '}
+                        {r.excessiveOffCampusStop?.durationFa || '—'}
+                      </div>
+                      <div className="text-slate-600 mt-1">
+                        مقصد: {r.destinationsLabel || '—'} · محدوده برون‌شهری
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">موردی نیست</div>
+                ))}
+              {dialog.type === 'delay_history' && (
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="جستجو: کد خودرو، نام راننده، دلیل، توضیح، کارت…"
+                    className="w-full border rounded-md px-3 py-2 text-sm"
+                  />
+                  {historyLoading ? (
+                    <div className="text-xs text-slate-500">در حال دریافت…</div>
+                  ) : (
+                    <div className="overflow-auto max-h-[55vh] border rounded">
+                      <table className="w-full text-[11px] text-right min-w-[720px]">
+                        <thead className="sticky top-0 bg-slate-100">
+                          <tr>
+                            {(
+                              [
+                                ['createdAt', 'زمان ثبت'],
+                                ['vehicleCode', 'کد خودرو'],
+                                ['driverName', 'راننده'],
+                                ['cardKind', 'کارت'],
+                                ['justified', 'با/بی دلیل'],
+                                ['reason', 'علت'],
+                                ['duration', 'مدت تا پایان تور'],
+                                ['createdBy', 'ثبت‌کننده'],
+                              ] as Array<[HistorySortKey, string]>
+                            ).map(([k, label]) => (
+                              <th key={k} className="p-2 border-b">
+                                <button
+                                  type="button"
+                                  className="font-semibold"
+                                  onClick={() => toggleHistorySort(k)}
+                                >
+                                  {label}
+                                  {historySort === k ? (historyDir === 'asc' ? ' ▲' : ' ▼') : ''}
+                                </button>
+                              </th>
+                            ))}
+                            <th className="p-2 border-b">توضیح</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredHistory.length ? (
+                            filteredHistory.map((n) => (
+                              <tr key={n.id} className="border-t align-top hover:bg-slate-50">
+                                <td className="p-2 tabular-nums whitespace-nowrap">
+                                  {n.createdAt
+                                    ? new Date(n.createdAt).toLocaleString('fa-IR')
+                                    : '—'}
+                                </td>
+                                <td className="p-2 tabular-nums">{n.vehicleCode || '—'}</td>
+                                <td className="p-2">{n.driverName || '—'}</td>
+                                <td className="p-2">{n.cardKindFa || n.cardKind || '—'}</td>
+                                <td className="p-2">{n.justifiedFa || '—'}</td>
+                                <td className="p-2">
+                                  {n.justified === 'no_reason' ? '—' : n.reasonLabel || '—'}
+                                </td>
+                                <td className="p-2 tabular-nums">{n.durationFa || '—'}</td>
+                                <td className="p-2">{n.createdByName || '—'}</td>
+                                <td className="p-2 max-w-[220px] leading-snug">{n.comment || '—'}</td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr>
+                              <td colSpan={9} className="p-6 text-center text-slate-500">
+                                موردی نیست
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  <div className="text-[10px] text-slate-500">
+                    {fmtEn(filteredHistory.length, 0)} ردیف — ثبت فقط با نقش بازرسی
+                  </div>
+                </div>
+              )}
               {dialog.type === 'map' && (
                 <div className="space-y-3">
                   {mapVehicle ? (

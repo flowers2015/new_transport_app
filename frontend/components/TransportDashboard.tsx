@@ -2537,7 +2537,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
 
                     {loadedTabs.has('openTours') && (
                         <div className={activeTab === 'openTours' ? 'space-y-4' : 'hidden'}>
-                            <OpenFreightToursTab />
+                            <OpenFreightToursTab userRole={currentUser.role} />
                         </div>
                     )}
 

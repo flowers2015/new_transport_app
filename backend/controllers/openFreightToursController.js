@@ -21,6 +21,7 @@ const {
   isTrailerFridgeVehicleCode,
   kingLocationParams,
   resolveTrailerFridgeReading,
+  resolveFleetRangeScope,
 } = require('../services/gpsTelemetryProfile');
 const {
   normalizeFreightAnnouncementStatus,
@@ -47,6 +48,26 @@ const {
   liveLooksOnRoad,
   MIN_TOUR_KM,
 } = require('../services/openTourJudge');
+const {
+  catalogs: delayNoteCatalogs,
+  loadNotesByAnnouncementIds,
+  attachDelayNotes,
+  stampTourEndedOnNotes,
+  stampNotesLeftBoard,
+  upsertDelayNote,
+  listDriverNotes,
+  listAllDelayNotes,
+  countDelayNotes,
+  isInspectorUser,
+  patchNoteOnPayloads,
+} = require('../services/openTourDelayNotes');
+const {
+  getOpenToursSnapshot,
+  setOpenToursSnapshot,
+  allSnapshotPayloads,
+  wrapPayload,
+  setComputeOpenFreightTours,
+} = require('../services/openFreightToursSnapshot');
 
 const DRIVER_NAME_JOINS = `
   LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
@@ -551,11 +572,31 @@ function applyFenceStopCards(it) {
       outTime: clockHm(outDisp.time),
       inside: !closed,
       durationFa: formatStayFa(dur),
+      durationMs: dur,
       inMs: s.inMs,
     });
   }
   cards.sort((a, b) => a.inMs - b.inMs);
   it.fenceStops = cards.map(({ inMs, ...rest }) => rest);
+}
+
+/** توقف جاری ≥۳۰د در حصار غیرستاد + محدوده برون‌شهری (مثل داشبورد لحظه‌ای GPS) */
+function assessExcessiveOffCampusStop(item) {
+  if (!item.liveGps || item.liveGps.rangeScope !== 'interurban') return null;
+  if (item.liveGps.atStaffDepot) return null;
+  const zoneNow = item.liveGps.nearestZone;
+  if (zoneNow && isTehranCampusZone(zoneNow)) return null;
+  const ongoing = (item.fenceStops || []).filter((s) => s.inside);
+  if (!ongoing.length) return null;
+  const longest = ongoing.reduce((a, b) =>
+    Number(a.durationMs || 0) >= Number(b.durationMs || 0) ? a : b
+  );
+  return {
+    zone: longest.zone || zoneNow || null,
+    durationFa: longest.durationFa || null,
+    durationMs: Number(longest.durationMs) || null,
+    rangeScope: 'interurban',
+  };
 }
 
 function isDestLikeZone(zoneName, destCities, routeCities) {
@@ -1844,13 +1885,21 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
         noSignal: false,
       });
       const statusLabel = motion.statusLabel;
+      const dist = safeFloat(loc.nearest_zone_distance ?? loc.nearest_zone_dist);
       const atStaffDepot =
         isStaffCampusName(zone) ||
         isHqReturnOrWorkshop(zone) ||
         (lat != null && lng != null && (isStaffCampusCoords(lat, lng) || isHqCoords(lat, lng)));
+      const rangeScope = resolveFleetRangeScope({
+        lat,
+        lng,
+        nearestZoneName: zone,
+        nearestZoneDistance: dist,
+      });
       const bundle = {
         nearestZone: zone,
         atStaffDepot,
+        rangeScope,
         speed,
         statusLabel,
         moving: motion.moving,
@@ -1991,7 +2040,8 @@ async function enrichZonesFromKingEvents(items, imeiByCode, modelByCode, opts = 
   };
 }
 
-async function getOpenFreightTours(req, res) {
+async function computeOpenFreightTours(query) {
+  const req = { query: query || {} };
   const t0 = Date.now();
   try {
     const fleetScopeRaw = String(req.query.fleetScope || 'company').toLowerCase();
@@ -2055,6 +2105,7 @@ async function getOpenFreightTours(req, res) {
         fa.loading_started_at,
         fa.loading_ended_at,
         fa.assignment_type,
+        fa.assigned_driver_id,
         fa.assignment_finalized_at,
         fa.updated_at,
         fa.created_at,
@@ -2306,6 +2357,7 @@ async function getOpenFreightTours(req, res) {
         rowKind,
         openReason,
         driverName: boardEntry?.driver?.name || row.driver_name,
+        driverId: boardEntry?.driver?.id || row.assigned_driver_id || null,
         vehicleCode: boardEntry?.vehicle?.vehicleCode
           ? String(boardEntry.vehicle.vehicleCode)
           : row.vehicle_code
@@ -2438,9 +2490,15 @@ async function getOpenFreightTours(req, res) {
       it.enRoute = it.onLiveBoard;
       it.departureAlert = assessDepartureAlert(it);
       applyFenceStopCards(it);
+      it.excessiveOffCampusStop = assessExcessiveOffCampusStop(it);
     }
 
+    const notesMap = await loadNotesByAnnouncementIds(items.map((i) => i.announcementId));
+    attachDelayNotes(items, notesMap);
+    await stampTourEndedOnNotes(items);
+
     const boardItems = items.filter((i) => i.onLiveBoard);
+    await stampNotesLeftBoard(boardItems.map((i) => i.announcementId));
     const earlyReturnItems = items
       .filter((i) => isOpenTourResolved(i) || i.tourResolution?.status === 'closed')
       .filter((i) => {
@@ -2502,6 +2560,7 @@ async function getOpenFreightTours(req, res) {
     const tourStartedStillAtDepot = boardItems.filter(
       (i) => i.departureAlert?.code === 'tour_started_still_at_depot',
     ).length;
+    const excessiveOffCampusStop = boardItems.filter((i) => i.excessiveOffCampusStop).length;
 
     const enRouteByLoading = [
       {
@@ -2524,15 +2583,22 @@ async function getOpenFreightTours(req, res) {
         label: 'بارگیری انبار تمام شده',
         count: counts.loadingCompleted,
       },
+      {
+        key: 'excessive_offcampus_stop',
+        label: 'توقف بیش از حد (خارج ستاد، برون‌شهری)',
+        count: excessiveOffCampusStop,
+      },
     ];
 
-    return res.json({
+    return {
       fetchedAt: new Date().toISOString(),
       fetchMs: Date.now() - t0,
       counts: {
         ...counts,
         dairyLoadingDoneNoTour,
         tourStartedStillAtDepot,
+        excessiveOffCampusStop,
+        delayNotesTotal: await countDelayNotes(),
       },
       queueSummary,
       enRouteByLoading,
@@ -2567,6 +2633,7 @@ async function getOpenFreightTours(req, res) {
         'پاستوریزه: زرد فقط اگر بارگیری انبار تمام باشد و هنوز داخل مجموعه ستاد باشد. خروج کارخانه بعد توقف انبار شروع تور نیست؛ آخرین خروج ستاد به‌سمت جاده شروع است. بستنی: بارگیری انبار نادیده؛ شروع/پایان از GPS. مقصد دیده‌شده + ورود ستاد بعدی = برگشت تور.',
         'رویداد حصار: دالان جاده‌ای (نام چند شهر با خط تیره، مثل کرمان-جیرفت-بندرعباس) نشان داده نمی‌شود؛ فقط ورود/خروج مشتری و ستاد.',
         'ستون توقف حصار: ماندن ≥۳۰ دقیقه در حصار غیرستاد (دالان و مجموعه تهران حذف). تا ۴ کارت در یک نگاه؛ بقیه اسکرول افقی.',
+        'کارت توقف بیش از حد: همان توقف حصار که هنوز داخل است (≥۳۰د، غیرستاد) و GPS محدوده برون‌شهری است (تعریف داشبورد لحظه‌ای: دور از حصار ستاد/مجتمع).',
         'مدت مصوب = ستون approved_allowance (حق ماموریت مصوب) در dispatch_routes؛ بین مقاصد شهر با بیشترین کیلومتر. اگر خالی بود از عدد داخل expected_days.',
         'ورود ستاد بعد از حصار شعبه/شهر مقصد (با تطبیق نام شهرهای مدیریت مسیر، مثل شعبه ساری) = پایان تور؛ خروج چندثانیه‌ای ستاد میپینگ است نه حرکت دوباره.',
         'از جدول خارج می‌شود اگر حصار/مقصد/کیلومتر تمام بودن را نشان دهد؛ اگر نه: مصوب گذشته و الان در مجموعه تهران ایستاده باشد.',
@@ -2578,11 +2645,95 @@ async function getOpenFreightTours(req, res) {
         'تشخیص باز/تمام تور: امتیاز شواهد (ستاد GPS، پیمایش، مقصد، خروج جعلی حصار) — فقط همین API داشبورد.',
         'نوبت اعلام‌بار: فقط خواندن dispatch_queue_entries — ثبت نوبت دست نخورده.',
       ],
+    };
+  } catch (err) {
+    console.error('❌ [open-freight-tours]', err);
+    throw err;
+  }
+}
+
+async function getOpenFreightTours(req, res) {
+  try {
+    const cached = getOpenToursSnapshot(req.query);
+    if (cached) {
+      return res.json(wrapPayload(cached.payload, true, cached.at));
+    }
+    const payload = await computeOpenFreightTours({
+      ...req.query,
+      liveGps: 'true',
+      refreshLive: 'true',
+      kingEvents: 'false',
     });
+    setOpenToursSnapshot(req.query, payload);
+    return res.json(wrapPayload(payload, false, Date.now()));
   } catch (err) {
     console.error('❌ [open-freight-tours]', err);
     return res.status(500).json({ message: err?.message || 'خطا در دریافت تورهای باز' });
   }
 }
 
-module.exports = { getOpenFreightTours };
+function findSnapshotItem(announcementId) {
+  const id = String(announcementId || '');
+  for (const payload of allSnapshotPayloads()) {
+    const lists = [payload.items, payload.allItems].filter(Array.isArray);
+    for (const list of lists) {
+      const hit = list.find((r) => String(r.announcementId) === id);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+async function getOpenTourDelayCatalogs(req, res) {
+  return res.json(delayNoteCatalogs());
+}
+
+async function getOpenTourDelayNotes(req, res) {
+  try {
+    const driverId = String(req.query.driverId || '').trim();
+    if (driverId) {
+      const items = await listDriverNotes(driverId);
+      return res.json({ items });
+    }
+    const items = await listAllDelayNotes();
+    return res.json({ items });
+  } catch (err) {
+    return res.status(500).json({ message: err?.message || 'خطا در سابقه' });
+  }
+}
+
+async function postOpenTourDelayNote(req, res) {
+  try {
+    if (!isInspectorUser(req.user)) {
+      return res.status(403).json({ message: 'فقط نقش بازرسی می‌تواند علت را ثبت کند.' });
+    }
+    const announcementId = String(req.body?.announcementId || '').trim();
+    const cardKind = String(req.body?.cardKind || '').trim();
+    const item = findSnapshotItem(announcementId);
+    if (!item) {
+      return res.status(400).json({ message: 'این خودرو در تابلوی فعلی نیست؛ کمی بعد دوباره تلاش کنید.' });
+    }
+    const note = await upsertDelayNote({
+      item,
+      cardKind,
+      justified: req.body?.justified,
+      reasonCode: req.body?.reasonCode,
+      comment: req.body?.comment,
+      user: req.user,
+    });
+    patchNoteOnPayloads(allSnapshotPayloads(), note);
+    return res.json({ note });
+  } catch (err) {
+    const status = err.status || 500;
+    return res.status(status).json({ message: err.message || 'ثبت نشد' });
+  }
+}
+
+setComputeOpenFreightTours(computeOpenFreightTours);
+
+module.exports = {
+  getOpenFreightTours,
+  getOpenTourDelayCatalogs,
+  getOpenTourDelayNotes,
+  postOpenTourDelayNote,
+};

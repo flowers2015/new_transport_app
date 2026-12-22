@@ -243,6 +243,7 @@ async function runStartupMigrations() {
     { name: 'hr_employees', fn: require('./migrations/create_hr_employees_table').createHrEmployeesTable },
     { name: 'driver_payroll', fn: require('./migrations/create_driver_payroll_tables').createDriverPayrollTables },
     { name: 'bol_cost_rows', fn: require('./migrations/create_bol_cost_tables').createBolCostTables },
+    { name: 'open_tour_delay_notes', fn: require('./migrations/create_open_tour_delay_notes').createOpenTourDelayNotes },
   ];
 
   for (const step of steps) {
@@ -269,6 +270,7 @@ const PORT = process.env.PORT || 3000;
   app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
     require('./services/gpsIngestScheduler').startGpsIngestScheduler();
+    require('./services/openFreightToursSnapshot').startOpenFreightToursSnapshotScheduler();
   });
 })().catch((err) => {
   console.error('❌ [Server] startup failed:', err?.message || err);

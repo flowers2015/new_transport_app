@@ -12,7 +12,12 @@ const {
   getFleetSnapshot,
   getFmsUnclearedRepairs,
 } = require('../controllers/gpsLiveController');
-const { getOpenFreightTours } = require('../controllers/openFreightToursController');
+const {
+  getOpenFreightTours,
+  getOpenTourDelayCatalogs,
+  getOpenTourDelayNotes,
+  postOpenTourDelayNote,
+} = require('../controllers/openFreightToursController');
 
 const router = express.Router();
 
@@ -63,6 +68,21 @@ router.get(
 );
 
 router.get('/open-freight-tours', ...liveAuth(['openTours']), getOpenFreightTours);
+router.get(
+  '/open-freight-tours/delay-catalogs',
+  ...liveAuth(['openTours']),
+  getOpenTourDelayCatalogs
+);
+router.get(
+  '/open-freight-tours/delay-notes',
+  ...liveAuth(['openTours']),
+  getOpenTourDelayNotes
+);
+router.post(
+  '/open-freight-tours/delay-notes',
+  ...liveAuth(['openTours']),
+  postOpenTourDelayNote
+);
 
 router.get(
   '/search-drivers',
