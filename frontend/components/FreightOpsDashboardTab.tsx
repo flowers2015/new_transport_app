@@ -874,8 +874,10 @@ const FreightOpsDashboardTab: React.FC = () => {
     const [detailPage, setDetailPage] = useState(1);
     const [periods, setPeriods] = useState<any[]>([]);
     const [periodTotal, setPeriodTotal] = useState(0);
-    const [periodOffset, setPeriodOffset] = useState(0);
     const [pickedPeriods, setPickedPeriods] = useState<string[]>([]);
+    const [periodPickerOpen, setPeriodPickerOpen] = useState(false);
+    const [periodQuery, setPeriodQuery] = useState('');
+    const periodPickerRef = useRef<HTMLDivElement>(null);
     const [compare, setCompare] = useState<any[] | null>(null);
     const [activePeriodId, setActivePeriodId] = useState<string | null>(null);
     const [catSort, setCatSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'vehicleCat', dir: 'asc' });
@@ -944,15 +946,14 @@ const FreightOpsDashboardTab: React.FC = () => {
         }
     };
 
-    const loadPeriods = async (offset = 0) => {
-        const res = await fetch(getApiUrl(`freight-announcements/freight-ops-dashboard/periods?offset=${offset}&limit=12`), {
+    const loadPeriods = async () => {
+        const res = await fetch(getApiUrl('freight-announcements/freight-ops-dashboard/periods?offset=0&limit=200'), {
             headers: getAuthHeaders(),
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) return;
         setPeriods(json.periods || []);
         setPeriodTotal(json.total || 0);
-        setPeriodOffset(offset);
     };
 
     const runCompare = async (ids: string[]) => {
@@ -973,9 +974,31 @@ const FreightOpsDashboardTab: React.FC = () => {
 
     useEffect(() => {
         load();
-        loadPeriods(0);
+        loadPeriods();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    useEffect(() => {
+        if (!periodPickerOpen) return;
+        const onDoc = (e: MouseEvent) => {
+            if (!periodPickerRef.current?.contains(e.target as Node)) setPeriodPickerOpen(false);
+        };
+        document.addEventListener('mousedown', onDoc);
+        return () => document.removeEventListener('mousedown', onDoc);
+    }, [periodPickerOpen]);
+
+    const filteredPeriods = useMemo(() => {
+        const q = periodQuery.trim().replace(/ي/g, 'ی').replace(/ك/g, 'ک').toLowerCase();
+        if (!q) return periods;
+        return periods.filter((p) => {
+            const name = String(p.periodName || '')
+                .replace(/ي/g, 'ی')
+                .replace(/ك/g, 'ک')
+                .toLowerCase();
+            const st = p.status === 'open' ? 'باز' : 'بایگانی';
+            return name.includes(q) || st.includes(q);
+        });
+    }, [periods, periodQuery]);
 
     const pick = (obj: any) => (obj ? obj[fleet] || obj.all || [] : []);
 
@@ -1326,44 +1349,98 @@ const FreightOpsDashboardTab: React.FC = () => {
                         {pickedPeriods.length ? `${fa(pickedPeriods.length)} دوره انتخاب شده` : 'یک دوره = گزارش کامل · چند دوره = جدول مقایسه'}
                     </span>
                 </div>
-                <p className="text-[10px] text-slate-500 mb-1">
-                    فقط دوره‌های از شهریور ۱۴۰۴ · حداکثر {fa(12)} تا در هر صفحه (لیست اسکرول)
+                <p className="text-[10px] text-slate-500 mb-2">
+                    از فهرست بازشو جستجو کنید و تیک بزنید · {fa(periodTotal)} دوره از شهریور ۱۴۰۴
                 </p>
-                <div className="max-h-36 overflow-y-auto border rounded-md p-2 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1 bg-slate-50/50">
-                    {periods.map((p) => {
-                        const on = pickedPeriods.includes(p.id);
-                        const open = p.status === 'open';
-                        return (
-                            <label key={p.id} className={`border rounded px-2 py-1 text-[11px] cursor-pointer bg-white ${on ? 'border-sky-600 bg-sky-50' : ''}`}>
-                                <input
-                                    type="checkbox"
-                                    className="ml-1"
-                                    checked={on}
-                                    onChange={() => {
-                                        setPickedPeriods((cur) => (cur.includes(p.id) ? cur.filter((x) => x !== p.id) : [...cur, p.id]));
-                                    }}
-                                />
-                                {p.periodName}
-                                <span className="text-slate-400"> {open ? 'باز' : 'بایگانی'}</span>
-                            </label>
-                        );
-                    })}
-                </div>
-                <div className="flex flex-wrap gap-2 mt-2 text-xs items-center">
-                    <button type="button" className="border rounded px-2" disabled={periodOffset <= 0} onClick={() => loadPeriods(Math.max(0, periodOffset - 12))}>
-                        دوره‌های جدیدتر
-                    </button>
-                    <span>
-                        {fa(periodOffset + 1)}–{fa(Math.min(periodOffset + 12, periodTotal))} از {fa(periodTotal)}
-                    </span>
-                    <button type="button" className="border rounded px-2" disabled={periodOffset + 12 >= periodTotal} onClick={() => loadPeriods(periodOffset + 12)}>
-                        دوره‌های قدیمی‌تر
-                    </button>
+                <div className="flex flex-wrap gap-2 items-start">
+                    <div ref={periodPickerRef} className="relative min-w-[min(100%,22rem)] flex-1 max-w-xl">
+                        <button
+                            type="button"
+                            className="w-full text-right border rounded-md px-3 py-2 bg-slate-50 hover:bg-white text-xs flex items-center justify-between gap-2"
+                            onClick={() => setPeriodPickerOpen((o) => !o)}
+                        >
+                            <span className="truncate">
+                                {pickedPeriods.length
+                                    ? periods
+                                          .filter((p) => pickedPeriods.includes(p.id))
+                                          .map((p) => p.periodName)
+                                          .join('، ')
+                                    : 'انتخاب دوره…'}
+                            </span>
+                            <span className="text-slate-400 shrink-0">{periodPickerOpen ? '▴' : '▾'}</span>
+                        </button>
+                        {periodPickerOpen ? (
+                            <div className="absolute z-30 mt-1 w-full rounded-md border bg-white shadow-lg">
+                                <div className="p-2 border-b">
+                                    <input
+                                        autoFocus
+                                        className="w-full border rounded px-2 py-1.5 text-xs"
+                                        placeholder="جستجوی دوره (نام، باز، بایگانی)…"
+                                        value={periodQuery}
+                                        onChange={(e) => setPeriodQuery(e.target.value)}
+                                    />
+                                    <div className="flex gap-2 mt-1.5 text-[11px]">
+                                        <button
+                                            type="button"
+                                            className="text-sky-700 hover:underline"
+                                            onClick={() =>
+                                                setPickedPeriods((cur) => {
+                                                    const ids = filteredPeriods.map((p) => p.id);
+                                                    const set = new Set(cur);
+                                                    ids.forEach((id) => set.add(id));
+                                                    return [...set];
+                                                })
+                                            }
+                                        >
+                                            تیک همهٔ نتایج
+                                        </button>
+                                        <button type="button" className="text-slate-500 hover:underline" onClick={() => setPickedPeriods([])}>
+                                            پاک کردن انتخاب
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="max-h-64 overflow-y-auto p-1">
+                                    {filteredPeriods.length ? (
+                                        filteredPeriods.map((p) => {
+                                            const on = pickedPeriods.includes(p.id);
+                                            const open = p.status === 'open';
+                                            return (
+                                                <label
+                                                    key={p.id}
+                                                    className={`flex items-start gap-2 rounded px-2 py-1.5 text-[12px] cursor-pointer ${
+                                                        on ? 'bg-sky-50' : 'hover:bg-slate-50'
+                                                    }`}
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        className="mt-0.5 shrink-0"
+                                                        checked={on}
+                                                        onChange={() => {
+                                                            setPickedPeriods((cur) =>
+                                                                cur.includes(p.id) ? cur.filter((x) => x !== p.id) : [...cur, p.id]
+                                                            );
+                                                        }}
+                                                    />
+                                                    <span>
+                                                        {p.periodName}
+                                                        <span className="text-slate-400"> · {open ? 'باز' : 'بایگانی'}</span>
+                                                    </span>
+                                                </label>
+                                            );
+                                        })
+                                    ) : (
+                                        <div className="px-2 py-3 text-[11px] text-slate-500">دوره‌ای با این جستجو نیست</div>
+                                    )}
+                                </div>
+                            </div>
+                        ) : null}
+                    </div>
                     <button
                         type="button"
-                        className="px-2 py-1 bg-sky-600 text-white rounded"
+                        className="px-3 py-2 bg-sky-600 text-white rounded-md text-xs shrink-0"
                         disabled={loading || pickedPeriods.length === 0}
                         onClick={() => {
+                            setPeriodPickerOpen(false);
                             if (pickedPeriods.length === 1) {
                                 setCompare(null);
                                 load(pickedPeriods[0]);

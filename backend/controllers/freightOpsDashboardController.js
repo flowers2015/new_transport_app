@@ -824,7 +824,7 @@ const OPS_PERIODS_FROM_JALALI = '1404/06/26';
 async function listOpsPeriods(req, res) {
   try {
     const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
-    const limit = Math.min(30, Math.max(1, parseInt(req.query.limit, 10) || 12));
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 200));
     const { rows } = await pool.query(
       `SELECT id, period_name, start_date, end_date, status, closed_at
        FROM financial_periods
