@@ -10,6 +10,7 @@ const API_KEY = (process.env.KING_GPS_API_KEY || '').trim();
 const REQUEST_TIMEOUT_MS = Number(process.env.KING_GPS_TIMEOUT_MS || 60000);
 const MAX_RETRIES = Number(process.env.KING_GPS_RETRIES || 0);
 const MSG_CHUNK_DAYS = Number(process.env.KING_GPS_MSG_CHUNK_DAYS || 2);
+const EVT_CHUNK_DAYS = Number(process.env.KING_GPS_EVT_CHUNK_DAYS || 2);
 
 const agent = new https.Agent({
   keepAlive: true,
@@ -157,14 +158,79 @@ async function getMessages(imei, fromDt, toDt, chunkDays = MSG_CHUNK_DAYS) {
   return all;
 }
 
-async function getEvents(imei, fromDt, toDt) {
+async function getEventsOnce(imei, fromStr, toStr) {
   const t0 = Date.now();
-  const data = await callKingGps(`OBJECT_GET_EVENTS,${imei},${fromDt},${toDt}`);
-  console.log(`📡 [KingGPS] events in ${Date.now() - t0}ms`);
+  const data = await callKingGps(`OBJECT_GET_EVENTS,${imei},${fromStr},${toStr}`);
+  console.log(`📡 [KingGPS] events ${fromStr}→${toStr} in ${Date.now() - t0}ms`);
   if (data && typeof data === 'object' && !Array.isArray(data) && data.error) {
     return data;
   }
   return Array.isArray(data) ? data : [];
+}
+
+function eventDedupKey(ev) {
+  if (!ev || typeof ev !== 'object') return String(ev);
+  return [ev.dt_tracker, ev.dt_server, ev.type, ev.name, ev.zone, ev.event_desc, ev.lat, ev.lng]
+    .map((v) => (v == null ? '' : String(v)))
+    .join('|');
+}
+
+/**
+ * بازهٔ کوتاه یک‌ضرب؛ بازهٔ بلند مثل پیام‌ها تکه‌های ۲روزه.
+ * اگر یک‌ضرب خالی/خطا بود دوباره تکه‌تکه می‌گیرد.
+ */
+async function getEvents(imei, fromDt, toDt, chunkDays = EVT_CHUNK_DAYS) {
+  const start = parseKingDt(fromDt);
+  const end = parseKingDt(toDt);
+  const fromStr = start ? formatDt(start) : fromDt;
+  const toStr = end ? formatDt(end) : toDt;
+  const spanDays = start && end ? (end.getTime() - start.getTime()) / 86400000 : 0;
+  const days = Number.isFinite(Number(chunkDays)) && Number(chunkDays) > 0 ? Number(chunkDays) : 2;
+
+  const once = await getEventsOnce(imei, fromStr, toStr);
+  const needChunk = Boolean(start && end && end > start && spanDays > days + 0.05);
+  if (!needChunk) return once;
+  if (Array.isArray(once) && once.length >= 12) return once;
+
+  const chunks = [];
+  let cur = new Date(start);
+  while (cur < end) {
+    const chunkEnd = new Date(Math.min(cur.getTime() + days * 86400000, end.getTime()));
+    chunks.push({ f: formatDt(cur), t: formatDt(chunkEnd) });
+    cur = chunkEnd;
+  }
+
+  const all = [];
+  const seen = new Set();
+  const errors = [];
+  if (Array.isArray(once)) {
+    for (const ev of once) {
+      const k = eventDedupKey(ev);
+      seen.add(k);
+      all.push(ev);
+    }
+  }
+  for (let i = 0; i < chunks.length; i++) {
+    const c = chunks[i];
+    const data = await getEventsOnce(imei, c.f, c.t);
+    if (Array.isArray(data)) {
+      for (const ev of data) {
+        const k = eventDedupKey(ev);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        all.push(ev);
+      }
+      if (data.length) {
+        console.log(`📡 [KingGPS] events chunk ${i + 1}/${chunks.length}: ${data.length}`);
+      }
+    } else if (data && data.error) {
+      errors.push(`${c.f}: ${data.error}`);
+      console.warn(`⚠️ [KingGPS] events chunk skip ${c.f}→${c.t}: ${data.error}`);
+    }
+  }
+  if (all.length) return all;
+  if (errors.length) return { error: errors[0], partialErrors: errors };
+  return Array.isArray(once) ? once : [];
 }
 
 function formatDt(d) {

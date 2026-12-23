@@ -960,7 +960,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
           }}
           className="text-right border rounded-lg p-3 bg-violet-50 hover:bg-violet-100 border-violet-200"
         >
-          <div className="text-xs text-violet-900">دمای یخچال خارج از محدوده</div>
+          <div className="text-xs text-violet-900">دمای غیر مجاز</div>
           <div className="text-2xl font-bold tabular-nums">{fmtEn(tempDropRows.length, 0)}</div>
         </button>
         <button
@@ -1386,7 +1386,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
               {dialog.type === 'en_route' && 'وضعیت بار / مسیر'}
               {dialog.type === 'over_approved' && 'بیش از روز مصوب مأموریت'}
               {dialog.type === 'early_return' && 'برگشت زودتر از مصوب (تور تمام)'}
-              {dialog.type === 'temp_drop' && 'دمای یخچال — پاستوریزه ۰ تا ۸ / بستنی سردتر از ۱۵-'}
+              {dialog.type === 'temp_drop' && 'دمای غیر مجاز — پاستوریزه بزرگ‌تر از ۰ تا ۸ / بستنی سردتر از ۱۵-'}
               {dialog.type === 'stuck_depot' && 'اخطار جدی — توقف در ستاد (باید حرکت کند)'}
               {dialog.type === 'tour_stuck_start' && 'شروع تور خورده، هنوز انبار/ستاد'}
               {dialog.type === 'dairy_no_tour' && 'پاستوریزه — بار تمام، شروع تور نشده'}

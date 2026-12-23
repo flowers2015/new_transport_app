@@ -74,7 +74,7 @@ const CARD_KIND_FA = {
   tour_started_stuck_depot: 'شروع تور، هنوز ستاد',
   dairy_load_done_no_tour: 'بار تمام، شروع تور نشده',
   excessive_offcampus_stop: 'توقف بیش از حد (خارج ستاد)',
-  temp_drop: 'دمای یخچال خارج از محدوده',
+  temp_drop: 'دمای غیر مجاز',
 };
 
 function isInspectorUser(user) {

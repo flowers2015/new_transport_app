@@ -64,12 +64,14 @@ function atStaffCampusNow(item) {
 const atHqNow = atStaffCampusNow;
 
 function destVisitedLegacy(item) {
+  if ((item.destFenceHits || []).length) return true;
   const cities = (item.destinations || []).map((d) => d.city).filter(Boolean);
   if (!cities.length) return false;
   const zones = [
     ...(item.zoneVisits || []).map((v) => v.zone),
     ...(item.fenceStops || []).map((s) => s.zone),
     item.liveGps?.nearestZone,
+    item.gpsTour?.startHub,
   ].filter(Boolean);
   return zones.some((z) => {
     if (!z || isTehranCampusZone(z)) return false;
@@ -80,10 +82,12 @@ function destVisitedLegacy(item) {
 function hqReturnAfterExit(item) {
   if (tourEndIso(item) && destVisitedLegacy(item)) return true;
   const visits = item.zoneVisits || [];
-  const destTimes = visits
-    .filter((v) => destVisitedLegacy({ ...item, zoneVisits: [v] }))
-    .map((v) => parseMs(v.iso || v.time))
-    .filter((t) => Number.isFinite(t));
+  const destTimes = [
+    ...((item.destFenceHits || []).map((h) => parseMs(h.iso || h.time))),
+    ...visits
+      .filter((v) => destVisitedLegacy({ ...item, zoneVisits: [v], destFenceHits: [] }))
+      .map((v) => parseMs(v.iso || v.time)),
+  ].filter((t) => Number.isFinite(t));
   const hqEnters = visits.filter((v) => {
     if (!/ورود|in/i.test(String(v.type || ''))) return false;
     return isHqZoneName(v.zone);

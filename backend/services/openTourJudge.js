@@ -7,6 +7,7 @@ const {
   isStaffCampusName,
   isTehranCampusZone,
   loadingZoneMatchesOrigin,
+  destCityMatchesFence,
 } = require('./openTourGeoSites');
 
 const MIN_TOUR_KM = 20;
@@ -144,6 +145,13 @@ function exitLeavesTehranCampus(item, exitTms) {
   return false;
 }
 
+function isAssignedDestZone(item, zoneName) {
+  const cities = (item.destinations || []).map((d) => d.city).filter(Boolean);
+  if (!zoneName || !cities.length) return false;
+  if (isTehranCampusZone(zoneName)) return false;
+  return cities.some((c) => destCityMatchesFence(zoneName, c));
+}
+
 function zoneMatchesLoadingPlace(item, zoneName) {
   const place = item.loadingPlace;
   if (place && loadingZoneMatchesOrigin(zoneName, place)) return true;
@@ -212,6 +220,7 @@ function collectExitEventsAfterAnchor(item) {
     const tms = dt.getTime();
     if (tms < anchor) continue;
     if (Number.isFinite(bounds.maxMs) && tms > bounds.maxMs) continue;
+    if (isAssignedDestZone(item, zone)) continue;
     outs.push({ zone, time: m.time, tms, iso: dt.toISOString() });
   }
   outs.sort((a, b) => a.tms - b.tms);
@@ -230,15 +239,17 @@ function physicallyAwayFromCampus(item) {
 
 function pickDepartureExit(item, exits, { allowAnyExit = false } = {}) {
   if (!exits.length) return null;
-  const leaving = exits.filter((e) => exitLeavesTehranCampus(item, e.tms));
+  const leaving = exits.filter(
+    (e) => !isAssignedDestZone(item, e.zone) && exitLeavesTehranCampus(item, e.tms)
+  );
   if (!leaving.length) return null;
   const campusLeaving = leaving.filter((e) => isTehranCampusZone(e.zone) || isStaffCampusName(e.zone));
-  if (campusLeaving.length) return campusLeaving[campusLeaving.length - 1];
   const fromOrigin = leaving.filter((e) => zoneMatchesLoadingPlace(item, e.zone));
-  if (fromOrigin.length) return fromOrigin[fromOrigin.length - 1];
   const central = leaving.filter((e) => isCentralWarehouseExitZone(e.zone));
-  if (central.length) return central[central.length - 1];
-  return leaving[leaving.length - 1];
+  const pool = campusLeaving.length ? campusLeaving : fromOrigin.length ? fromOrigin : central;
+  if (pool.length) return pool[0];
+  if (allowAnyExit) return leaving[0];
+  return null;
 }
 
 function stampExit(pick) {
@@ -253,6 +264,7 @@ function stampExit(pick) {
 }
 
 function applyExitToItem(it, pick, source) {
+  if (isAssignedDestZone(it, pick?.zone)) return false;
   const exit = stampExit(pick);
   if (!exit) return false;
   const prevExit = it.warehouseGps?.exit;
