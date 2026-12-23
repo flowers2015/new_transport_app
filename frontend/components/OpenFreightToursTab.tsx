@@ -125,6 +125,7 @@ type OpenTourRow = {
     tour_started_stuck_depot?: DelayNote | null;
     dairy_load_done_no_tour?: DelayNote | null;
     excessive_offcampus_stop?: DelayNote | null;
+    temp_drop?: DelayNote | null;
   } | null;
 };
 
@@ -295,7 +296,8 @@ const DelayNoteForm: React.FC<{
     | 'over_approved'
     | 'tour_started_stuck_depot'
     | 'dairy_load_done_no_tour'
-    | 'excessive_offcampus_stop';
+    | 'excessive_offcampus_stop'
+    | 'temp_drop';
   catalogs: DelayCatalogs | null;
   canWrite: boolean;
   onSaved: (note: DelayNote) => void;
@@ -958,7 +960,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
           }}
           className="text-right border rounded-lg p-3 bg-violet-50 hover:bg-violet-100 border-violet-200"
         >
-          <div className="text-xs text-violet-900">افت دما (temp1)</div>
+          <div className="text-xs text-violet-900">دمای یخچال خارج از محدوده</div>
           <div className="text-2xl font-bold tabular-nums">{fmtEn(tempDropRows.length, 0)}</div>
         </button>
         <button
@@ -1384,7 +1386,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
               {dialog.type === 'en_route' && 'وضعیت بار / مسیر'}
               {dialog.type === 'over_approved' && 'بیش از روز مصوب مأموریت'}
               {dialog.type === 'early_return' && 'برگشت زودتر از مصوب (تور تمام)'}
-              {dialog.type === 'temp_drop' && 'هشدار افت دما (temp1 از King)'}
+              {dialog.type === 'temp_drop' && 'دمای یخچال — پاستوریزه ۰ تا ۸ / بستنی سردتر از ۱۵-'}
               {dialog.type === 'stuck_depot' && 'اخطار جدی — توقف در ستاد (باید حرکت کند)'}
               {dialog.type === 'tour_stuck_start' && 'شروع تور خورده، هنوز انبار/ستاد'}
               {dialog.type === 'dairy_no_tour' && 'پاستوریزه — بار تمام، شروع تور نشده'}
@@ -1495,8 +1497,25 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
               {dialog.type === 'temp_drop' &&
                 (tempDropRows.length ? (
                   tempDropRows.map((r) => (
-                    <div key={r.announcementId} className="border-b py-1 text-xs tabular-nums">
-                      {r.vehicleCode} — temp {fmtEn(r.liveGps?.temp1, 1)}
+                    <div key={r.announcementId} className="border-b py-2 text-xs">
+                      <div className="font-bold">
+                        {r.vehicleCode} — {r.driverName || '—'}
+                      </div>
+                      <div className="tabular-nums text-violet-900 mt-0.5">
+                        دما {fmtEn(r.liveGps?.temp1, 1)} °C
+                        {/Dairy|پاستوریزه/i.test(String(r.lineType || ''))
+                          ? ' · مجاز پاستوریزه: بزرگ‌تر از ۰ تا ۸'
+                          : /IceCream|بستنی/i.test(String(r.lineType || ''))
+                            ? ' · مجاز بستنی: سردتر از ۱۵-'
+                            : ''}
+                      </div>
+                      <DelayNoteForm
+                        row={r}
+                        cardKind="temp_drop"
+                        catalogs={delayCatalogs}
+                        canWrite={canWriteDelay}
+                        onSaved={(note) => patchDelayNote(r.announcementId, 'temp_drop', note)}
+                      />
                     </div>
                   ))
                 ) : (

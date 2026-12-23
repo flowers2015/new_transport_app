@@ -603,6 +603,26 @@ function fenceStayMs(s) {
   return ms;
 }
 
+/** پاستوریزه: باید >۰ تا ۸؛ بستنی: باید < -۱۵. برگشت/مقصد/ستاد هشدار نمی‌دهد. */
+function fridgeTempOutOfRange(item) {
+  const temp = item.liveGps?.temp1;
+  if (temp == null || item.liveGps?.fridgeSensorAbsent) return false;
+  if (isDairyLineItem(item)) return temp <= 0 || temp > 8;
+  if (isIceCreamLineItem(item)) return temp >= -15;
+  return false;
+}
+
+function applyFridgeAlert(item) {
+  if (!item.liveGps) return;
+  item.liveGps.fridgeAlert = false;
+  if (item.liveGps.fridgeSensorAbsent || item.liveGps.temp1 == null) return;
+  if (item.tourResolution?.status === 'closed') return;
+  if (destinationVisited(item)) return;
+  if (returnedToHqAfterDest(item) || returnedToHqAfterExit(item)) return;
+  if (liveStillOnCampus(item) || item.liveGps.atStaffDepot) return;
+  item.liveGps.fridgeAlert = fridgeTempOutOfRange(item);
+}
+
 /** توقف جاری ≥۴ ساعت در حصار غیرستاد + محدوده برون‌شهری */
 function assessExcessiveOffCampusStop(item) {
   if (!item.liveGps) return null;
@@ -1537,6 +1557,32 @@ function dairyStillLoadingAtPlant(item) {
   return isLoadingPlantZone(zone);
 }
 
+/** بعد از بارگیری: شهرلبنیات همیشه؛ ستاد/تعمیرگاه فقط اگر هنوز «تازه بعد بار» باشد (نه چند روز بعد در پارکینگ) */
+const DAIRY_NO_TOUR_HQ_HOURS = 24;
+
+function hoursSinceDairyLoadEnd(item) {
+  const h = Number(item.warehouseLoading?.hoursSinceLoadingEnd);
+  if (Number.isFinite(h) && h >= 0) return h;
+  const endAt = item.warehouseLoading?.endedAt;
+  if (!endAt) return null;
+  const ms = Date.now() - new Date(endAt).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  return ms / 3600000;
+}
+
+function dairyNoTourShouldFlag(item) {
+  if (!dairyLoadFinished(item) && !liveAtWorkshopNow(item) && !warehouseLoadingCompleted(item)) {
+    return false;
+  }
+  const zone = item.liveGps?.nearestZone;
+  const origin = item.loadingPlace || item.warehouseLoading?.originCity;
+  if (isLoadingPlantZone(zone) || zoneMatchesPlace(zone, origin)) return true;
+  const hours = hoursSinceDairyLoadEnd(item);
+  const recent = hours != null && hours <= DAIRY_NO_TOUR_HQ_HOURS;
+  if (!recent) return false;
+  return liveAtWorkshopNow(item) || isHqReturnOrWorkshop(zone) || isHqZoneName(zone) || dairyCampusZoneNow(item);
+}
+
 function dairyNoTourAlert(item) {
   const zone = item.liveGps?.nearestZone || '';
   if (liveAtWorkshopNow(item)) {
@@ -1567,7 +1613,7 @@ function assessDepartureAlert(item) {
   if (!tourDepartureRecorded(item)) {
     if (clearlyEnRouteFromDepot(item) || liveLooksOnRoad(item)) return null;
     if (isDairyLineItem(item) && dairyCampusZoneNow(item) && !dairyStillLoadingAtPlant(item)) {
-      if (dairyLoadFinished(item) || liveAtWorkshopNow(item) || warehouseLoadingCompleted(item)) {
+      if (dairyNoTourShouldFlag(item)) {
         return dairyNoTourAlert(item);
       }
     }
@@ -1949,7 +1995,7 @@ async function enrichLiveStaffHints(items, imeiByCode, modelByCode) {
         temp1,
         fridgeSensorAbsent,
         odoCanNow: odoNow != null ? Math.round(odoNow * 10) / 10 : null,
-        fridgeAlert: !fridgeSensorAbsent && temp1 != null && temp1 < -2,
+        fridgeAlert: false,
       };
       for (const alias of liveStoreAliases(code)) {
         const prev = liveByCode.get(alias);
@@ -2530,6 +2576,7 @@ async function computeOpenFreightTours(query) {
       it.departureAlert = assessDepartureAlert(it);
       applyFenceStopCards(it);
       it.excessiveOffCampusStop = assessExcessiveOffCampusStop(it);
+      applyFridgeAlert(it);
     }
 
     const notesMap = await loadNotesByAnnouncementIds(items.map((i) => i.announcementId));

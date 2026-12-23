@@ -9,6 +9,7 @@ const CARD_KINDS = {
   tour_started_stuck_depot: 'tour_started_stuck_depot',
   dairy_load_done_no_tour: 'dairy_load_done_no_tour',
   excessive_offcampus_stop: 'excessive_offcampus_stop',
+  temp_drop: 'temp_drop',
 };
 
 const REASONS = {
@@ -41,6 +42,7 @@ const REASONS = {
     { code: 'road_blocked', label: 'مسدود بودن راه ارتباطی' },
     { code: 'moved_to_parking', label: 'انتقال به پارکینگ' },
   ],
+  temp_drop: [{ code: 'thermoking_failure', label: 'خرابی ترموکینگ' }],
 };
 
 function catalogs() {
@@ -72,6 +74,7 @@ const CARD_KIND_FA = {
   tour_started_stuck_depot: 'شروع تور، هنوز ستاد',
   dairy_load_done_no_tour: 'بار تمام، شروع تور نشده',
   excessive_offcampus_stop: 'توقف بیش از حد (خارج ستاد)',
+  temp_drop: 'دمای یخچال خارج از محدوده',
 };
 
 function isInspectorUser(user) {
@@ -168,6 +171,9 @@ function itemMatchesCard(item, cardKind) {
   if (cardKind === CARD_KINDS.excessive_offcampus_stop) {
     return Boolean(item.excessiveOffCampusStop);
   }
+  if (cardKind === CARD_KINDS.temp_drop) {
+    return Boolean(item.liveGps?.fridgeAlert);
+  }
   return false;
 }
 
@@ -196,6 +202,7 @@ function attachDelayNotes(items, notesMap) {
         notesMap.get(`${id}:${CARD_KINDS.dairy_load_done_no_tour}`) || null,
       excessive_offcampus_stop:
         notesMap.get(`${id}:${CARD_KINDS.excessive_offcampus_stop}`) || null,
+      temp_drop: notesMap.get(`${id}:${CARD_KINDS.temp_drop}`) || null,
     };
   }
 }

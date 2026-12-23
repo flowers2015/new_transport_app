@@ -245,6 +245,7 @@ async function runStartupMigrations() {
     { name: 'bol_cost_rows', fn: require('./migrations/create_bol_cost_tables').createBolCostTables },
     { name: 'open_tour_delay_notes', fn: require('./migrations/create_open_tour_delay_notes').createOpenTourDelayNotes },
     { name: 'open_tour_delay_notes_excessive', fn: require('./migrations/add_excessive_stop_delay_note_kind').addExcessiveStopDelayNoteKind },
+    { name: 'open_tour_delay_notes_temp', fn: require('./migrations/add_temp_drop_delay_note_kind').addTempDropDelayNoteKind },
   ];
 
   for (const step of steps) {

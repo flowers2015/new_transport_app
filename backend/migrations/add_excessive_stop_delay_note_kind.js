@@ -12,7 +12,8 @@ async function addExcessiveStopDelayNoteKind() {
         'over_approved',
         'tour_started_stuck_depot',
         'dairy_load_done_no_tour',
-        'excessive_offcampus_stop'
+        'excessive_offcampus_stop',
+        'temp_drop'
       ))
   `);
 }
