@@ -1588,10 +1588,32 @@ function isIceCreamLineItem(item) {
   return /IceCream|بستنی/i.test(lt);
 }
 
+function assignMsOf(item) {
+  const t = item.assignedAt ? new Date(item.assignedAt).getTime() : NaN;
+  return Number.isFinite(t) ? t : NaN;
+}
+
+/** پایان بار این تخصیص — نه بار خودروی قبلی */
+function loadingEndBelongsToThisAssign(item) {
+  const endAt = item.warehouseLoading?.endedAt;
+  if (!endAt) return false;
+  const endMs = new Date(endAt).getTime();
+  if (!Number.isFinite(endMs)) return false;
+  const aMs = assignMsOf(item);
+  if (!Number.isFinite(aMs)) return true;
+  return endMs >= aMs - 15 * 60 * 1000;
+}
+
+function visitAfterThisAssign(item, v) {
+  const aMs = assignMsOf(item);
+  if (!Number.isFinite(aMs)) return true;
+  const t = visitTimeMs(v);
+  if (!Number.isFinite(t)) return false;
+  return t >= aMs - 15 * 60 * 1000;
+}
+
 function warehouseLoadingCompleted(item) {
-  const st = String(item.warehouseLoading?.status || '');
-  if (st === 'completed') return true;
-  return Boolean(item.warehouseLoading?.endedAt);
+  return loadingEndBelongsToThisAssign(item);
 }
 
 /** توقف در ستاد / انبار مرکزی / پارکینگ — مناطق تعریف‌شده */
@@ -1641,14 +1663,24 @@ function dairyLoadFinished(item) {
   const origin = item.loadingPlace || item.warehouseLoading?.originCity;
   const atLoad = (z) =>
     Boolean(z) && (isLoadingPlantZone(z) || zoneMatchesPlace(z, origin));
-  const visits = item.zoneVisits || [];
+  const visits = (item.zoneVisits || []).filter((v) => visitAfterThisAssign(item, v));
   if (visits.some((v) => /خروج|out/i.test(String(v.type || '')) && atLoad(v.zone))) return true;
   const hadLoadIn = visits.some((v) => /ورود|in/i.test(String(v.type || '')) && atLoad(v.zone));
   const nowZ = item.liveGps?.nearestZone;
   if (hadLoadIn && nowZ && (liveAtWorkshopNow(item) || isHqReturnOrWorkshop(nowZ) || isHqZoneName(nowZ))) {
     return true;
   }
-  if (item.warehouseGps?.exit?.zone && atLoad(item.warehouseGps.exit.zone)) return true;
+  const exitIso = item.warehouseGps?.exit?.iso;
+  const exitMs = exitIso ? new Date(exitIso).getTime() : NaN;
+  const aMs = assignMsOf(item);
+  if (
+    item.warehouseGps?.exit?.zone &&
+    atLoad(item.warehouseGps.exit.zone) &&
+    Number.isFinite(exitMs) &&
+    (!Number.isFinite(aMs) || exitMs >= aMs - 15 * 60 * 1000)
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -1664,19 +1696,20 @@ function dairyStillLoadingAtPlant(item) {
 const DAIRY_NO_TOUR_HQ_HOURS = 24;
 
 function hoursSinceDairyLoadEnd(item) {
-  const h = Number(item.warehouseLoading?.hoursSinceLoadingEnd);
-  if (Number.isFinite(h) && h >= 0) return h;
+  if (!loadingEndBelongsToThisAssign(item)) return null;
+  const raw = item.warehouseLoading?.hoursSinceLoadingEnd;
+  if (raw != null && raw !== '') {
+    const h = Number(raw);
+    if (Number.isFinite(h) && h >= 0) return h;
+  }
   const endAt = item.warehouseLoading?.endedAt;
-  if (!endAt) return null;
   const ms = Date.now() - new Date(endAt).getTime();
   if (!Number.isFinite(ms) || ms < 0) return null;
   return ms / 3600000;
 }
 
 function dairyNoTourShouldFlag(item) {
-  if (!dairyLoadFinished(item) && !liveAtWorkshopNow(item) && !warehouseLoadingCompleted(item)) {
-    return false;
-  }
+  if (!dairyLoadFinished(item) && !warehouseLoadingCompleted(item)) return false;
   const zone = item.liveGps?.nearestZone;
   const origin = item.loadingPlace || item.warehouseLoading?.originCity;
   if (isLoadingPlantZone(zone) || zoneMatchesPlace(zone, origin)) return true;

@@ -38,6 +38,7 @@ const REASONS = {
   ],
   excessive_offcampus_stop: [
     { code: 'overnight_rest', label: 'استراحت شبانه' },
+    { code: 'waiting_unload', label: 'در انتظار تخلیه' },
     { code: 'vehicle_breakdown', label: 'خرابی خودرو' },
     { code: 'road_blocked', label: 'مسدود بودن راه ارتباطی' },
     { code: 'moved_to_parking', label: 'انتقال به پارکینگ' },
