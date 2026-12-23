@@ -204,6 +204,24 @@ function destMatchKey(s) {
     .trim();
 }
 
+const DEST_EQUIV_CLUSTERS = [['چالوس', 'تنکابن']];
+
+function destCompact(s) {
+  return destMatchKey(s).replace(/\s+/g, '');
+}
+
+function destKeysEquivalent(a, b) {
+  const ka = destCompact(a);
+  const kb = destCompact(b);
+  if (!ka || !kb) return false;
+  return DEST_EQUIV_CLUSTERS.some((cl) => {
+    const keys = cl.map(destCompact).filter(Boolean);
+    const inA = keys.some((k) => ka.includes(k) || k.includes(ka));
+    const inB = keys.some((k) => kb.includes(k) || k.includes(kb));
+    return inA && inB;
+  });
+}
+
 function destCityMatchesFence(zoneName, city) {
   const z = destMatchKey(zoneName);
   const c = destMatchKey(city);
@@ -211,6 +229,7 @@ function destCityMatchesFence(zoneName, city) {
   const zc = z.replace(/\s+/g, '');
   const cc = c.replace(/\s+/g, '');
   if (zc.includes(cc) || cc.includes(zc)) return true;
+  if (destKeysEquivalent(zoneName, city)) return true;
   const zTok = z.split(' ').filter((t) => t.length >= 2);
   const cTok = c.split(' ').filter((t) => t.length >= 2);
   return cTok.some((t) => zTok.includes(t) || zc.includes(t));
@@ -233,6 +252,7 @@ module.exports = {
   loadingZonesForOrigin,
   loadingZoneMatchesOrigin,
   destCityMatchesFence,
+  DEST_EQUIV_CLUSTERS,
   isHqCoords,
   isHqZoneName,
   isStaffCampusName,

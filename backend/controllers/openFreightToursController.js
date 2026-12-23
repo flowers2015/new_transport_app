@@ -36,6 +36,7 @@ const {
   isStaffCampusCoords,
   loadingZonesForOrigin,
   destCityMatchesFence,
+  DEST_EQUIV_CLUSTERS,
 } = require('../services/openTourGeoSites');
 const {
   assessTourResolution,
@@ -545,6 +546,17 @@ function clockHm(timeStr) {
   return s.length >= 5 ? s.slice(0, 5) : s || null;
 }
 
+function liveLeftOpenFenceStay(it, stayZone) {
+  const live = it.liveGps;
+  if (!live) return false;
+  const zoneNow = String(live.nearestZone || '').trim();
+  const speed = live.speed;
+  const moving = live.moving === true || (speed != null && speed > 15);
+  if (zoneNow && stayZone && !citiesLooselyMatch(zoneNow, stayZone)) return true;
+  if (moving && speed != null && speed >= 25) return true;
+  return false;
+}
+
 function applyFenceStopCards(it) {
   const markers = (it.zoneMarkerEvents || []).length
     ? it.zoneMarkerEvents
@@ -564,7 +576,10 @@ function applyFenceStopCards(it) {
   for (const s of stays) {
     if (!s.zone || isRouteFence(s.zone) || isTehranCampusZone(s.zone)) continue;
     if (Number.isFinite(assignMs) && s.inMs < assignMs) continue;
-    const closed = s.outMs != null;
+    let closed = s.outMs != null;
+    if (!closed && liveLeftOpenFenceStay(it, s.zone)) {
+      continue;
+    }
     const endMs = closed ? s.outMs : now;
     const dur = endMs - s.inMs;
     if (dur < MIN_FENCE_STOP_MS) continue;
@@ -1003,6 +1018,7 @@ const DEST_NEAR = [
   ['آبادان', 'خرمشهر', 'اروندکنار'],
   ['بندرعباس', 'بندرلنگه', 'قشم', 'میناب'],
   ['تهران', 'پخش تهران', 'ورامین', 'ری'],
+  ...(Array.isArray(DEST_EQUIV_CLUSTERS) ? DEST_EQUIV_CLUSTERS : []),
 ];
 
 function destNearMatch(zoneLabel, destCities) {
