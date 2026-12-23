@@ -162,62 +162,6 @@ const fmtEn = (n: number | null | undefined, digits = 1) => {
   return Number(n).toLocaleString('en-US', { maximumFractionDigits: digits });
 };
 
-const tourDepartureLooksRecorded = (r: OpenTourRow) =>
-  Boolean(
-    r.warehouseGps?.exit?.jalali ||
-    r.gpsTour?.tourStart ||
-    r.gpsTour?.startDisplay?.jalali,
-  );
-
-const mergeZoneFromServer = (prev: OpenTourRow[], next: OpenTourRow[]): OpenTourRow[] => {
-  const byId = new Map(next.map((r) => [r.announcementId, r]));
-  const nextIds = new Set(byId.keys());
-  const prevIds = new Set(prev.map((r) => r.announcementId));
-  const merged = prev
-    .filter((r) => nextIds.has(r.announcementId))
-    .map((r) => {
-      const n = byId.get(r.announcementId);
-      if (!n) return r;
-      const hasLive = Boolean(n.liveGps);
-      const serverExit = Boolean(n.warehouseGps?.exit?.jalali);
-      const serverKm = n.kmSinceTourStart;
-      const enRouteEvidence =
-        serverExit ||
-        (serverKm != null && Number.isFinite(serverKm) && serverKm > 25) ||
-        (n.liveGps?.atStaffDepot === false && serverKm != null && serverKm > 8);
-      return {
-        ...r,
-        zoneVisits: n.zoneVisits?.length ? n.zoneVisits : r.zoneVisits,
-        fenceStops: Array.isArray(n.fenceStops) ? n.fenceStops : r.fenceStops,
-        zoneSource: n.zoneSource ?? r.zoneSource,
-        warehouseGps:
-          serverExit || n.warehouseGps?.entry?.jalali || n.warehouseGps?.tourEnd?.jalali || n.tourJudge?.exitFilledByJudge
-            ? n.warehouseGps
-            : r.warehouseGps,
-        gpsTour: n.gpsTour ? { ...r.gpsTour, ...n.gpsTour } : r.gpsTour,
-        liveGps: n.liveGps ? { ...(r.liveGps || {}), ...n.liveGps } : r.liveGps,
-        tourJudge: n.tourJudge ?? r.tourJudge,
-        departureAlert:
-          n.departureAlert !== undefined && n.departureAlert !== null
-            ? n.departureAlert
-            : enRouteEvidence && r.departureAlert?.code === 'dairy_loading_done_no_departure'
-              ? null
-              : tourDepartureLooksRecorded(n) && r.departureAlert?.code === 'dairy_loading_done_no_departure'
-                ? null
-                : r.departureAlert,
-        approvedMissionDays: n.approvedMissionDays ?? r.approvedMissionDays,
-        approvedMissionDaysLabel: n.approvedMissionDaysLabel ?? r.approvedMissionDaysLabel,
-        tourElapsedDays: n.tourElapsedDays ?? r.tourElapsedDays,
-        missionDaysDelta: n.missionDaysDelta ?? r.missionDaysDelta,
-        daysOverApproved: n.daysOverApproved ?? r.daysOverApproved,
-        kmSinceTourStart: n.kmSinceTourStart ?? r.kmSinceTourStart,
-        tourResolution: hasLive ? n.tourResolution ?? r.tourResolution : r.tourResolution,
-      };
-    });
-  const added = next.filter((r) => !prevIds.has(r.announcementId));
-  return [...merged, ...added];
-};
-
 const zoneEmptyHint = (r: OpenTourRow) => {
   if ((r.zoneVisits || []).length) return null;
   switch (r.zoneSource) {
@@ -883,7 +827,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
     () => items.filter((r) => r.excessiveOffCampusStop),
     [items],
   );
-  const excessiveStopCount = excessiveStopRows.length || counts.excessiveOffCampusStop || 0;
+  const excessiveStopCount = excessiveStopRows.length;
 
   const mapVehicle: FleetMapVehicle | null = useMemo(() => {
     if (dialog?.type !== 'map') return null;
@@ -979,7 +923,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
         >
           <div className="text-xs text-rose-900">بیش از روز مصوب</div>
           <div className="text-2xl font-bold tabular-nums">
-            {fmtEn(counts.overApprovedDays ?? 0, 0)}
+            {fmtEn(overApprovedRows.length, 0)}
           </div>
         </button>
         <button
@@ -1010,7 +954,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
           className="text-right border rounded-lg p-3 bg-violet-50 hover:bg-violet-100 border-violet-200"
         >
           <div className="text-xs text-violet-900">افت دما (temp1)</div>
-          <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.tempDrop ?? 0, 0)}</div>
+          <div className="text-2xl font-bold tabular-nums">{fmtEn(tempDropRows.length, 0)}</div>
         </button>
         <button
           type="button"

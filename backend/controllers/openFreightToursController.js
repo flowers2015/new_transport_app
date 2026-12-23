@@ -589,20 +589,38 @@ function applyFenceStopCards(it) {
   it.fenceStops = cards.map(({ inMs, ...rest }) => rest);
 }
 
+function fenceStayMs(s) {
+  const n = Number(s?.durationMs);
+  if (Number.isFinite(n) && n > 0) return n;
+  const t = String(s?.durationFa || '');
+  const day = t.match(/(\d+)\s*روز/);
+  const hour = t.match(/(\d+)\s*ساعت/) || t.match(/(\d+)\s*س(?:\s|$)/);
+  const min = t.match(/(\d+)\s*دقیقه/) || t.match(/(\d+)\s*د(?:\s|$)/);
+  let ms = 0;
+  if (day) ms += Number(day[1]) * 86400000;
+  if (hour) ms += Number(hour[1]) * 3600000;
+  if (min) ms += Number(min[1]) * 60000;
+  return ms;
+}
+
 /** توقف جاری ≥۴ ساعت در حصار غیرستاد + محدوده برون‌شهری */
 function assessExcessiveOffCampusStop(item) {
-  if (!item.liveGps || item.liveGps.rangeScope !== 'interurban') return null;
-  if (item.liveGps.atStaffDepot) return null;
+  if (!item.liveGps) return null;
   const zoneNow = item.liveGps.nearestZone;
+  if (item.liveGps.atStaffDepot) return null;
   if (zoneNow && isTehranCampusZone(zoneNow)) return null;
+  const scope =
+    item.liveGps.rangeScope ||
+    (zoneNow && !isTehranCampusZone(zoneNow) && !isStaffCampusName(zoneNow)
+      ? 'interurban'
+      : null);
+  if (scope !== 'interurban') return null;
   const ongoing = (item.fenceStops || []).filter(
-    (s) => s.inside && Number(s.durationMs || 0) >= EXCESSIVE_OFFCAMPUS_STOP_MS
+    (s) => s.inside && fenceStayMs(s) >= EXCESSIVE_OFFCAMPUS_STOP_MS
   );
   if (!ongoing.length) return null;
-  const longest = ongoing.reduce((a, b) =>
-    Number(a.durationMs || 0) >= Number(b.durationMs || 0) ? a : b
-  );
-  const dur = Number(longest.durationMs) || 0;
+  const longest = ongoing.reduce((a, b) => (fenceStayMs(a) >= fenceStayMs(b) ? a : b));
+  const dur = fenceStayMs(longest);
   return {
     zone: longest.zone || zoneNow || null,
     durationFa: formatStayFa(dur),
@@ -2448,7 +2466,7 @@ async function computeOpenFreightTours(query) {
     );
 
     let kingEventsMeta = null;
-    if (!skipKing && refreshLive) {
+    if (!skipKing) {
       await enrichLiveStaffHints(items, imeiByCode, modelByCode);
     }
 
@@ -2676,7 +2694,7 @@ async function getOpenFreightTours(req, res) {
       refreshLive: 'true',
       kingEvents: 'false',
     });
-    setOpenToursSnapshot(req.query, payload);
+    setOpenToursSnapshot(req.query, payload, { complete: false });
     return res.json(wrapPayload(payload, false, Date.now()));
   } catch (err) {
     console.error('❌ [open-freight-tours]', err);

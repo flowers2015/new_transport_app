@@ -31,6 +31,8 @@ const REASONS = {
     { code: 'driver_no_depart', label: 'راننده جهت حرکت مراجعه نکرده' },
     { code: 'workshop_after_load', label: 'بعد بارگیری راننده به تعمیرگاه مراجعه کرده' },
     { code: 'plugged_in', label: 'زده به برق' },
+    { code: 'no_vehicle_exit', label: 'عدم خروج خودرو' },
+    { code: 'no_product', label: 'عدم محصول' },
   ],
 };
 
