@@ -8,6 +8,7 @@ const CARD_KINDS = {
   over_approved: 'over_approved',
   tour_started_stuck_depot: 'tour_started_stuck_depot',
   dairy_load_done_no_tour: 'dairy_load_done_no_tour',
+  excessive_offcampus_stop: 'excessive_offcampus_stop',
 };
 
 const REASONS = {
@@ -33,6 +34,12 @@ const REASONS = {
     { code: 'plugged_in', label: 'زده به برق' },
     { code: 'no_vehicle_exit', label: 'عدم خروج خودرو' },
     { code: 'no_product', label: 'عدم محصول' },
+  ],
+  excessive_offcampus_stop: [
+    { code: 'overnight_rest', label: 'استراحت شبانه' },
+    { code: 'vehicle_breakdown', label: 'خرابی خودرو' },
+    { code: 'road_blocked', label: 'مسدود بودن راه ارتباطی' },
+    { code: 'moved_to_parking', label: 'انتقال به پارکینگ' },
   ],
 };
 
@@ -64,6 +71,7 @@ const CARD_KIND_FA = {
   over_approved: 'بیش از مصوب',
   tour_started_stuck_depot: 'شروع تور، هنوز ستاد',
   dairy_load_done_no_tour: 'بار تمام، شروع تور نشده',
+  excessive_offcampus_stop: 'توقف بیش از حد (خارج ستاد)',
 };
 
 function isInspectorUser(user) {
@@ -126,6 +134,10 @@ function incidentStartedAt(item, cardKind) {
     const iso = item.gpsTour?.tourStart || item.warehouseGps?.exit?.iso || item.assignedAt;
     if (iso) return new Date(iso);
   }
+  if (cardKind === CARD_KINDS.excessive_offcampus_stop) {
+    const dur = Number(item.excessiveOffCampusStop?.durationMs);
+    if (Number.isFinite(dur) && dur > 0) return new Date(Date.now() - dur);
+  }
   const fallback = item.assignedAt || Date.now();
   return new Date(fallback);
 }
@@ -153,6 +165,9 @@ function itemMatchesCard(item, cardKind) {
       item.departureAlert?.code === 'dairy_at_workshop_no_departure'
     );
   }
+  if (cardKind === CARD_KINDS.excessive_offcampus_stop) {
+    return Boolean(item.excessiveOffCampusStop);
+  }
   return false;
 }
 
@@ -179,6 +194,8 @@ function attachDelayNotes(items, notesMap) {
         notesMap.get(`${id}:${CARD_KINDS.tour_started_stuck_depot}`) || null,
       dairy_load_done_no_tour:
         notesMap.get(`${id}:${CARD_KINDS.dairy_load_done_no_tour}`) || null,
+      excessive_offcampus_stop:
+        notesMap.get(`${id}:${CARD_KINDS.excessive_offcampus_stop}`) || null,
     };
   }
 }

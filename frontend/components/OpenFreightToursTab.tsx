@@ -124,6 +124,7 @@ type OpenTourRow = {
     over_approved?: DelayNote | null;
     tour_started_stuck_depot?: DelayNote | null;
     dairy_load_done_no_tour?: DelayNote | null;
+    excessive_offcampus_stop?: DelayNote | null;
   } | null;
 };
 
@@ -290,7 +291,11 @@ const NoteDisplay: React.FC<{ note?: DelayNote | null; compact?: boolean }> = ({
 
 const DelayNoteForm: React.FC<{
   row: OpenTourRow;
-  cardKind: 'over_approved' | 'tour_started_stuck_depot' | 'dairy_load_done_no_tour';
+  cardKind:
+    | 'over_approved'
+    | 'tour_started_stuck_depot'
+    | 'dairy_load_done_no_tour'
+    | 'excessive_offcampus_stop';
   catalogs: DelayCatalogs | null;
   canWrite: boolean;
   onSaved: (note: DelayNote) => void;
@@ -1586,6 +1591,15 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                       <div className="text-slate-600 mt-1">
                         مقصد: {r.destinationsLabel || '—'} · محدوده برون‌شهری
                       </div>
+                      <DelayNoteForm
+                        row={r}
+                        cardKind="excessive_offcampus_stop"
+                        catalogs={delayCatalogs}
+                        canWrite={canWriteDelay}
+                        onSaved={(note) =>
+                          patchDelayNote(r.announcementId, 'excessive_offcampus_stop', note)
+                        }
+                      />
                     </div>
                   ))
                 ) : (

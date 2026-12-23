@@ -27,7 +27,8 @@ async function createOpenTourDelayNotes() {
         CHECK (card_kind IN (
           'over_approved',
           'tour_started_stuck_depot',
-          'dairy_load_done_no_tour'
+          'dairy_load_done_no_tour',
+          'excessive_offcampus_stop'
         )),
       CONSTRAINT open_tour_delay_notes_ann_card_uidx UNIQUE (announcement_id, card_kind)
     )

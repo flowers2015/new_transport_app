@@ -66,8 +66,12 @@ const atHqNow = atStaffCampusNow;
 function destVisitedLegacy(item) {
   const cities = (item.destinations || []).map((d) => d.city).filter(Boolean);
   if (!cities.length) return false;
-  return (item.zoneVisits || []).some((v) => {
-    const z = v.zone;
+  const zones = [
+    ...(item.zoneVisits || []).map((v) => v.zone),
+    ...(item.fenceStops || []).map((s) => s.zone),
+    item.liveGps?.nearestZone,
+  ].filter(Boolean);
+  return zones.some((z) => {
     if (!z || isTehranCampusZone(z)) return false;
     return cities.some((c) => destCityMatchesFence(z, c));
   });
@@ -98,6 +102,7 @@ function hqReturnAfterExit(item) {
 }
 
 function assessFakeExit(item) {
+  if (destVisitedLegacy(item)) return false;
   if (!hasLeftCampus(item)) return false;
   const exitMs = parseMs(exitedIso(item));
   if (!Number.isFinite(exitMs)) return false;
@@ -167,17 +172,6 @@ function assessTourResolution(item) {
   const stopped = isStopped(item);
   const movingAway = item.liveGps?.moving && !campus;
 
-  if (fakeExit) {
-    reasons.push('خروج حصار ثبت شده ولی پیمایش کم و هنوز در مجموعه ستاد');
-    return {
-      status: 'open',
-      score: 0.3,
-      reasons,
-      fakeExit: true,
-      statusFa: 'باز',
-    };
-  }
-
   if (destOk && hqRet) {
     reasons.push('مقصد دیده شده و برگشت ستاد (حصار)');
     return {
@@ -186,6 +180,17 @@ function assessTourResolution(item) {
       reasons,
       fakeExit: false,
       statusFa: 'تمام / در ستاد',
+    };
+  }
+
+  if (fakeExit && !destOk) {
+    reasons.push('خروج حصار ثبت شده ولی پیمایش کم و هنوز در مجموعه ستاد');
+    return {
+      status: 'open',
+      score: 0.3,
+      reasons,
+      fakeExit: true,
+      statusFa: 'باز',
     };
   }
 

@@ -1401,9 +1401,15 @@ function visitTimeMs(v) {
 function destinationVisited(item) {
   const cities = (item.destinations || []).map((d) => d.city).filter(Boolean);
   if (!cities.length) return false;
-  const visits = item.zoneVisits || [];
   const routeCities = item.routeCityNames || [];
-  return visits.some((v) => fenceMatchesDestCities(v.zone || '', cities, routeCities));
+  const zones = [
+    ...(item.zoneVisits || []).map((v) => v.zone),
+    ...(item.fenceStops || []).map((s) => s.zone),
+    item.liveGps?.nearestZone,
+  ].filter(Boolean);
+  return zones.some(
+    (z) => !isTehranCampusZone(z) && fenceMatchesDestCities(z, cities, routeCities)
+  );
 }
 
 function returnedToHqAfterDest(item) {
@@ -1467,13 +1473,15 @@ function warehouseLoadingCompleted(item) {
 
 /** توقف در ستاد / انبار مرکزی / پارکینگ — مناطق تعریف‌شده */
 function stoppedInCampusOrDepot(item) {
+  const zone = String(item.liveGps?.nearestZone || '');
+  if (zone && destinationVisited({ ...item, zoneVisits: [{ zone }] })) return false;
   const speed = item.liveGps?.speed;
   const creeping = speed == null || speed <= 8;
   if (item.liveGps?.atStaffDepot && !item.liveGps?.moving && creeping) return true;
   if (stalledAtStaffAfterExit(item)) return true;
   if (
     creeping &&
-    /انبار مرکزی|پارکینگ|سکو|مجتمع|ستاد|میهن/i.test(String(item.liveGps?.nearestZone || ''))
+    /انبار مرکزی|پارکینگ انبار|پارکینگ.*میهن|سکو شیر|ستاد|شهرلبنیات|امین\s*زاد/i.test(zone)
   ) {
     return true;
   }
@@ -1570,8 +1578,9 @@ function assessDepartureAlert(item) {
   }
 
   if (destinationVisited(item) && returnedToHqAfterExit(item)) return null;
+  if (destinationVisited(item) && !stoppedInCampusOrDepot(item)) return null;
 
-  if (item.tourResolution?.fakeExit) {
+  if (item.tourResolution?.fakeExit && !destinationVisited(item)) {
     return {
       level: 'critical',
       code: 'tour_started_still_at_depot',
