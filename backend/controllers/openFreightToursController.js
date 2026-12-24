@@ -391,6 +391,11 @@ function isHqReturnOrWorkshop(zoneName) {
   return false;
 }
 
+/** بعد از شروع تور و دیدن مقصد، ورود به هر نقطه مجموعه تهران پایان تور است */
+function isTourEndCampusZone(zoneName) {
+  return Boolean(zoneName) && (isTehranCampusZone(zoneName) || isHqReturnOrWorkshop(zoneName));
+}
+
 /** King زمان بدون zone را UTC می‌فرستد؛ تهران ثابت UTC+03:30 است */
 function parseKingEventTime(t) {
   if (!t) return null;
@@ -803,12 +808,13 @@ function inferTourWindows(markers, ctx = {}) {
       isDestLikeZone(e.zone, destCities, routeCities) &&
       (!Number.isFinite(assignedMs) || e.tms >= assignedMs)
   );
-  if (destHits.length) {
+  if (destHits.length && lastLeave) {
     const firstDestMs = Math.min(...destHits.map((e) => e.tms));
+    const leaveMs = lastLeave.tms;
     for (const ev of scoped) {
       if (!ev.isIn || ev.tms < firstDestMs + 20 * 60 * 1000) continue;
-      if (!isHqReturnOrWorkshop(ev.zone)) continue;
-      if (isLoadingPlantZone(ev.zone)) continue;
+      if (Number.isFinite(leaveMs) && ev.tms < leaveMs) continue;
+      if (!isTourEndCampusZone(ev.zone)) continue;
       const endIso = parseKingEventTime(ev.time) || ev.time;
       tourEnd = stampFromIso(endIso, ev.zone);
       break;
@@ -1118,8 +1124,91 @@ function tourMissionStartIso(it) {
   return it.warehouseGps?.exit?.iso || it.gpsTour?.tourStart || null;
 }
 
-/** بازهٔ رویداد حصار King: از تخصیص به بعد؛ اگر snapshot نبود همان تاریخ تخصیص مبنای GPS است */
+function loadingTimeMs(value) {
+  if (!value) return NaN;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+/**
+ * شروع/پایان بارگیری از همان اعلام‌بار.
+ * بستنی دو محله: اگر هر دو تمام شده باشند دیرترِ پایان‌ها؛ اگر فقط یکی باشد همان یکی.
+ * اگر مرحله‌ای هنوز در حال بارگیری باشد پایان تور هنوز نیامده.
+ */
+function resolveAnnouncementLoading(row) {
+  const status1 = row?.loading_status ? String(row.loading_status) : '';
+  const status2 = row?.loading_status_2 ? String(row.loading_status_2) : '';
+  const start1 = row?.loading_started_at || null;
+  const start2 = row?.loading_started_at_2 || null;
+  const end1 = row?.loading_ended_at || null;
+  const end2 = row?.loading_ended_at_2 || null;
+  const inProgress = status1 === 'in_progress' || status2 === 'in_progress';
+  const starts = [start1, start2].filter(Boolean);
+  const ends = [end1, end2].filter(Boolean);
+  const startedAt = starts.length
+    ? starts.slice().sort((a, b) => loadingTimeMs(a) - loadingTimeMs(b))[0]
+    : null;
+  const endedAt =
+    !inProgress && ends.length
+      ? ends.slice().sort((a, b) => loadingTimeMs(b) - loadingTimeMs(a))[0]
+      : null;
+  let status = status1 || status2 || null;
+  if (inProgress) status = 'in_progress';
+  else if (endedAt) status = 'completed';
+  return { status, startedAt, endedAt, inProgress };
+}
+
+function rowAssignMs(row) {
+  const t = row?.assigned_at || row?.assignment_finalized_at || row?.updated_at || row?.created_at;
+  const ms = t ? new Date(t).getTime() : 0;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function vehicleTourKey(row) {
+  const code = row?.vehicle_code != null ? String(row.vehicle_code).trim() : '';
+  if (code) return `c:${code}`;
+  const id = row?.assigned_vehicle_id != null ? String(row.assigned_vehicle_id).trim() : '';
+  return id ? `i:${id}` : '';
+}
+
+/** تور زنده بر آرشیو مقدم است؛ برای هر خودرو فقط آخرین تخصیص */
+function pickLatestTourRowsPerVehicle(liveRows, archiveRows) {
+  const liveByVehicle = new Map();
+  const liveNoKey = [];
+  for (const row of liveRows || []) {
+    const key = vehicleTourKey(row);
+    if (!key) {
+      liveNoKey.push(row);
+      continue;
+    }
+    const prev = liveByVehicle.get(key);
+    if (!prev || rowAssignMs(row) >= rowAssignMs(prev)) liveByVehicle.set(key, row);
+  }
+  const archiveByVehicle = new Map();
+  const archiveNoKey = [];
+  for (const row of archiveRows || []) {
+    const key = vehicleTourKey(row);
+    if (!key) {
+      archiveNoKey.push(row);
+      continue;
+    }
+    if (liveByVehicle.has(key)) continue;
+    const prev = archiveByVehicle.get(key);
+    if (!prev || rowAssignMs(row) >= rowAssignMs(prev)) archiveByVehicle.set(key, row);
+  }
+  return [
+    ...[...liveByVehicle.values()].map((row) => ({ row, rowKind: 'live_board' })),
+    ...liveNoKey.map((row) => ({ row, rowKind: 'live_board' })),
+    ...[...archiveByVehicle.values()].map((row) => ({ row, rowKind: 'archive_gps' })),
+    ...archiveNoKey.map((row) => ({ row, rowKind: 'archive_gps' })),
+  ];
+}
+
+/** بازهٔ رویداد حصار King: پایان بارگیری؛ اگر نبود تاریخ تخصیص تا ورود/خروج محل بارگیری دیده شود */
 function kingEventsFromIso(it) {
+  if (loadingEndBelongsToThisAssign(it) && it.warehouseLoading?.endedAt) {
+    return it.warehouseLoading.endedAt;
+  }
   return (
     it.assignedAt ||
     it.assignmentFinalizedAt ||
@@ -1312,10 +1401,10 @@ function tourClosedAtBase(item) {
   if (item.liveGps?.atStaffDepot && !moving) return true;
   const endHub = item.gpsTour?.endHub || item.warehouseGps?.tourEnd?.zone;
   if (item.gpsTour?.endedAtStaff) return true;
-  if (item.warehouseGps?.tourEnd?.iso && isHqReturnOrWorkshop(item.warehouseGps.tourEnd.zone)) {
+  if (item.warehouseGps?.tourEnd?.iso && isTourEndCampusZone(item.warehouseGps.tourEnd.zone)) {
     return true;
   }
-  if (item.gpsTour?.tourEnd && isHqReturnOrWorkshop(endHub)) return true;
+  if (item.gpsTour?.tourEnd && isTourEndCampusZone(endHub)) return true;
   return false;
 }
 
@@ -1388,12 +1477,14 @@ function isOpenTourResolved(item) {
   return daysSinceAssign >= 2 && hoursSinceExit >= 36;
 }
 
-/** همان محدودهٔ تابلو — برای تعداد و جدول (نه فیلتر GPS ستاد) */
+/** ردیف جدول تور باز: زنده یا آرشیوِ هنوز بسته‌نشده؛ مسیر تابلو فقط برای برگشت اضطراری */
 function isBoardListRow(item) {
   if (isOpenTourResolved(item)) return false;
   if (item.rowKind === 'dispatch_board') return true;
-  if (item.rowKind !== 'live_board') return false;
-  if (isLocalStaffOnlyDests(item.destinations)) return false;
+  if (item.rowKind !== 'live_board' && item.rowKind !== 'archive_gps') return false;
+  if (isPersonalAssignmentType(item.assignmentType) && isLocalStaffOnlyDests(item.destinations)) {
+    return false;
+  }
   return true;
 }
 
@@ -1539,7 +1630,7 @@ function returnedToHqAfterDest(item) {
   const hqFromVisits = visits.some((v) => {
     const t = String(v.type || '');
     if (!/ورود|in/i.test(t)) return false;
-    if (!isHqReturnOrWorkshop(v.zone)) return false;
+    if (!isTourEndCampusZone(v.zone)) return false;
     const ms = visitTimeMs(v);
     return Number.isFinite(ms) && ms > firstDest + 20 * 60 * 1000;
   });
@@ -1547,7 +1638,7 @@ function returnedToHqAfterDest(item) {
   return (item.zoneMarkerEvents || []).some((m) => {
     const t = String(m.type || m.rawType || '');
     if (!/ورود|in/i.test(t)) return false;
-    if (!isHqReturnOrWorkshop(m.zone)) return false;
+    if (!isTourEndCampusZone(m.zone)) return false;
     const ms = visitTimeMs({ iso: m.time || m.iso });
     return Number.isFinite(ms) && ms > firstDest + 20 * 60 * 1000;
   });
@@ -1564,7 +1655,7 @@ function returnedToHqAfterExit(item) {
   return (item.zoneVisits || []).some((v) => {
     const t = String(v.type || '');
     if (!/ورود|in/i.test(t)) return false;
-    if (!isHqReturnOrWorkshop(v.zone)) return false;
+    if (!isTourEndCampusZone(v.zone)) return false;
     const ms = visitTimeMs(v);
     return Number.isFinite(ms) && ms > exitMs + 30 * 60 * 1000;
   });
@@ -1743,7 +1834,13 @@ function dairyNoTourAlert(item) {
 }
 
 function assessDepartureAlert(item) {
-  if (item.rowKind !== 'live_board' && item.rowKind !== 'dispatch_board') return null;
+  if (
+    item.rowKind !== 'live_board' &&
+    item.rowKind !== 'dispatch_board' &&
+    item.rowKind !== 'archive_gps'
+  ) {
+    return null;
+  }
   const loading = item.warehouseLoading?.status === 'in_progress';
 
   if (!tourDepartureRecorded(item)) {
@@ -2321,11 +2418,16 @@ async function computeOpenFreightTours(query) {
         fa.status,
         fa.origin_city,
         fa.loading_date,
+        fa.loading_type,
         fa.loading_status,
         fa.loading_started_at,
         fa.loading_ended_at,
+        fa.loading_status_2,
+        fa.loading_started_at_2,
+        fa.loading_ended_at_2,
         fa.assignment_type,
         fa.assigned_driver_id,
+        fa.assigned_vehicle_id,
         fa.assignment_finalized_at,
         fa.updated_at,
         fa.created_at,
@@ -2375,6 +2477,25 @@ async function computeOpenFreightTours(query) {
           'ChangeRequested', 'درخواست تغییر'
         )`;
 
+    const personalTypeSql = `(
+          LOWER(COALESCE(fa.assignment_type, '')) LIKE '%person%'
+          OR fa.assignment_type LIKE '%شخص%'
+        )`;
+    const companyTypeSql = `NOT ${personalTypeSql}`;
+    const liveOpenSql = `
+        fa.assigned_vehicle_id IS NOT NULL
+        AND ${deadStatusSql}
+        AND fa.assignment_finalized_at IS NULL
+        AND fa.status NOT IN ('Finalized', 'نهایی شده', 'تکمیل شده')`;
+    const archiveOpenSql = `
+        fa.assigned_vehicle_id IS NOT NULL
+        AND ${deadStatusSql}
+        AND (
+          fa.assignment_finalized_at IS NOT NULL
+          OR fa.status IN ('Finalized', 'نهایی شده', 'تکمیل شده')
+        )
+        AND COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) >= NOW() - INTERVAL '45 days'`;
+
     const companyLiveSql = `
       SELECT
         ${selectCols}
@@ -2382,9 +2503,8 @@ async function computeOpenFreightTours(query) {
       ${DRIVER_NAME_JOINS}
       INNER JOIN vehicles v ON v.id = fa.assigned_vehicle_id
       ${gpsSnapJoin}
-      WHERE ${deadStatusSql}
-        AND fa.assignment_finalized_at IS NULL
-        AND fa.status NOT IN ('Finalized', 'نهایی شده', 'تکمیل شده')
+      WHERE ${liveOpenSql}
+        AND ${companyTypeSql}
         ${lineClause}
       ORDER BY COALESCE(${assignedAtSql}, fa.updated_at, fa.created_at) DESC NULLS LAST
       LIMIT 600
@@ -2397,16 +2517,38 @@ async function computeOpenFreightTours(query) {
       ${DRIVER_NAME_JOINS}
       LEFT JOIN vehicles v ON v.id = fa.assigned_vehicle_id
       ${gpsSnapJoin}
-      WHERE fa.assigned_vehicle_id IS NOT NULL
-        AND ${deadStatusSql}
-        AND fa.assignment_finalized_at IS NULL
-        AND fa.status NOT IN ('Finalized', 'نهایی شده', 'تکمیل شده')
-        AND (
-          LOWER(COALESCE(fa.assignment_type, '')) LIKE '%person%'
-          OR fa.assignment_type LIKE '%شخص%'
-        )
+      WHERE ${liveOpenSql}
+        AND ${personalTypeSql}
         ${lineClause}
       ORDER BY COALESCE(fa.updated_at, fa.created_at) DESC
+      LIMIT 800
+    `;
+
+    const companyArchiveSql = `
+      SELECT
+        ${selectCols}
+      FROM freight_announcements fa
+      ${DRIVER_NAME_JOINS}
+      INNER JOIN vehicles v ON v.id = fa.assigned_vehicle_id
+      ${gpsSnapJoin}
+      WHERE ${archiveOpenSql}
+        AND ${companyTypeSql}
+        ${lineClause}
+      ORDER BY COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC NULLS LAST
+      LIMIT 800
+    `;
+
+    const personalArchiveSql = `
+      SELECT
+        ${selectCols}
+      FROM freight_announcements fa
+      ${DRIVER_NAME_JOINS}
+      LEFT JOIN vehicles v ON v.id = fa.assigned_vehicle_id
+      ${gpsSnapJoin}
+      WHERE ${archiveOpenSql}
+        AND ${personalTypeSql}
+        ${lineClause}
+      ORDER BY COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC NULLS LAST
       LIMIT 800
     `;
 
@@ -2414,8 +2556,11 @@ async function computeOpenFreightTours(query) {
     let boardEntryByAnnId = null;
     let dispatchBoardMeta = null;
     let companyBoardEntries = [];
+    let pickedTourRows = [];
+    const useBoardSource =
+      fleetScope === 'company' && String(req.query.source || '').toLowerCase() === 'board';
 
-    if (fleetScope === 'company') {
+    if (useBoardSource) {
       const boardPack = await fetchDispatchBoardEntries(pool);
       companyBoardEntries = boardPack.entries.filter((e) =>
         lineTypeMatchesBoard(e.lineType, lineAliases)
@@ -2428,6 +2573,7 @@ async function computeOpenFreightTours(query) {
         filteredAssignmentRows: boardPack.filteredAssignmentRows,
         announcementEntries: boardPack.entries.length,
         afterLineFilter: companyBoardEntries.length,
+        fallback: true,
       };
       const annIds = [...boardEntryByAnnId.keys()];
       if (annIds.length) {
@@ -2446,11 +2592,14 @@ async function computeOpenFreightTours(query) {
         rows = faRows;
       }
     } else {
-      const q = await pool.query(
-        fleetScope === 'personal' ? personalLiveSql : companyLiveSql,
-        params
-      );
-      rows = q.rows;
+      const liveSql = fleetScope === 'personal' ? personalLiveSql : companyLiveSql;
+      const archiveSql = fleetScope === 'personal' ? personalArchiveSql : companyArchiveSql;
+      const [liveQ, archiveQ] = await Promise.all([
+        pool.query(liveSql, params),
+        pool.query(archiveSql, params),
+      ]);
+      pickedTourRows = pickLatestTourRowsPerVehicle(liveQ.rows, archiveQ.rows);
+      rows = pickedTourRows.map((p) => p.row);
     }
 
     const now = Date.now();
@@ -2461,15 +2610,19 @@ async function computeOpenFreightTours(query) {
     let archiveRows = 0;
 
     const faById = new Map(rows.map((r) => [String(r.id), r]));
-    const iteration =
-      fleetScope === 'company'
-        ? companyBoardEntries.map((boardEntry) => ({
-            boardEntry,
-            row: faById.get(String(boardEntry.freightAnnouncementId)) || null,
-          }))
-        : rows.map((row) => ({ boardEntry: null, row }));
+    const iteration = useBoardSource
+      ? companyBoardEntries.map((boardEntry) => ({
+          boardEntry,
+          row: faById.get(String(boardEntry.freightAnnouncementId)) || null,
+          rowKindHint: 'dispatch_board',
+        }))
+      : pickedTourRows.map((picked) => ({
+          boardEntry: null,
+          row: picked.row,
+          rowKindHint: picked.rowKind,
+        }));
 
-    for (const { boardEntry, row } of iteration) {
+    for (const { boardEntry, row, rowKindHint } of iteration) {
       if (!row) {
         skippedNoRowKind += 1;
         continue;
@@ -2486,7 +2639,7 @@ async function computeOpenFreightTours(query) {
         continue;
       }
 
-      if (fleetScope === 'company') {
+      if (useBoardSource) {
         if (!boardEntry) {
           skippedNoRowKind += 1;
           continue;
@@ -2494,14 +2647,19 @@ async function computeOpenFreightTours(query) {
         rowKind = 'dispatch_board';
         liveBoardRows += 1;
         openReason =
-          'همان فهرست تابلو اعلام بار (dispatch_assignments؛ خودرو/راننده هنوز در نوبت نیست)';
+          'مسیر برگشت: فهرست تابلو اعلام بار (dispatch_assignments؛ خودرو/راننده هنوز در نوبت نیست)';
+      } else if (rowKindHint === 'archive_gps' && isArchiveOpenCandidate(row)) {
+        rowKind = 'archive_gps';
+        archiveRows += 1;
+        openReason =
+          'آخرین تور آرشیو اعلام‌بار برای این خودرو؛ تور زندهٔ باز ندارد و GPS هنوز بسته نشده';
       } else {
         const onLiveBoard = isOnTransportLiveBoard(status, row.assignment_finalized_at);
         if (onLiveBoard) {
           rowKind = 'live_board';
           liveBoardRows += 1;
           openReason =
-            'در پیگیری اعلام‌بار زنده (بدون اتمام تخصیص؛ وضعیت فارسی/انگلیسی)';
+            'تور جاری پیگیری اعلام‌بار زنده (بدون اتمام تخصیص؛ بر آرشیو مقدم است)';
         } else {
           skippedNoRowKind += 1;
           continue;
@@ -2526,17 +2684,18 @@ async function computeOpenFreightTours(query) {
 
       const markers = parseZoneMarkersJson(row.zone_markers_json);
       const zoneMarkerEvents = markers.map((m) => zoneMarkerFromRecord(m)).filter(Boolean);
+      const resolvedLoading = resolveAnnouncementLoading(row);
       const warehouseGps = buildWarehouseGpsFromMarkers(markers, row.tour_start, row.start_hub, {
         loadingPlace: row.origin_city,
         assignedAt: row.assigned_at || row.updated_at || row.created_at,
-        loadingStartedAt: row.loading_started_at,
-        loadingEndedAt: row.loading_ended_at,
+        loadingStartedAt: resolvedLoading.startedAt,
+        loadingEndedAt: resolvedLoading.endedAt,
       });
       const zoneVisits = buildZoneVisitList(markers);
 
-      const loadingStatus = row.loading_status || null;
-      const loadingStarted = row.loading_started_at;
-      const loadingEnded = row.loading_ended_at;
+      const loadingStatus = resolvedLoading.status;
+      const loadingStarted = resolvedLoading.startedAt;
+      const loadingEnded = resolvedLoading.endedAt;
       let hoursSinceLoadingEnd = null;
       let hoursInLoading = null;
       if (loadingEnded) {
@@ -2603,9 +2762,15 @@ async function computeOpenFreightTours(query) {
         assignmentFinalizedAt: row.assignment_finalized_at,
         assignmentFinalizedDisplay: toTehranDisplay(row.assignment_finalized_at),
         assignedAt:
-          boardEntry?.createdAt || row.assigned_at || row.updated_at || row.created_at,
+          (useBoardSource && boardEntry?.createdAt) ||
+          row.assigned_at ||
+          row.updated_at ||
+          row.created_at,
         assignedDisplay: toTehranDisplay(
-          boardEntry?.createdAt || row.assigned_at || row.updated_at || row.created_at
+          (useBoardSource && boardEntry?.createdAt) ||
+            row.assigned_at ||
+            row.updated_at ||
+            row.created_at
         ),
         gpsTour: hasGpsTour
           ? {
@@ -2846,17 +3011,19 @@ async function computeOpenFreightTours(query) {
       allItems: items,
       notes: [
         fleetScope === 'company'
-          ? 'جدول شرکتی: همان منبع تابلو اعلام بار (GET dispatch/board) — تعداد ردیف باید با تابلو (~۹۱) یکی باشد.'
-          : `جدول (${fleetScope}): پیگیری اعلام‌بار زنده (بدون اتمام تخصیص).`,
+          ? useBoardSource
+            ? 'مسیر برگشت: جدول شرکتی از تابلو اعلام بار.'
+            : 'جدول شرکتی: آخرین تور هر خودرو از پیگیری اعلام‌بار زنده؛ اگر زنده نبود از آرشیو اعلام‌بار. تور زنده بر آرشیو مقدم است.'
+          : `جدول (${fleetScope}): آخرین تور هر خودرو از پیگیری زنده، وگرنه آرشیو.`,
         fleetScope === 'company'
-          ? 'شرکتی: شامل وضعیت نهایی‌شده مانند تابلو؛ GPS/حصار فقط غنی‌سازی خواندنی است.'
-          : 'شخصی: فقط assignment_type شخصی روی تابلو زنده.',
+          ? 'شرکتی: اتمام تخصیص تور را از جدول حذف نمی‌کند؛ اگر GPS تور را نبسته باشد ردیف از آرشیو می‌ماند.'
+          : 'شخصی: فقط assignment_type شخصی؛ زنده بر آرشیو مقدم است.',
         'نویز حصار: فقط انبار شخصی (امین‌زاده) شب — ورود/خروج زیر ۳ دقیقه حذف می‌شود؛ شیفت شب ستاد دست نخورده.',
         'شروع تور از تخصیص زودتر نیست؛ اگر پایان بارگیری انبار باشد از آن هم زودتر نیست؛ حداکثر ۲ روز بعد از تخصیص. حصار/تور GPS قبل از این اعلام‌بار چسبانده نمی‌شود.',
         'ورود به محل بارگیری/خروج تور: اول از snapshot تور؛ اگر نبود از رویداد حصار King (بدون انتظار تایید مالی).',
         'حصار King: به‌صورت خودکار ۱۲‌تا ۱۲‌تا از King پر می‌شود (kingEventsAuto).',
         'مدت مصوب = ستون روزهای مورد انتظار همان ردیف شهر در مدیریت مسیرها (خواندن از دیتابیس، تطبیق دقیق نام شهر آخرین مقصد).',
-        'پاستوریزه: زرد فقط اگر بارگیری انبار تمام باشد و هنوز داخل مجموعه ستاد باشد. خروج کارخانه بعد توقف انبار شروع تور نیست؛ آخرین خروج ستاد به‌سمت جاده شروع است. بستنی: بارگیری انبار نادیده؛ شروع/پایان از GPS. مقصد دیده‌شده + ورود ستاد بعدی = برگشت تور.',
+        'پاستوریزه و بستنی: اگر پایان بارگیری انبار باشد جست‌وجوی حصار از همان تاریخ است؛ اگر مرحله‌ای هنوز در حال بارگیری باشد پایان حساب نمی‌شود. بستنی دو محله: دو پایان → دیرتر؛ فقط یک پایان → همان یکی. اگر پایان نباشد ورود/خروج محل بارگیری، بعد تاریخ تخصیص. مقصد دیده‌شده + ورود ستاد بعدی = برگشت تور.',
         'رویداد حصار: دالان جاده‌ای (نام چند شهر با خط تیره، مثل کرمان-جیرفت-بندرعباس) نشان داده نمی‌شود؛ فقط ورود/خروج مشتری و ستاد.',
         'ستون توقف حصار: ماندن ≥۳۰ دقیقه در حصار غیرستاد (دالان و مجموعه تهران حذف). تا ۴ کارت در یک نگاه؛ بقیه اسکرول افقی.',
         'کارت توقف بیش از حد: توقف جاری ≥۴ ساعت در حصار غیرستاد + GPS برون‌شهری. ستون توقف حصار همچنان از ۳۰ دقیقه به بالا نشان داده می‌شود.',

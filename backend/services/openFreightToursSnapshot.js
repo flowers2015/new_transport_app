@@ -15,7 +15,8 @@ function snapshotKey(query = {}) {
     .filter(Boolean)
     .sort()
     .join(',');
-  return `${fleet}|${lines}`;
+  const source = String(query.source || '').toLowerCase() === 'board' ? 'board' : 'live_archive';
+  return `${fleet}|${lines}|${source}`;
 }
 
 function getOpenToursSnapshot(query) {

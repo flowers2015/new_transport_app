@@ -909,7 +909,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
           className="text-right border rounded-lg p-3 bg-sky-50 hover:bg-sky-100 border-sky-200"
           title="کلیک: جزئیات — از منوی راهنما توضیحات کامل"
         >
-          <div className="text-xs text-sky-900">تابلو اعلام بار (همان تعداد تابلو)</div>
+          <div className="text-xs text-sky-900">تورهای باز (زنده و آرشیو)</div>
           <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.enRoute ?? 0, 0)}</div>
           {counts.physicallyEnRoute != null ? (
             <div className="text-[10px] text-sky-800 mt-0.5">
@@ -1413,7 +1413,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
               {dialog.type === 'en_route' && (
                 <>
                   <p className="text-xs text-slate-600 mb-2">
-                    تعداد کارت = همهٔ ردیف‌های تابلو پیگیری (با خودروی شرکتی تخصیص‌یافته). عدد
+                    تعداد کارت = آخرین تور هر خودرو از پیگیری زنده، وگرنه آرشیو اعلام‌بار. تور زنده بر آرشیو مقدم است. عدد
                     «حرکت واقعی» زیرمجموعه‌ای است که GPS نشان می‌دهد از ستاد/تعمیرگاه خارج شده.
                   </p>
                   {enRouteByLoading.map((s) => (

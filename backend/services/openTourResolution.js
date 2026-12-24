@@ -90,7 +90,7 @@ function hqReturnAfterExit(item) {
   ].filter((t) => Number.isFinite(t));
   const hqEnters = visits.filter((v) => {
     if (!/ورود|in/i.test(String(v.type || ''))) return false;
-    return isHqZoneName(v.zone);
+    return isTehranCampusZone(v.zone) || isHqZoneName(v.zone);
   });
   if (destTimes.length && hqEnters.some((v) => parseMs(v.iso || v.time) > Math.min(...destTimes) + 20 * 60 * 1000)) {
     return true;
@@ -201,7 +201,8 @@ function assessTourResolution(item) {
   if (
     hasLeftCampus(item) &&
     tourEndIso(item) &&
-    isHqZoneName(item.warehouseGps?.tourEnd?.zone || item.gpsTour?.endHub)
+    (isTehranCampusZone(item.warehouseGps?.tourEnd?.zone || item.gpsTour?.endHub) ||
+      isHqZoneName(item.warehouseGps?.tourEnd?.zone || item.gpsTour?.endHub))
   ) {
     reasons.push('پایان تور در ستاد (حصار)');
     return {
