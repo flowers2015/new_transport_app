@@ -144,6 +144,7 @@ const ActionIcon: React.FC<{ action: string }> = ({ action }) => {
           </svg>
         </div>
       );
+    case 'REMITTANCE_UPDATED':
     case 'LOADING_STARTED':
     case 'LOADING_ENDED':
     case 'LOADING_CANCELLED':

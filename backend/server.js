@@ -235,6 +235,7 @@ async function runStartupMigrations() {
     { name: 'warehouses', fn: require('./migrations/create_warehouses_table') },
     { name: 'user_warehouse_assignments', fn: require('./migrations/create_user_warehouse_assignments') },
     { name: 'warehouse_loading_columns', fn: require('./migrations/add_warehouse_loading_columns') },
+    { name: 'ice_cream_loading_stage2', fn: require('./migrations/add_ice_cream_loading_stage2') },
     { name: 'warehouse_keeper_role', fn: require('./migrations/add_warehouse_keeper_role') },
     { name: 'lis_remittance_receivers', fn: require('./migrations/create_lis_remittance_receivers') },
     { name: 'bale_category_load_baskets', fn: require('./migrations/create_bale_category_load_baskets') },

@@ -748,6 +748,9 @@ export interface FreightAnnouncement {
     loadingStatus?: "not_started" | "in_progress" | "completed" | null;
     loadingStartedAt?: string | null;
     loadingEndedAt?: string | null;
+    loadingStatus2?: "not_started" | "in_progress" | "completed" | null;
+    loadingStartedAt2?: string | null;
+    loadingEndedAt2?: string | null;
     cartonCountWarehouse?: number | null;
     weightKg?: number | null;
     /** شماره سکو — ثبت LIS انباردار پاستوریزه */

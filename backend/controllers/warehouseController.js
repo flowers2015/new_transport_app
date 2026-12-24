@@ -9,6 +9,9 @@ const {
   canReset,
   isWarehouseKeeperRole,
   linesMatch,
+  isDoubleIceCreamLoading,
+  keeperPlaceIndexes,
+  parseOriginPlaces,
 } = require('../utils/warehouseLoading');
 
 let usersColCache = null;
@@ -105,6 +108,17 @@ function isDairyWarehouseLine(lineType) {
   );
 }
 
+function isIceCreamWarehouseLine(lineType) {
+  const v = String(lineType || '').trim();
+  return (
+    v === 'Basteni' ||
+    v === 'بستنی' ||
+    v === 'IceCream' ||
+    linesMatch(v, 'بستنی') ||
+    linesMatch(v, 'Basteni')
+  );
+}
+
 function loadingMetaSuffix(ann) {
   if (!ann) return '';
   const bits = [];
@@ -152,6 +166,22 @@ async function assertDairyKeeper(req) {
   return { userId };
 }
 
+async function assertRemittanceKeeper(req) {
+  if (!isWarehouseKeeperRole(req.user && req.user.role)) {
+    return { error: { status: 403, message: 'فقط انباردار مجاز به فهرست حواله‌گیر است' } };
+  }
+  const userId = req.user.userId || req.user.id;
+  const warehouses = await loadMyActiveWarehouses(userId);
+  if (
+    !warehouses.some(
+      (w) => isDairyWarehouseLine(w.line_type) || isIceCreamWarehouseLine(w.line_type)
+    )
+  ) {
+    return { error: { status: 403, message: 'فقط انباردار پاستوریزه یا بستنی مجاز است' } };
+  }
+  return { userId };
+}
+
 async function loadAnnouncement(id) {
   const result = await pool.query('SELECT * FROM freight_announcements WHERE id = $1', [id]);
   return result.rows[0] || null;
@@ -182,7 +212,57 @@ async function assertKeeperCanAccessAnnouncement(req, announcementId) {
   if (!warehouse) {
     return { error: { status: 403, message: 'این اعلام بار مربوط به انبار شما نیست' } };
   }
-  return { userId, announcement, warehouse };
+  const owned = keeperPlaceIndexes(warehouses, announcement);
+  const requested = Number(req.body && (req.body.placeIndex || req.body.slot));
+  let slot = 1;
+  if (isDoubleIceCreamLoading(announcement)) {
+    if (requested === 1 || requested === 2) {
+      if (!owned.includes(requested)) {
+        return { error: { status: 403, message: 'این محل بارگیری مربوط به انبار شما نیست' } };
+      }
+      slot = requested;
+    } else if (owned.length === 1) {
+      slot = owned[0];
+    } else if (owned.length > 1) {
+      return { error: { status: 400, message: 'محل بارگیری را مشخص کنید' } };
+    } else {
+      return { error: { status: 403, message: 'این اعلام بار مربوط به انبار شما نیست' } };
+    }
+  }
+  const places = parseOriginPlaces(announcement.origin_city, announcement.loading_type);
+  const placeLabel = places[slot - 1] || announcement.origin_city || '';
+  return { userId, announcement, warehouse, slot, placeLabel };
+}
+
+function slotCols(slot) {
+  if (slot === 2) {
+    return {
+      status: 'loading_status_2',
+      startedAt: 'loading_started_at_2',
+      endedAt: 'loading_ended_at_2',
+      startedBy: 'loading_started_by_2',
+      endedBy: 'loading_ended_by_2',
+    };
+  }
+  return {
+    status: 'loading_status',
+    startedAt: 'loading_started_at',
+    endedAt: 'loading_ended_at',
+    startedBy: 'loading_started_by',
+    endedBy: 'loading_ended_by',
+  };
+}
+
+function slotStartedAt(ann, slot) {
+  return slot === 2 ? ann.loading_started_at_2 : ann.loading_started_at;
+}
+
+function slotEndedAt(ann, slot) {
+  return slot === 2 ? ann.loading_ended_at_2 : ann.loading_ended_at;
+}
+
+function placeHistoryBit(placeLabel, double) {
+  return double && placeLabel ? ` (${placeLabel})` : '';
 }
 
 async function writeHistory(req, announcement, action, description, extraChanges) {
@@ -363,27 +443,29 @@ async function startLoading(req, res) {
   try {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
-    const { announcement, userId } = access;
-    if (!canStart(announcement)) {
+    const { announcement, userId, slot, placeLabel } = access;
+    if (!canStart(announcement, slot)) {
       return deny(res, 400, 'شروع بارگیری برای این اعلام بار مجاز نیست');
     }
+    const cols = slotCols(slot);
     await pool.query(
       `UPDATE freight_announcements
-       SET loading_status = 'in_progress', loading_started_at = NOW(), loading_started_by = $2,
-           loading_ended_at = NULL, loading_ended_by = NULL
+       SET ${cols.status} = 'in_progress', ${cols.startedAt} = NOW(), ${cols.startedBy} = $2,
+           ${cols.endedAt} = NULL, ${cols.endedBy} = NULL
        WHERE id = $1`,
       [announcement.id, userId]
     );
     const startedAt = new Date();
     const startLabel = formatTehran(startedAt);
     const actor = await getKeeperActor(userId);
+    const placeBit = placeHistoryBit(placeLabel, isDoubleIceCreamLoading(announcement));
     await writeHistory(
       req,
       announcement,
       'LOADING_STARTED',
-      `شروع بارگیری توسط ${actor.historyName} — شروع ${startLabel}${loadingMetaSuffix(announcement)}`,
+      `شروع بارگیری${placeBit} توسط ${actor.historyName} — شروع ${startLabel}${loadingMetaSuffix(announcement)}`,
       {
-        'وضعیت بارگیری': { old: loadingStatusFa(announcement.loading_status), new: 'در حال بارگیری' },
+        'وضعیت بارگیری': { old: loadingStatusFa(slot === 2 ? announcement.loading_status_2 : announcement.loading_status), new: 'در حال بارگیری' },
         'زمان شروع بارگیری': { old: '-', new: startLabel },
         ...loadingMetaFieldChanges(announcement),
       }
@@ -399,27 +481,30 @@ async function endLoading(req, res) {
   try {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
-    const { announcement, userId } = access;
-    if (!canEnd(announcement)) {
+    const { announcement, userId, slot, placeLabel } = access;
+    if (!canEnd(announcement, slot)) {
       return deny(res, 400, 'پایان بارگیری فقط در حالت در حال بارگیری مجاز است');
     }
     const endedAt = new Date();
+    const cols = slotCols(slot);
     await pool.query(
       `UPDATE freight_announcements
-       SET loading_status = 'completed', loading_ended_at = NOW(), loading_ended_by = $2
+       SET ${cols.status} = 'completed', ${cols.endedAt} = NOW(), ${cols.endedBy} = $2
        WHERE id = $1`,
       [announcement.id, userId]
     );
     const actor = await getKeeperActor(userId);
-    const startLabel = announcement.loading_started_at ? formatTehran(announcement.loading_started_at) : '';
+    const startedAt = slotStartedAt(announcement, slot);
+    const startLabel = startedAt ? formatTehran(startedAt) : '';
     const endLabel = formatTehran(endedAt);
-    const dur = loadingDurationFa(announcement.loading_started_at, endedAt);
+    const dur = loadingDurationFa(startedAt, endedAt);
+    const placeBit = placeHistoryBit(placeLabel, isDoubleIceCreamLoading(announcement));
     const extra = dur ? ` — مدت ${dur}` : '';
     await writeHistory(
       req,
       announcement,
       'LOADING_ENDED',
-      `پایان بارگیری توسط ${actor.historyName} — اتمام ${endLabel}${extra}${loadingMetaSuffix(announcement)}`,
+      `پایان بارگیری${placeBit} توسط ${actor.historyName} — اتمام ${endLabel}${extra}${loadingMetaSuffix(announcement)}`,
       {
         'وضعیت بارگیری': { old: 'در حال بارگیری', new: 'تمام‌شده' },
         'زمان شروع بارگیری': { old: '-', new: startLabel || '-' },
@@ -438,24 +523,27 @@ async function cancelLoading(req, res) {
   try {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
-    const { announcement } = access;
-    if (!canCancelStart(announcement)) {
+    const { announcement, slot, placeLabel } = access;
+    if (!canCancelStart(announcement, slot)) {
       return deny(res, 400, 'لغو شروع فقط در حالت در حال بارگیری مجاز است');
     }
+    const cols = slotCols(slot);
     await pool.query(
       `UPDATE freight_announcements
-       SET loading_status = NULL, loading_started_at = NULL, loading_started_by = NULL,
-           loading_ended_at = NULL, loading_ended_by = NULL
+       SET ${cols.status} = NULL, ${cols.startedAt} = NULL, ${cols.startedBy} = NULL,
+           ${cols.endedAt} = NULL, ${cols.endedBy} = NULL
        WHERE id = $1`,
       [announcement.id]
     );
     const actor = await getKeeperActor(access.userId);
-    const startLabel = announcement.loading_started_at ? formatTehran(announcement.loading_started_at) : '';
+    const startedAt = slotStartedAt(announcement, slot);
+    const startLabel = startedAt ? formatTehran(startedAt) : '';
+    const placeBit = placeHistoryBit(placeLabel, isDoubleIceCreamLoading(announcement));
     await writeHistory(
       req,
       announcement,
       'LOADING_CANCELLED',
-      `لغو شروع بارگیری توسط ${actor.historyName}${startLabel ? ' — شروع قبلی ' + startLabel : ''}`,
+      `لغو شروع بارگیری${placeBit} توسط ${actor.historyName}${startLabel ? ' — شروع قبلی ' + startLabel : ''}`,
       {
         'وضعیت بارگیری': { old: 'در حال بارگیری', new: 'شروع‌نشده' },
         'زمان شروع بارگیری': { old: startLabel || '-', new: 'لغو شد' },
@@ -472,28 +560,32 @@ async function reopenLoading(req, res) {
   try {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
-    const { announcement } = access;
-    if (!canReopen(announcement)) {
+    const { announcement, slot, placeLabel } = access;
+    if (!canReopen(announcement, slot)) {
       return deny(res, 400, 'برگشت فقط بعد از اتمام بارگیری مجاز است');
     }
+    const cols = slotCols(slot);
     await pool.query(
       `UPDATE freight_announcements
-       SET loading_status = 'in_progress', loading_ended_at = NULL, loading_ended_by = NULL
+       SET ${cols.status} = 'in_progress', ${cols.endedAt} = NULL, ${cols.endedBy} = NULL
        WHERE id = $1`,
       [announcement.id]
     );
     const actor = await getKeeperActor(access.userId);
-    const startLabel = announcement.loading_started_at ? formatTehran(announcement.loading_started_at) : '';
+    const startedAt = slotStartedAt(announcement, slot);
+    const endedAt = slotEndedAt(announcement, slot);
+    const startLabel = startedAt ? formatTehran(startedAt) : '';
+    const placeBit = placeHistoryBit(placeLabel, isDoubleIceCreamLoading(announcement));
     await writeHistory(
       req,
       announcement,
       'LOADING_REOPENED',
-      `برگشت از اتمام به در حال بارگیری توسط ${actor.historyName}${startLabel ? ' — شروع ' + startLabel : ''}`,
+      `برگشت از اتمام به در حال بارگیری${placeBit} توسط ${actor.historyName}${startLabel ? ' — شروع ' + startLabel : ''}`,
       {
         'وضعیت بارگیری': { old: 'تمام‌شده', new: 'در حال بارگیری' },
         'زمان شروع بارگیری': { old: startLabel || '-', new: startLabel || '-' },
         'زمان اتمام بارگیری': {
-          old: announcement.loading_ended_at ? formatTehran(announcement.loading_ended_at) : '-',
+          old: endedAt ? formatTehran(endedAt) : '-',
           new: 'لغو شد',
         },
       }
@@ -509,27 +601,31 @@ async function resetLoading(req, res) {
   try {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
-    const { announcement } = access;
-    if (!canReset(announcement)) {
+    const { announcement, slot, placeLabel } = access;
+    if (!canReset(announcement, slot)) {
       return deny(res, 400, 'ریست بارگیری برای این وضعیت مجاز نیست');
     }
+    const cols = slotCols(slot);
     await pool.query(
       `UPDATE freight_announcements
-       SET loading_status = NULL, loading_started_at = NULL, loading_started_by = NULL,
-           loading_ended_at = NULL, loading_ended_by = NULL
+       SET ${cols.status} = NULL, ${cols.startedAt} = NULL, ${cols.startedBy} = NULL,
+           ${cols.endedAt} = NULL, ${cols.endedBy} = NULL
        WHERE id = $1`,
       [announcement.id]
     );
     const actor = await getKeeperActor(access.userId);
-    const startLabel = announcement.loading_started_at ? formatTehran(announcement.loading_started_at) : '';
-    const endLabel = announcement.loading_ended_at ? formatTehran(announcement.loading_ended_at) : '';
+    const startedAt = slotStartedAt(announcement, slot);
+    const endedAt = slotEndedAt(announcement, slot);
+    const startLabel = startedAt ? formatTehran(startedAt) : '';
+    const endLabel = endedAt ? formatTehran(endedAt) : '';
+    const placeBit = placeHistoryBit(placeLabel, isDoubleIceCreamLoading(announcement));
     await writeHistory(
       req,
       announcement,
       'LOADING_RESET',
-      `ریست کامل بارگیری توسط ${actor.historyName}`,
+      `ریست کامل بارگیری${placeBit} توسط ${actor.historyName}`,
       {
-        'وضعیت بارگیری': { old: loadingStatusFa(announcement.loading_status), new: 'شروع‌نشده' },
+        'وضعیت بارگیری': { old: loadingStatusFa(slot === 2 ? announcement.loading_status_2 : announcement.loading_status), new: 'شروع‌نشده' },
         'زمان شروع بارگیری': { old: startLabel || '-', new: 'پاک شد' },
         'زمان اتمام بارگیری': { old: endLabel || '-', new: 'پاک شد' },
       }
@@ -576,7 +672,7 @@ async function getWarehouseAnnouncements(req, res) {
 
 async function listLisReceivers(req, res) {
   try {
-    const access = await assertDairyKeeper(req);
+    const access = await assertRemittanceKeeper(req);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const result = await pool.query(
       `SELECT * FROM lis_remittance_receivers
@@ -592,7 +688,7 @@ async function listLisReceivers(req, res) {
 
 async function createLisReceiver(req, res) {
   try {
-    const access = await assertDairyKeeper(req);
+    const access = await assertRemittanceKeeper(req);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const employeeId = String(req.body?.employeeId || req.body?.employee_id || '').trim();
     const fullName = String(req.body?.fullName || req.body?.full_name || '').trim();
@@ -619,7 +715,7 @@ async function createLisReceiver(req, res) {
 
 async function updateLisReceiver(req, res) {
   try {
-    const access = await assertDairyKeeper(req);
+    const access = await assertRemittanceKeeper(req);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const { id } = req.params;
     const employeeId = String(req.body?.employeeId || req.body?.employee_id || '').trim();
@@ -649,7 +745,7 @@ async function updateLisReceiver(req, res) {
 
 async function deleteLisReceiver(req, res) {
   try {
-    const access = await assertDairyKeeper(req);
+    const access = await assertRemittanceKeeper(req);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const { id } = req.params;
     const result = await pool.query(

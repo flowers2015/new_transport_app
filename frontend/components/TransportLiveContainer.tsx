@@ -273,6 +273,9 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
                         loadingStatus: a.loading_status || a.loadingStatus || null,
                         loadingStartedAt: a.loading_started_at || a.loadingStartedAt || null,
                         loadingEndedAt: a.loading_ended_at || a.loadingEndedAt || null,
+                        loadingStatus2: a.loading_status_2 || a.loadingStatus2 || null,
+                        loadingStartedAt2: a.loading_started_at_2 || a.loadingStartedAt2 || null,
+                        loadingEndedAt2: a.loading_ended_at_2 || a.loadingEndedAt2 || null,
                         dockNumber:
                             a.dock_number != null
                                 ? Number(a.dock_number)

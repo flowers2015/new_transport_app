@@ -44,6 +44,7 @@ const {
   allLineTypeSqlValues,
   formatFreightLineTypeFa,
   isDairyLineTypeValue,
+  isIceCreamLineType,
   isDairyOrAmbientLineType,
   isPlannerFullEditStatus,
   resolveAssignmentQueueFromLineType,
@@ -2362,10 +2363,176 @@ async function updateFreightAnnouncement(req, res) {
       const oldRecord = oldRecordQuery.rows[0];
       const role = req.user?.role;
       const lisCodeOnlyRequested = req.body?.lisCodeOnly === true;
+      const remittanceOnlyRequested = req.body?.remittanceOnly === true;
       const isPlannerOrSales =
         isPlanningEmployeeRole(role) || isSalesExpertRole(role);
       const isKeeper = isWarehouseKeeperRole(role);
       const isDairyAnnouncement = isDairyLineTypeValue(lineType || oldRecord.line_type);
+      const isIceCreamAnnouncement = isIceCreamLineType(oldRecord.line_type);
+
+      // مسیر باریک بستنی: فقط سکو / حواله‌گیر / ارجاع به بارچین — بدون کد LIS و بدون اجبار فیلد
+      if (remittanceOnlyRequested) {
+        if (!isKeeper) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({
+            message: 'ثبت حواله بستنی فقط برای انباردار مجاز است.',
+          });
+        }
+        if (!isIceCreamAnnouncement) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({
+            message: 'ثبت حواله بدون کد LIS فقط برای لاین بستنی مجاز است.',
+          });
+        }
+        const owns = await keeperOwnsAnnouncement(userId, oldRecord);
+        if (!owns) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({
+            message: 'این اعلام بار مربوط به انبار شما نیست.',
+          });
+        }
+        if (
+          isAssignmentFinalizedRecord(oldRecord) ||
+          !isDairyLisOnlyWindowStatus(oldRecord.status)
+        ) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({
+            message: 'در این وضعیت امکان ثبت یا ویرایش حواله وجود ندارد.',
+          });
+        }
+
+        const dockRaw = req.body?.dockNumber ?? req.body?.dock_number;
+        const dockStr = String(dockRaw == null ? '' : dockRaw).trim();
+        let dockNumber = null;
+        if (dockStr) {
+          if (!/^\d+$/.test(dockStr)) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ message: 'شماره سکو باید فقط عدد باشد.' });
+          }
+          dockNumber = Number(dockStr);
+          if (!Number.isInteger(dockNumber) || dockNumber < 1) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ message: 'شماره سکو باید فقط عدد باشد.' });
+          }
+        }
+
+        const receiverId = String(
+          req.body?.remittanceReceiverId || req.body?.remittance_receiver_id || ''
+        ).trim();
+        const receiverNameRaw = String(
+          req.body?.remittanceReceiverName || req.body?.remittance_receiver_name || ''
+        ).trim();
+        if (!receiverId && receiverNameRaw) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            message: 'حواله‌گیر را فقط از فهرست تعریف‌شده انتخاب کنید. ورود دستی مجاز نیست.',
+          });
+        }
+        let receiverName = null;
+        if (receiverId) {
+          const receiverRes = await client.query(
+            `SELECT id, full_name FROM lis_remittance_receivers
+             WHERE id = $1 AND is_active = TRUE`,
+            [receiverId]
+          );
+          if (!receiverRes.rowCount) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({
+              message: 'حواله‌گیر نامعتبر است. فقط از فهرست تعریف‌شده انتخاب کنید.',
+            });
+          }
+          receiverName = receiverRes.rows[0].full_name;
+        }
+
+        const referredRaw =
+          req.body?.remittanceReferredToPicker ?? req.body?.remittance_referred_to_picker;
+        const referred = referredRaw === true || referredRaw === 'true' || referredRaw === 1;
+        await client.query(
+          `UPDATE freight_announcements
+           SET dock_number = $2,
+               remittance_receiver_id = $3,
+               remittance_receiver_name = $4,
+               remittance_referred_to_picker = $5,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [id, dockNumber, receiverId || null, receiverName, referred]
+        );
+
+        try {
+          let remittanceUserName =
+            req.user?.username ||
+            req.user?.name ||
+            req.user?.fullName ||
+            'کاربر';
+          let remittanceDescription = 'ثبت حواله بستنی';
+          try {
+            const { getKeeperActor } = require('./warehouseController');
+            const actor = await getKeeperActor(userId);
+            remittanceUserName = actor.historyName || remittanceUserName;
+            remittanceDescription = `ثبت حواله توسط ${remittanceUserName}`;
+          } catch (actorErr) {
+            remittanceDescription = 'ثبت حواله توسط انباردار';
+            console.warn('⚠️ [updateFreightAnnouncement] keeper actor lookup skipped:', actorErr?.message);
+          }
+          if (receiverName) remittanceDescription += ` — حواله‌گیر ${receiverName}`;
+          if (dockNumber) remittanceDescription += ` — سکو ${dockNumber}`;
+          if (referred) remittanceDescription += ' — حواله به بارچین ارجاع شده';
+          await logFreightHistory({
+            announcementId: id,
+            userId,
+            userName: remittanceUserName,
+            action: 'REMITTANCE_UPDATED',
+            newStatus: oldRecord.status,
+            description: remittanceDescription,
+            ipAddress: req.ip,
+            client,
+          });
+        } catch (histErr) {
+          console.warn('⚠️ [updateFreightAnnouncement] remittance history log skipped:', histErr?.message);
+        }
+
+        await client.query('COMMIT');
+
+        const destRows = await pool.query(
+          `SELECT * FROM freight_destinations
+           WHERE freight_announcement_id = $1
+           ORDER BY COALESCE(sort_order, 999999) ASC, created_at ASC`,
+          [id]
+        );
+        const { rows } = await pool.query(
+          'SELECT * FROM freight_announcements WHERE id = $1',
+          [id]
+        );
+        const updated = rows[0];
+        if (updated?.loading_date) {
+          updated.loading_date = normalizeJalaliDate(updated.loading_date);
+        }
+        if (updated?.delivery_date) {
+          updated.delivery_date = normalizeJalaliDate(updated.delivery_date);
+        }
+        updated.destinations = destRows.rows;
+
+        try {
+          const realtimeService = require('../services/realtimeService');
+          realtimeService.notifyAnnouncementUpdate(
+            id,
+            'updated',
+            {
+              status: updated.status,
+              lineType: updated.line_type,
+              destinations: mapDestRowsForRealtime(destRows.rows),
+            },
+            userId
+          );
+        } catch (realtimeError) {
+          console.error(
+            '❌ [updateFreightAnnouncement] remittance realtime notification error:',
+            realtimeError
+          );
+        }
+
+        return res.json(updated);
+      }
 
       // مسیر باریک: فقط به‌روزرسانی کد LIS مقاصد (پاستوریزه، بعد از ارجاع تا قبل اتمام تخصیص)
       if (lisCodeOnlyRequested) {
@@ -2567,7 +2734,9 @@ async function updateFreightAnnouncement(req, res) {
       if (isKeeper) {
         await client.query('ROLLBACK');
         return res.status(403).json({
-          message: 'انباردار فقط مجاز به ثبت کد LIS است.',
+          message: isIceCreamAnnouncement
+            ? 'انباردار فقط مجاز به ثبت حواله است.'
+            : 'انباردار فقط مجاز به ثبت کد LIS است.',
         });
       }
 

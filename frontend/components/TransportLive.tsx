@@ -97,6 +97,13 @@ import {
     type SortDirection,
 } from '../utils/transportLiveFilters';
 import { isShahrLabaniatOrigin } from '../utils/transportLiveSummary';
+import {
+    displayLoadingStatus,
+    isDoubleIceCreamLoading,
+    isIceCreamAnnouncement,
+    parseOriginPlaces,
+    warehouseMatchesPlace,
+} from '../utils/warehouseLoadingPlaces';
 import { getApiUrl } from '../utils/apiConfig';
 import {
     buildExcelFileName,
@@ -124,6 +131,7 @@ const BaleReportDialog = React.lazy(() => import('./BaleReportDialog'));
 const DairyRouteArrangementDialog = React.lazy(() => import('./DairyRouteArrangementDialog'));
 const TransportLiveSummaryDialog = React.lazy(() => import('./TransportLiveSummaryDialog'));
 const WarehouseLisCodeDialog = React.lazy(() => import('./WarehouseLisCodeDialog'));
+const WarehouseIceCreamRemittanceDialog = React.lazy(() => import('./WarehouseIceCreamRemittanceDialog'));
 const RemittanceReceiverManageDialog = React.lazy(() => import('./RemittanceReceiverManageDialog'));
 
 const ReannounceBadge: React.FC = () => (
@@ -679,7 +687,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
     }, [isWarehouseKeeper]);
     const [timerTick, setTimerTick] = useState(0);
     // Timer tick every second for in-progress loading
-    const hasInProgress = announcements.some(a => a.loadingStatus === 'in_progress');
+    const hasInProgress = announcements.some(a => a.loadingStatus === 'in_progress' || a.loadingStatus2 === 'in_progress');
     useEffect(() => {
         if (!hasInProgress) return;
         const iv = setInterval(() => setTimerTick(t => t + 1), 1000);
@@ -702,6 +710,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         };
         const annLineEn = lineTypeMap[ann.lineType] || lineTypeMap[String(ann.lineType)] || ann.lineType;
         const origin = warehouseCityKey(ann.originCity);
+        const places = parseOriginPlaces(ann.originCity, ann.loadingType);
         return myWarehouses.some((wh) => {
             const lineOk = warehouseCityKey(wh.line_type) === warehouseCityKey(String(annLineEn))
                 || String(wh.line_type) === String(ann.lineType)
@@ -709,13 +718,14 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             if (!lineOk) return false;
             const whCity = warehouseCityKey(wh.city);
             const whName = warehouseCityKey(wh.name);
-            if (!origin) return false;
+            if (!origin && !places.length) return false;
             if (
                 isShahrLabaniatOrigin(ann.originCity) &&
                 (isShahrLabaniatOrigin(wh.city) || isShahrLabaniatOrigin(wh.name))
             ) {
                 return true;
             }
+            if (places.some((p) => warehouseMatchesPlace(wh, p))) return true;
             return origin === whCity || origin === whName
                 || (whCity && origin.includes(whCity))
                 || (whName && origin.includes(whName))
@@ -758,10 +768,52 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         return lisWindow.has(ann.status as any) || lisWindow.has(String(ann.status));
     }, [isWarehouseKeeper, canLoadAnnouncement]);
 
+    const canEditIceCreamRemittance = useCallback((ann: FreightAnnouncement): boolean => {
+        if (!isWarehouseKeeper || !canLoadAnnouncement(ann)) return false;
+        const line = String(ann.lineType || '');
+        if (
+            ann.lineType !== FreightLineType.IceCream &&
+            line !== 'IceCream' &&
+            line !== 'Basteni' &&
+            line !== 'بستنی'
+        ) {
+            return false;
+        }
+        if (ann.assignmentFinalizedAt) return false;
+        const locked = new Set([
+            FreightAnnouncementStatus.Finalized,
+            FreightAnnouncementStatus.InTransit,
+            FreightAnnouncementStatus.Cancelled,
+            'Finalized',
+            'InTransit',
+            'Cancelled',
+            'نهایی شده',
+            'در حال حمل',
+            'لغو شده',
+        ]);
+        if (locked.has(ann.status as any) || locked.has(String(ann.status))) return false;
+        const remittanceWindow = new Set([
+            FreightAnnouncementStatus.PendingManagerApproval,
+            FreightAnnouncementStatus.PendingPersonalAssignment,
+            FreightAnnouncementStatus.PendingCompanyAssignment,
+            FreightAnnouncementStatus.Assigned,
+            'PendingManagerApproval',
+            'PendingPersonalAssignment',
+            'PendingCompanyAssignment',
+            'Assigned',
+            'در انتظار تایید مدیر',
+            'در انتظار تخصیص (شخصی)',
+            'در انتظار تخصیص (شرکت)',
+            'تخصیص یافته',
+        ]);
+        return remittanceWindow.has(ann.status as any) || remittanceWindow.has(String(ann.status));
+    }, [isWarehouseKeeper, canLoadAnnouncement]);
+
     const [lisDialogAnn, setLisDialogAnn] = useState<FreightAnnouncement | null>(null);
+    const [iceCreamRemittanceAnn, setIceCreamRemittanceAnn] = useState<FreightAnnouncement | null>(null);
     const [receiverManageOpen, setReceiverManageOpen] = useState(false);
 
-    const handleStartLoading = useCallback(async (ann: FreightAnnouncement) => {
+    const handleStartLoading = useCallback(async (ann: FreightAnnouncement, placeIndex?: number) => {
         if (!window.confirm('بارگیری این اعلام بار شروع شود؟')) return;
         setLoadingAnnId(ann.id);
         try {
@@ -769,7 +821,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             const r = await fetch(getApiUrl('warehouses/' + ann.id + '/start-loading'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tk },
-                body: JSON.stringify({}),
+                body: JSON.stringify(placeIndex ? { placeIndex } : {}),
             });
             if (!r.ok) { const e = await r.json().catch(()=>({})); alert(e.message || 'خطا'); return; }
             onRefresh && onRefresh();
@@ -777,7 +829,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         finally { setLoadingAnnId(null); }
     }, [onRefresh]);
 
-    const handleEndLoading = useCallback(async (ann: FreightAnnouncement) => {
+    const handleEndLoading = useCallback(async (ann: FreightAnnouncement, placeIndex?: number) => {
         if (!window.confirm('بارگیری این اعلام بار تمام شود؟')) return;
         setLoadingAnnId(ann.id);
         try {
@@ -785,7 +837,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             const r = await fetch(getApiUrl('warehouses/' + ann.id + '/end-loading'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tk },
-                body: JSON.stringify({}),
+                body: JSON.stringify(placeIndex ? { placeIndex } : {}),
             });
             if (!r.ok) { const e = await r.json().catch(()=>({})); alert(e.message || 'خطا'); return; }
             window.dispatchEvent(new CustomEvent('announcements-updated'));
@@ -794,7 +846,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         finally { setLoadingAnnId(null); }
     }, [onRefresh]);
 
-    const postLoadingAction = useCallback(async (ann: FreightAnnouncement, path: string, confirmText: string) => {
+    const postLoadingAction = useCallback(async (ann: FreightAnnouncement, path: string, confirmText: string, placeIndex?: number) => {
         if (!window.confirm(confirmText)) return;
         setLoadingAnnId(ann.id);
         try {
@@ -802,7 +854,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             const r = await fetch(getApiUrl('warehouses/' + ann.id + '/' + path), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tk },
-                body: JSON.stringify({}),
+                body: JSON.stringify(placeIndex ? { placeIndex } : {}),
             });
             if (!r.ok) { const e = await r.json().catch(()=>({})); alert(e.message || 'خطا'); return; }
             window.dispatchEvent(new CustomEvent('announcements-updated'));
@@ -845,19 +897,121 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         );
     };
 
+    const renderIceCreamRemittanceButton = (ann: FreightAnnouncement) => {
+        if (!canEditIceCreamRemittance(ann)) return null;
+        return (
+            <button
+                type="button"
+                onClick={() => setIceCreamRemittanceAnn(ann)}
+                className="w-full px-2 py-1 rounded-md text-[11px] font-medium bg-teal-600 text-white hover:bg-teal-700"
+                title="ثبت سکو، حواله‌گیر و ارجاع به بارچین"
+            >
+                حواله
+            </button>
+        );
+    };
+
     const renderWarehouseOps = (ann: FreightAnnouncement) => {
         const lisBtn = renderWarehouseLisButton(ann);
+        const remittanceBtn = renderIceCreamRemittanceButton(ann);
         const loading = renderWarehouseLoadingActions(ann);
-        if (!lisBtn && !loading) return null;
+        if (!lisBtn && !remittanceBtn && !loading) return null;
         return (
             <div className="flex flex-col items-stretch gap-1 min-w-[7.5rem]">
                 {lisBtn}
+                {remittanceBtn}
                 {loading}
             </div>
         );
     };
 
+    const keeperOwnsPlace = (ann: FreightAnnouncement, place: string) =>
+        myWarehouses.some((wh) => warehouseMatchesPlace(wh, place));
+
+    const renderSlotLoadingActions = (
+        ann: FreightAnnouncement,
+        slot: 1 | 2,
+        placeLabel: string,
+        canOperate: boolean
+    ) => {
+        const status = slot === 2 ? ann.loadingStatus2 : ann.loadingStatus;
+        const startedAt = slot === 2 ? ann.loadingStartedAt2 : ann.loadingStartedAt;
+        const endedAt = slot === 2 ? ann.loadingEndedAt2 : ann.loadingEndedAt;
+        const busy = loadingAnnId === ann.id;
+        const solid = 'w-full px-2 py-1 rounded-md text-[11px] font-medium text-white';
+        const ghost = 'w-full px-2 py-1 rounded-md text-[11px] font-medium border';
+        const title = placeLabel ? (
+            <span className="text-[10px] text-slate-500 leading-tight">{placeLabel}</span>
+        ) : null;
+        if (!canOperate) {
+            const label =
+                status === 'completed' ? 'اتمام' : status === 'in_progress' ? 'در حال بارگیری' : 'شروع‌نشده';
+            return (
+                <div className="flex flex-col items-stretch gap-0.5 min-w-[7.5rem] opacity-70">
+                    {title}
+                    <span className="text-[11px] text-slate-500">{label}</span>
+                </div>
+            );
+        }
+        if (!hasDriverAndVehicleAssigned(ann) && getAssignedDriverDisplayName(ann, drivers, personalDrivers) === '-' && status !== 'in_progress' && status !== 'completed') {
+            return title;
+        }
+        if (status === 'in_progress') {
+            const elapsed = formatLoadingElapsed(startedAt);
+            const clock = formatLoadingClock(startedAt);
+            return (
+                <div className="flex flex-col items-stretch gap-1 min-w-[7.5rem]">
+                    {title}
+                    <span className="text-[11px] text-slate-600 bg-slate-100 px-2 py-1 rounded font-mono">
+                        {elapsed}{clock ? ` (${clock})` : ''}
+                    </span>
+                    <button disabled={busy} onClick={() => handleEndLoading(ann, slot)} className={`${solid} ${busy ? 'bg-emerald-300' : 'bg-green-600 hover:bg-green-700'}`}>{busy ? '...' : 'پایان بارگیری'}</button>
+                    <button disabled={busy} onClick={() => postLoadingAction(ann, 'cancel-loading', 'شروع بارگیری لغو شود؟ زمان شروع پاک می‌شود.', slot)} className={`${ghost} border-slate-300 text-slate-700 hover:bg-slate-50`}>لغو شروع</button>
+                </div>
+            );
+        }
+        if (status === 'completed') {
+            const dur = formatLoadingElapsed(startedAt, endedAt);
+            return (
+                <div className="flex flex-col items-stretch gap-1 min-w-[7.5rem]">
+                    {title}
+                    <span className="text-green-700 text-[11px] font-medium">اتمام{dur ? ` (${dur})` : ''}</span>
+                    <button disabled={busy} onClick={() => postLoadingAction(ann, 'reopen-loading', 'از اتمام برگردیم به در حال بارگیری؟', slot)} className={`${ghost} border-amber-400 text-amber-800 bg-amber-50 hover:bg-amber-100`}>برگشت از اتمام</button>
+                    <button disabled={busy} onClick={() => postLoadingAction(ann, 'reset-loading', 'ریست کامل بارگیری انجام شود؟ شروع و پایان پاک می‌شود.', slot)} className={`${ghost} border-red-300 text-red-700 hover:bg-red-50`}>ریست بارگیری</button>
+                </div>
+            );
+        }
+        return (
+            <div className="flex flex-col items-stretch gap-1 min-w-[7.5rem]">
+                {title}
+                <button disabled={busy} onClick={() => handleStartLoading(ann, slot)} className={`${solid} ${busy ? 'bg-amber-300' : 'bg-red-500 hover:bg-red-600'}`}>{busy ? '...' : 'شروع بارگیری'}</button>
+            </div>
+        );
+    };
+
     const renderWarehouseLoadingActions = (ann: FreightAnnouncement) => {
+        if (!isWarehouseKeeper) return null;
+        if (isIceCreamAnnouncement(ann) && isDoubleIceCreamLoading(ann)) {
+            const places = parseOriginPlaces(ann.originCity, ann.loadingType);
+            return (
+                <div className="flex flex-col gap-2 min-w-[7.5rem]">
+                    {places.map((place, idx) => (
+                        <div key={`${ann.id}-${place}-${idx}`}>
+                            {renderSlotLoadingActions(ann, (idx + 1) as 1 | 2, place, keeperOwnsPlace(ann, place))}
+                        </div>
+                    ))}
+                </div>
+            );
+        }
+        if (isIceCreamAnnouncement(ann)) {
+            const places = parseOriginPlaces(ann.originCity, ann.loadingType);
+            const place = places[0] || ann.originCity || '';
+            const owns = canLoadAnnouncement(ann);
+            if (!owns) {
+                return renderSlotLoadingActions(ann, 1, place, false);
+            }
+            return renderSlotLoadingActions(ann, 1, '', true);
+        }
         if (!canLoadAnnouncement(ann)) return null;
         if (!hasDriverAndVehicleAssigned(ann) && getAssignedDriverDisplayName(ann, drivers, personalDrivers) === '-' && ann.loadingStatus !== 'in_progress' && ann.loadingStatus !== 'completed') {
             return null;
@@ -1052,7 +1206,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         ];
 
         return columns;
-    }, [editingVehicleTypeId, canEditAnnouncement, canPerformActions, currentUser.role, activeLine, onChangeVehicleType, renderVehicleTypeCell, getDriverName, getPersonalDriverName, getDriverContact, getPersonalDriverContact, getVehicleIdentifier, getPersonalVehicleIdentifier, drivers, vehicles, personalDrivers, personalVehicles, props, isWarehouseKeeper, canLoadAnnouncement, canEditWarehouseLis, handleStartLoading, handleEndLoading, loadingAnnId, timerTick, postLoadingAction]);
+    }, [editingVehicleTypeId, canEditAnnouncement, canPerformActions, currentUser.role, activeLine, onChangeVehicleType, renderVehicleTypeCell, getDriverName, getPersonalDriverName, getDriverContact, getPersonalDriverContact, getVehicleIdentifier, getPersonalVehicleIdentifier, drivers, vehicles, personalDrivers, personalVehicles, props, isWarehouseKeeper, canLoadAnnouncement, canEditWarehouseLis, canEditIceCreamRemittance, handleStartLoading, handleEndLoading, loadingAnnId, timerTick, postLoadingAction]);
     
     const [selectedAnnouncement, setSelectedAnnouncement] = useState<FreightAnnouncement | null>(null);
 
@@ -2089,7 +2243,8 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
 
         const includeWarehouseLoadingExcel =
             (isDairyCompactExcel || (mode === 'full' && activeLine === FreightLineType.Dairy && !isPendingBillOfLadingTab(activeLine))) ||
-            (mode === 'full' && isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.Dairy);
+            (mode === 'full' && isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.Dairy) ||
+            (activeLine === FreightLineType.IceCream && !isPendingBillOfLadingTab(activeLine));
         if (includeWarehouseLoadingExcel) {
             appendWarehouseLoadingExcelHeaders(headers);
         }
@@ -2442,7 +2597,8 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                 isDairyCompactExcelDownload ||
                 (mode === 'full' &&
                     ((activeLine === FreightLineType.Dairy && !isPendingBillOfLadingTab(activeLine)) ||
-                        (isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.Dairy)));
+                        (isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.Dairy))) ||
+                (activeLine === FreightLineType.IceCream && !isPendingBillOfLadingTab(activeLine));
             if (includeWarehouseLoadingExcelDownload) {
                 appendWarehouseLoadingExcelHeaders(headers);
             }
@@ -2887,7 +3043,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                         <button onClick={() => setIsRulesOpen(true)} className="p-2 rounded-md hover:bg-slate-100" title="قوانین">
                             <BookOpenIcon className="w-5 h-5 text-slate-600"/>
                         </button>
-                        {activeLine === FreightLineType.Dairy && !isPendingBillOfLadingTab(activeLine) && (
+                        {(activeLine === FreightLineType.Dairy || activeLine === FreightLineType.IceCream) && !isPendingBillOfLadingTab(activeLine) && (
                             <div className="flex items-center gap-2 text-[10px] text-slate-600">
                                 <span className="inline-flex items-center gap-1">
                                     <span className="inline-block w-3 h-3 rounded border border-slate-300 bg-white" />
@@ -2999,19 +3155,22 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                     {/* ردیف ۵ — اکشن‌های مختص تب / انتخاب‌ها */}
                     <div className="flex flex-wrap items-center gap-2 min-h-[36px]">
                         {isWarehouseKeeper &&
-                            activeLine === FreightLineType.Dairy &&
+                            (activeLine === FreightLineType.Dairy || activeLine === FreightLineType.IceCream) &&
                             !isPendingBillOfLadingTab(activeLine) &&
                             myWarehouses.some(
                                 (w) =>
                                     w.line_type === 'Pasturized' ||
                                     w.line_type === 'پاستوریزه' ||
-                                    w.line_type === 'Dairy'
+                                    w.line_type === 'Dairy' ||
+                                    w.line_type === 'Basteni' ||
+                                    w.line_type === 'بستنی' ||
+                                    w.line_type === 'IceCream'
                             ) && (
                             <button
                                 type="button"
                                 onClick={() => setReceiverManageOpen(true)}
                                 className="flex items-center gap-1 px-3 py-1.5 bg-teal-600 text-white rounded-md text-xs hover:bg-teal-700 transition-colors shrink-0"
-                                title="تعریف حواله‌گیر برای ثبت LIS"
+                                title="تعریف حواله‌گیر"
                             >
                                 تعریف حواله‌گیر
                             </button>
@@ -3399,13 +3558,18 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                                 const pendingBillRow = isPendingBillOfLadingTab(activeLine);
                                 const bolRegistered = hasBillOfLadingNumber(ann);
                                 const returnedFromCarrier = isReturnedFromCarrier(ann);
-                                const loadingStyle = warehouseLoadingRowStyle(ann.loadingStatus);
+                                const loadingStyle = warehouseLoadingRowStyle(displayLoadingStatus(ann));
                                 const isDairyLiveTab =
                                     !pendingBillRow &&
                                     (activeLine === FreightLineType.Dairy ||
                                         activeLine === 'پاستوریزه' ||
                                         activeLine === 'Dairy');
-                                const useLoadingRowColors = isDairyLiveTab;
+                                const isIceCreamLiveTab =
+                                    !pendingBillRow &&
+                                    (activeLine === FreightLineType.IceCream ||
+                                        activeLine === 'بستنی' ||
+                                        activeLine === 'IceCream');
+                                const useLoadingRowColors = isDairyLiveTab || isIceCreamLiveTab;
                                 const rowColorClass = useLoadingRowColors
                                     ? loadingStyle.className
                                     : pendingBillRow
@@ -3577,6 +3741,18 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                 <WarehouseLisCodeDialog
                     announcement={lisDialogAnn}
                     onClose={() => setLisDialogAnn(null)}
+                    onSaved={() => {
+                        window.dispatchEvent(new CustomEvent('announcements-updated'));
+                        onRefresh && onRefresh();
+                    }}
+                />
+             </React.Suspense>
+             )}
+             {iceCreamRemittanceAnn && (
+             <React.Suspense fallback={null}>
+                <WarehouseIceCreamRemittanceDialog
+                    announcement={iceCreamRemittanceAnn}
+                    onClose={() => setIceCreamRemittanceAnn(null)}
                     onSaved={() => {
                         window.dispatchEvent(new CustomEvent('announcements-updated'));
                         onRefresh && onRefresh();
