@@ -1553,7 +1553,7 @@ function destCitiesOf(item) {
 }
 
 function zoneLooksLikeDest(item, zone) {
-  if (!zone || isTehranCampusZone(zone)) return false;
+  if (!zone || isTehranCampusZone(zone) || isRouteFence(zone)) return false;
   return fenceMatchesDestCities(zone, destCitiesOf(item), item.routeCityNames || []);
 }
 
@@ -1595,7 +1595,7 @@ function attachDestFenceHits(item) {
 }
 
 function destinationVisited(item) {
-  if ((item.destFenceHits || []).length) return true;
+  if ((item.destFenceHits || []).some((h) => h.zone && !isRouteFence(h.zone))) return true;
   const cities = destCitiesOf(item);
   if (!cities.length) return false;
   const routeCities = item.routeCityNames || [];
@@ -1603,26 +1603,31 @@ function destinationVisited(item) {
     ...(item.zoneVisits || []).map((v) => v.zone),
     ...(item.fenceStops || []).map((s) => s.zone),
     item.liveGps?.nearestZone,
-    item.gpsTour?.startHub,
   ].filter(Boolean);
   return zones.some(
-    (z) => !isTehranCampusZone(z) && fenceMatchesDestCities(z, cities, routeCities)
+    (z) => !isTehranCampusZone(z) && !isRouteFence(z) && fenceMatchesDestCities(z, cities, routeCities)
   );
 }
 
 function destHitTimes(item) {
   const fromHits = (item.destFenceHits || [])
+    .filter((h) => h.zone && !isRouteFence(h.zone) && zoneLooksLikeDest(item, h.zone))
     .map((h) => visitTimeMs({ iso: h.iso || h.time }))
     .filter((t) => Number.isFinite(t));
   if (fromHits.length) return fromHits;
-  return (item.zoneVisits || [])
+  const fromVisits = (item.zoneVisits || [])
     .filter((v) => zoneLooksLikeDest(item, v.zone))
     .map((v) => visitTimeMs(v))
+    .filter((t) => Number.isFinite(t));
+  if (fromVisits.length) return fromVisits;
+  return (item.zoneMarkerEvents || [])
+    .filter((m) => zoneLooksLikeDest(item, m.zone))
+    .map((m) => visitTimeMs({ iso: m.time || m.iso }))
     .filter((t) => Number.isFinite(t));
 }
 
 function returnedToHqAfterDest(item) {
-  if (item.warehouseGps?.tourEnd?.iso) return true;
+  if (item.warehouseGps?.tourEnd?.iso && destinationVisited(item)) return true;
   const destTimes = destHitTimes(item);
   if (!destTimes.length) return false;
   const firstDest = Math.min(...destTimes);

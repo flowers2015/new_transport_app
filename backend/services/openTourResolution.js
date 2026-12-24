@@ -63,46 +63,67 @@ function atStaffCampusNow(item) {
 
 const atHqNow = atStaffCampusNow;
 
+function isRouteCorridorZone(zoneName) {
+  const n = String(zoneName || '')
+    .trim()
+    .toLowerCase();
+  if (!n) return false;
+  if (n.startsWith('مسیر') || n.includes('جاده ')) return true;
+  return (n.match(/-/g) || []).length >= 2;
+}
+
+function destCitiesOfItem(item) {
+  return (item.destinations || []).map((d) => d.city).filter(Boolean);
+}
+
+/** فقط حصار خود مقصد؛ موقعیت زنده و دالان جاده‌ای زمان مقصد نمی‌سازند */
+function zoneLooksLikeDestVisit(zone, cities) {
+  if (!zone || isTehranCampusZone(zone) || isRouteCorridorZone(zone)) return false;
+  return (cities || []).some((c) => destCityMatchesFence(zone, c));
+}
+
 function destVisitedLegacy(item) {
-  if ((item.destFenceHits || []).length) return true;
-  const cities = (item.destinations || []).map((d) => d.city).filter(Boolean);
+  if ((item.destFenceHits || []).some((h) => !isRouteCorridorZone(h.zone))) return true;
+  const cities = destCitiesOfItem(item);
   if (!cities.length) return false;
   const zones = [
     ...(item.zoneVisits || []).map((v) => v.zone),
     ...(item.fenceStops || []).map((s) => s.zone),
+    ...(item.zoneMarkerEvents || []).map((m) => m.zone),
     item.liveGps?.nearestZone,
-    item.gpsTour?.startHub,
   ].filter(Boolean);
-  return zones.some((z) => {
-    if (!z || isTehranCampusZone(z)) return false;
-    return cities.some((c) => destCityMatchesFence(z, c));
-  });
+  return zones.some((z) => zoneLooksLikeDestVisit(z, cities));
+}
+
+function destVisitTimes(item) {
+  const cities = destCitiesOfItem(item);
+  const times = [];
+  const pushTime = (zone, iso) => {
+    if (!zoneLooksLikeDestVisit(zone, cities)) return;
+    const ms = parseMs(iso);
+    if (Number.isFinite(ms)) times.push(ms);
+  };
+  for (const h of item.destFenceHits || []) pushTime(h.zone, h.iso || h.time);
+  for (const v of item.zoneVisits || []) pushTime(v.zone, v.iso || v.time);
+  for (const m of item.zoneMarkerEvents || []) pushTime(m.zone, m.time || m.iso);
+  return times;
 }
 
 function hqReturnAfterExit(item) {
   if (tourEndIso(item) && destVisitedLegacy(item)) return true;
+  const destTimes = destVisitTimes(item);
+  if (!destTimes.length) return false;
+  const firstDest = Math.min(...destTimes);
   const visits = item.zoneVisits || [];
-  const destTimes = [
-    ...((item.destFenceHits || []).map((h) => parseMs(h.iso || h.time))),
-    ...visits
-      .filter((v) => destVisitedLegacy({ ...item, zoneVisits: [v], destFenceHits: [] }))
-      .map((v) => parseMs(v.iso || v.time)),
-  ].filter((t) => Number.isFinite(t));
-  const hqEnters = visits.filter((v) => {
-    if (!/ورود|in/i.test(String(v.type || ''))) return false;
-    return isTehranCampusZone(v.zone) || isHqZoneName(v.zone);
-  });
-  if (destTimes.length && hqEnters.some((v) => parseMs(v.iso || v.time) > Math.min(...destTimes) + 20 * 60 * 1000)) {
-    return true;
-  }
-  if (!hasLeftCampus(item)) return false;
-  if (tourEndIso(item)) return true;
-  const exitMs = parseMs(exitedIso(item));
-  if (!Number.isFinite(exitMs)) return false;
-  return hqEnters.some((v) => {
-    const ms = parseMs(v.iso || v.time);
-    return Number.isFinite(ms) && ms > exitMs + 45 * 60 * 1000;
-  });
+  const markers = item.zoneMarkerEvents || [];
+  const campusEnterAfterDest = (zone, type, iso) => {
+    if (!/ورود|in/i.test(String(type || ''))) return false;
+    if (!(isTehranCampusZone(zone) || isHqZoneName(zone))) return false;
+    const ms = parseMs(iso);
+    return Number.isFinite(ms) && ms > firstDest + 20 * 60 * 1000;
+  };
+  if (visits.some((v) => campusEnterAfterDest(v.zone, v.type, v.iso || v.time))) return true;
+  return markers.some((m) => campusEnterAfterDest(m.zone, m.type || m.rawType, m.time || m.iso));
 }
 
 function assessFakeExit(item) {
