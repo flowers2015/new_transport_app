@@ -60,6 +60,7 @@ export enum View {
     DebugDriverCalculations = 'debug-driver-calculations',
     WarehouseManagement = 'warehouse-management',
     DashboardShareAdmin = 'dashboard-share-admin',
+    DriverAppAdmin = 'driver-app-admin',
 }
 
 export enum UserRole {

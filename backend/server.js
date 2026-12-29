@@ -189,11 +189,24 @@ app.use('/api/v1/dashboard-share', require('./routes/dashboardShareRoutes'));
 app.use('/api/v1/hr', require('./routes/hrRoutes'));
 app.use('/api/v1/driver-payroll', require('./routes/driverPayrollRoutes'));
 app.use('/api/v1/bol-costs', require('./routes/bolCostRoutes'));
+app.use('/api/v1/driver-app', require('./routes/driverAppRoutes'));
 
 // Serve uploaded files - با پشتیبانی از پوشه‌های شعبه
 app.use('/uploads/freight-transactions', express.static(path.join(__dirname, 'uploads', 'freight-transactions')));
 app.use('/uploads/regulations', express.static(path.join(__dirname, 'uploads', 'regulations')));
 app.use('/uploads/bale-reports', express.static(path.join(__dirname, 'uploads', 'bale-reports')));
+app.use('/driver-app', express.static(path.join(__dirname, 'public', 'driver-app')));
+app.get('/driver-app', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'driver-app', 'index.html'));
+});
+app.get('/driver-app/CargoConfirm.apk', (req, res) => {
+  const apk = path.join(__dirname, 'public', 'driver-app', 'CargoConfirm.apk');
+  res.download(apk, 'CargoConfirm.apk');
+});
+app.get('/driver-app/download', (req, res) => {
+  const apk = path.join(__dirname, 'public', 'driver-app', 'CargoConfirm.apk');
+  res.download(apk, 'CargoConfirm.apk');
+});
 
 // Health check endpoint
 app.get('/', (req, res) => {
@@ -247,6 +260,7 @@ async function runStartupMigrations() {
     { name: 'open_tour_delay_notes', fn: require('./migrations/create_open_tour_delay_notes').createOpenTourDelayNotes },
     { name: 'open_tour_delay_notes_excessive', fn: require('./migrations/add_excessive_stop_delay_note_kind').addExcessiveStopDelayNoteKind },
     { name: 'open_tour_delay_notes_temp', fn: require('./migrations/add_temp_drop_delay_note_kind').addTempDropDelayNoteKind },
+    { name: 'driver_app_tables', fn: require('./migrations/create_driver_app_tables').createDriverAppTables },
   ];
 
   for (const step of steps) {
@@ -274,6 +288,11 @@ const PORT = process.env.PORT || 3000;
     console.log(`Server is running on port ${PORT}`);
     require('./services/gpsIngestScheduler').startGpsIngestScheduler();
     require('./services/openFreightToursSnapshot').startOpenFreightToursSnapshotScheduler();
+    const driverApp = require('./services/driverAppService');
+    driverApp.closeCancelledTrips().catch(() => {});
+    setInterval(() => {
+      driverApp.closeCancelledTrips().catch(() => {});
+    }, 10 * 60 * 1000);
   });
 })().catch((err) => {
   console.error('❌ [Server] startup failed:', err?.message || err);

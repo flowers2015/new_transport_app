@@ -4,6 +4,7 @@ const DASHBOARD_SHARE_TABS = [
   { id: 'freightOps', label: 'تخصیص و کرایه', defaultOn: true },
   { id: 'heavyFleet', label: 'عملکرد ترابری سنگین', defaultOn: true },
   { id: 'openTours', label: 'تورهای باز', defaultOn: true },
+  { id: 'driverPhone', label: 'تأیید دریافت بار', defaultOn: false },
   { id: 'gpsLive', label: 'داشبورد لحظه‌ای GPS', defaultOn: true },
   { id: 'gpsTourExplore', label: 'کاوش تور GPS', defaultOn: false },
   { id: 'performance', label: 'شاخص عملکرد', defaultOn: false },

@@ -74,6 +74,7 @@ const ViewerPortal = React.lazy(() => import('./viewer/ViewerPortal'));
 const TransportUpcomingFreight = React.lazy(() => import('./transport/TransportUpcomingFreight'));
 const WarehouseManagement = React.lazy(() => import('./components/WarehouseManagement'));
 const DashboardShareAdmin = React.lazy(() => import('./components/DashboardShareAdmin'));
+const DriverAppAdmin = React.lazy(() => import('./components/DriverAppAdmin'));
 const SharedTransportDashboard = React.lazy(() => import('./components/SharedTransportDashboard'));
 
 const getDefaultViewForRole = (role?: UserRole | null): View => {
@@ -751,6 +752,12 @@ const App: React.FC = () => {
                     return <div className="p-8 text-center text-red-600">فقط ادمین سامانه.</div>;
                 }
                 return <DashboardShareAdmin />;
+            case View.DriverAppAdmin:
+                if (!currentUser) return <div>لطفاً ابتدا وارد شوید</div>;
+                if (currentUser.role !== UserRole.Admin) {
+                    return <div className="p-8 text-center text-red-600">فقط ادمین سامانه.</div>;
+                }
+                return <DriverAppAdmin />;
             case View.AuditTrail:
                 console.log('[App] Render view:', View.AuditTrail);
                 return <AuditTrailView />;

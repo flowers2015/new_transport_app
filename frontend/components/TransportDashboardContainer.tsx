@@ -8,7 +8,7 @@ import { gregorianToJalali, jalaliToGregorian } from '../utils/jalali';
 const SHOW_LEGACY_STAT_TABS = false;
 
 /** تب‌های داشبورد ترابری برای نقش بازرسی */
-const INSPECTION_TRANSPORT_DASH_TABS = ['openTours', 'gpsLive', 'gpsTourExplore'] as const;
+const INSPECTION_TRANSPORT_DASH_TABS = ['openTours', 'driverPhone', 'gpsLive', 'gpsTourExplore'] as const;
 
 function allowedTabsForUser(
     currentUser: User,

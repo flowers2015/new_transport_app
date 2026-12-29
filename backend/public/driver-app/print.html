@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>چاپ QR تأیید دریافت بار</title>
+  <style>
+    body { font-family: Tahoma, sans-serif; text-align: center; padding: 32px; color: #0f172a; }
+    h1 { margin: 0 0 8px; }
+    .url { direction: ltr; margin: 16px 0; font-size: 18px; }
+    button { margin-top: 16px; padding: 10px 18px; font-size: 16px; }
+    @media print { button { display: none; } }
+  </style>
+</head>
+<body>
+  <h1>تأیید دریافت بار</h1>
+  <p>QR را اسکن کنید تا فایل نصب دانلود شود.</p>
+  <div id="qr"></div>
+  <div id="downloadUrl" class="url"></div>
+  <button type="button" onclick="window.print()">چاپ</button>
+  <script src="/driver-app/vendor/qrcode.js"></script>
+  <script>
+    (function () {
+      var url = location.origin + '/driver-app/download';
+      document.getElementById('downloadUrl').textContent = url;
+      if (window.qrcode) {
+        var qr = qrcode(0, 'M');
+        qr.addData(url);
+        qr.make();
+        document.getElementById('qr').innerHTML = qr.createImgTag(8, 12);
+      }
+      setTimeout(function () { window.print(); }, 400);
+    })();
+  </script>
+</body>
+</html>

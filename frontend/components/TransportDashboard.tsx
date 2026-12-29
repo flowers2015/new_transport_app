@@ -14,6 +14,7 @@ import HeavyFleetPerformanceTab from './HeavyFleetPerformanceTab';
 import FreightOpsDashboardTab from './FreightOpsDashboardTab';
 import HrResourcesDashboardTab from './HrResourcesDashboardTab';
 import GpsTourAnalyticsDashboardTab from './GpsTourAnalyticsDashboardTab';
+import PersonalDriverLocationTab from './PersonalDriverLocationTab';
 type DashTab =
   | 'daily'
   | 'lines'
@@ -25,7 +26,8 @@ type DashTab =
   | 'openTours'
   | 'heavyFleet'
   | 'hrResources'
-  | 'gpsTourExplore';
+  | 'gpsTourExplore'
+  | 'driverPhone';
 
 /** تب‌های آمار قدیمی — فقط UI؛ برای برگرداندن به true کنید */
 const SHOW_LEGACY_STAT_TABS = false;
@@ -1236,6 +1238,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
             'freightOps',
             'heavyFleet',
             'openTours',
+            'driverPhone',
             'gpsLive',
             'gpsTourExplore',
             'performance',
@@ -1615,6 +1618,18 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         }`}
                     >
                         تورهای باز
+                    </button>
+                    )}
+                    {tabOn('driverPhone') && (
+                    <button
+                        onClick={() => handleTabChange('driverPhone')}
+                        className={`flex-1 min-w-[130px] px-4 py-4 text-sm font-semibold transition-colors ${
+                            activeTab === 'driverPhone'
+                                ? 'border-b-2 border-emerald-600 text-emerald-700 bg-emerald-50'
+                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        تأیید دریافت بار
                     </button>
                     )}
                     {tabOn('gpsLive') && (
@@ -2538,6 +2553,12 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     {loadedTabs.has('openTours') && (
                         <div className={activeTab === 'openTours' ? 'space-y-4' : 'hidden'}>
                             <OpenFreightToursTab userRole={currentUser.role} />
+                        </div>
+                    )}
+
+                    {loadedTabs.has('driverPhone') && (
+                        <div className={activeTab === 'driverPhone' ? 'space-y-4' : 'hidden'}>
+                            <PersonalDriverLocationTab />
                         </div>
                     )}
 

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">تأیید دریافت بار</string>
+    <string name="perm_title">Permissions</string>
+    <string name="perm_body">This app needs Location and Notifications. Tap Allow. For tracking when the app is closed, choose Allow all the time.</string>
+    <string name="perm_allow">Allow</string>
+    <string name="perm_settings">Open settings</string>
+    <string name="perm_denied">Location permission is off. Open settings and turn Location on.</string>
+    <string name="perm_background">Tracking when the app is closed needs Allow all the time. Open settings, tap Permissions, tap Location, then choose Allow all the time.</string>
+</resources>

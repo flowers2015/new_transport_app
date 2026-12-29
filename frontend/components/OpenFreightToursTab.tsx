@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import GpsFleetLiveMap, { FleetMapVehicle } from './GpsFleetLiveMap';
+import PersonalDriverLocationTab from './PersonalDriverLocationTab';
 import { isInspectionRole } from '../utils/roleAccess';
 
 type TimeStack = { jalali?: string | null; time?: string | null };
@@ -547,6 +548,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [fleetScope, setFleetScope] = useState<'company' | 'personal'>('company');
+  const [personalPage, setPersonalPage] = useState(1);
   const [kingEventsMeta, setKingEventsMeta] = useState<KingEventsMeta | null>(null);
   const [zoneBackgroundSync, setZoneBackgroundSync] = useState(false);
   const loadGenRef = useRef(0);
@@ -787,6 +789,18 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
       return String(va).localeCompare(String(vb), 'fa') * dir;
     });
   }, [items, search, filterOverApproved, filterTempDrop, filterStuckDepot, filterPathKey, sortKey, sortDir]);
+
+  const PERSONAL_PAGE_SIZE = 20;
+  const personalPageCount = Math.max(1, Math.ceil(filtered.length / PERSONAL_PAGE_SIZE));
+  const personalSafePage = Math.min(personalPage, personalPageCount);
+  const tableRows =
+    fleetScope === 'personal'
+      ? filtered.slice((personalSafePage - 1) * PERSONAL_PAGE_SIZE, personalSafePage * PERSONAL_PAGE_SIZE)
+      : filtered;
+
+  useEffect(() => {
+    setPersonalPage(1);
+  }, [search, fleetScope, personalLines, filterOverApproved, filterTempDrop, filterStuckDepot, filterPathKey, sortKey, sortDir]);
 
   const overApprovedRows = useMemo(
     () => items.filter((r) => r.daysOverApproved != null && r.daysOverApproved > 0),
@@ -1174,14 +1188,14 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
             </tr>
           </thead>
           <tbody>
-            {!filtered.length && (
+            {!tableRows.length && (
               <tr>
                 <td colSpan={17} className="p-8 text-center text-slate-500">
                   {loading ? 'در حال دریافت…' : 'ردیفی نیست'}
                 </td>
               </tr>
             )}
-            {filtered.map((r, idx) => (
+            {tableRows.map((r, idx) => (
               <tr
                 key={r.announcementId}
                 className={`border-t align-top ${
@@ -1192,7 +1206,9 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                       : 'hover:bg-slate-50/80'
                 }`}
               >
-                <td className="p-2 border-l text-center tabular-nums text-slate-500">{fmtEn(idx + 1, 0)}</td>
+                <td className="p-2 border-l text-center tabular-nums text-slate-500">
+                  {fmtEn(fleetScope === 'personal' ? (personalSafePage - 1) * PERSONAL_PAGE_SIZE + idx + 1 : idx + 1, 0)}
+                </td>
                 <td className="p-2 border-l font-medium">{lineLabel(r.lineType)}</td>
                 <td className="p-2 border-l max-w-[120px]">{r.destinationsLabel || '—'}</td>
                 <td className="p-2 border-l">
@@ -1369,6 +1385,35 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
           </tbody>
         </table>
       </div>
+
+      {fleetScope === 'personal' && (
+        <div className="flex items-center justify-between gap-2 text-sm text-slate-600">
+          <span>
+            {filtered.length.toLocaleString('fa-IR')} ردیف — صفحه {personalSafePage.toLocaleString('fa-IR')} از{' '}
+            {personalPageCount.toLocaleString('fa-IR')}
+          </span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={personalSafePage <= 1}
+              onClick={() => setPersonalPage((p) => Math.max(1, p - 1))}
+              className="px-3 py-1 rounded border bg-white disabled:opacity-40"
+            >
+              قبلی
+            </button>
+            <button
+              type="button"
+              disabled={personalSafePage >= personalPageCount}
+              onClick={() => setPersonalPage((p) => Math.min(personalPageCount, p + 1))}
+              className="px-3 py-1 rounded border bg-white disabled:opacity-40"
+            >
+              بعدی
+            </button>
+          </div>
+        </div>
+      )}
+
+      {fleetScope === 'personal' && <PersonalDriverLocationTab />}
 
       {dialog && (
         <div

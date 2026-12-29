@@ -1,0 +1,62 @@
+const express = require('express');
+const { authenticateToken, authorizeRole } = require('../middleware/authMiddleware');
+const {
+  authenticateTokenOrDashboardShare,
+  authorizeRoleOrShare,
+} = require('../middleware/dashboardShareAuth');
+const ctrl = require('../controllers/driverAppController');
+
+const router = express.Router();
+
+const DASH_ROLES = [
+  'admin',
+  'ادمین',
+  'transport_finance',
+  'مالی ترابری',
+  'TransportationFinance',
+  'transportation_finance',
+  'کاربر ترابری (شرکت)',
+  'TransportationUser',
+  'transportation_user',
+  'transport_user',
+  'کاربر ترابری (خودرو شخصی)',
+  'کاربر ترابری (شخصی)',
+  'Transportation_Personal_Vehicle_User',
+  'transportation_personal',
+  'personal_transport_user',
+  'ترابری',
+  'transport',
+  'Transportation',
+  'کارمند برنامه‌ریزی',
+  'مدیر برنامه‌ریزی',
+  'کارشناس فروش',
+  'planner',
+  'planner_manager',
+  'sales_expert',
+  'viewer',
+  'inspector',
+  'بازرسی',
+  'auditor',
+];
+
+const dashRead = [
+  authenticateTokenOrDashboardShare(['driverPhone']),
+  authorizeRoleOrShare(DASH_ROLES),
+];
+const dashWrite = [authenticateToken, authorizeRole(DASH_ROLES)];
+
+router.post('/login', ctrl.login);
+router.get('/me', ctrl.requireDriverTrip, ctrl.me);
+router.post('/confirm', ctrl.requireDriverTrip, ctrl.confirm);
+router.post('/mismatch', ctrl.requireDriverTrip, ctrl.mismatch);
+router.post('/location', ctrl.requireDriverTrip, ctrl.location);
+router.post('/heartbeat', ctrl.requireDriverTrip, ctrl.heartbeat);
+router.get('/history', ctrl.requireDriverTrip, ctrl.history);
+router.post('/end', ctrl.requireDriverTrip, ctrl.end);
+
+router.get('/trips', ...dashRead, ctrl.listTrips);
+router.get('/trips/:id', ...dashRead, ctrl.getTrip);
+router.post('/trips/:id/refresh', ...dashWrite, ctrl.refreshTrip);
+router.get('/trips/:id/refresh-status', ...dashRead, ctrl.refreshStatus);
+
+module.exports = router;

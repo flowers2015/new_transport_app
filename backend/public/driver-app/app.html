@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>تأیید دریافت بار</title>
+  <link rel="manifest" href="/driver-app/manifest.webmanifest" />
+  <link rel="stylesheet" href="/driver-app/vendor/leaflet.css" />
+  <link rel="stylesheet" href="/driver-app/app.css" />
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <h1>تأیید دریافت بار</h1>
+      <p>ورود با شماره بارنامه و شماره تماس. موقعیت فقط بعد از تأیید ارسال می‌شود.</p>
+    </div>
+
+    <section id="permCard" class="card">
+      <div class="msg">برای کار برنامه این مجوزها لازم است:</div>
+      <div class="perm">موقعیت مکانی، برای ارسال نقطه روی نقشه</div>
+      <div class="perm">اعلان، در صورت پشتیبانی گوشی</div>
+      <button id="permBtn" class="btn-main" type="button">اجازه می‌دهم</button>
+      <button id="settingsBtn" class="btn-muted hidden" type="button">باز کردن تنظیمات مجوز</button>
+      <div id="permErr" class="err"></div>
+    </section>
+
+    <section id="loginCard" class="card hidden">
+      <label for="bol">شماره بارنامه</label>
+      <input id="bol" inputmode="numeric" autocomplete="off" />
+      <label for="phone">شماره تماس</label>
+      <input id="phone" inputmode="tel" autocomplete="tel" placeholder="09xxxxxxxxx" />
+      <button id="loginBtn" class="btn-main" type="button">ورود</button>
+      <div id="loginErr" class="err"></div>
+    </section>
+
+    <section id="infoCard" class="card hidden">
+      <div id="infoRows"></div>
+      <div id="confirmBox">
+        <button id="confirmBtn" class="btn-green" type="button">تأیید می‌کنم</button>
+        <button id="mismatchBtn" class="btn-muted" type="button">اطلاعات مغایر است</button>
+      </div>
+      <button id="historyBtn" class="btn-muted" type="button">بارهای ۶ ماه اخیر</button>
+      <div id="infoMsg" class="ok"></div>
+      <div id="infoErr" class="err"></div>
+    </section>
+
+    <section id="historyCard" class="card hidden">
+      <div class="row"><span class="k">مجموع کرایه ۶ ماه</span><span id="historyTotal" class="v">—</span></div>
+      <div id="historyRows"></div>
+      <div id="historyErr" class="err"></div>
+    </section>
+
+    <section id="updateCard" class="card hidden">
+      <div class="msg">نسخه جدید برنامه آماده است. دانلود کنید، نصب را بزنید و اگر پرسید اجازه نصب را بدهید.</div>
+      <a class="btn-green" href="/driver-app/download">دانلود نسخه جدید</a>
+    </section>
+
+    <section id="mapCard" class="card hidden">
+      <div class="row"><span class="k">آخرین به‌روزرسانی</span><span id="lastAt" class="v">—</span></div>
+      <div id="map"></div>
+      <p class="small">موقعیت هر ۲۰ دقیقه ارسال می‌شود. اگر اجازه مکان قطع شود نقطه تازه نمی‌آید و همان آخرین زمان قبلی می‌ماند.</p>
+      <button id="endBtn" class="btn-end" type="button">پایان سفر</button>
+      <div id="mapErr" class="err"></div>
+    </section>
+  </div>
+
+  <script src="/driver-app/vendor/leaflet.js"></script>
+  <script src="/driver-app/app.js"></script>
+</body>
+</html>
