@@ -75,6 +75,7 @@ const TransportUpcomingFreight = React.lazy(() => import('./transport/TransportU
 const WarehouseManagement = React.lazy(() => import('./components/WarehouseManagement'));
 const DashboardShareAdmin = React.lazy(() => import('./components/DashboardShareAdmin'));
 const DriverAppAdmin = React.lazy(() => import('./components/DriverAppAdmin'));
+const DriverAppPublicPage = React.lazy(() => import('./components/DriverAppPublicPage'));
 const SharedTransportDashboard = React.lazy(() => import('./components/SharedTransportDashboard'));
 
 const getDefaultViewForRole = (role?: UserRole | null): View => {
@@ -531,14 +532,6 @@ const App: React.FC = () => {
     );
 
     const renderView = () => {
-        if (typeof window !== 'undefined' && window.location.pathname.startsWith('/driver-app')) {
-            const backendOrigin =
-                window.location.port === '5173'
-                    ? `${window.location.protocol}//${window.location.hostname}:3000`
-                    : window.location.origin;
-            window.location.replace(`${backendOrigin}${window.location.pathname}${window.location.search}`);
-            return <div className="p-8 text-center">در حال باز کردن صفحه دانلود...</div>;
-        }
         if (!currentUser) {
             // Pass a modified onLogin that also expects the user object from the API response
             return <Login onLogin={handleLogin} />;
@@ -841,6 +834,29 @@ const App: React.FC = () => {
     };
 
     const defaultDashboardView = getDefaultViewForRole(currentUser?.role);
+
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/driver-app')) {
+        const path = window.location.pathname.replace(/\/+$/, '') || '/driver-app';
+        if (path === '/driver-app/download' || path.endsWith('.apk')) {
+            window.location.replace('/api/v1/driver-app/download');
+            return (
+                <div dir="rtl" className="flex items-center justify-center h-screen text-lg">
+                    در حال دانلود فایل نصب...
+                </div>
+            );
+        }
+        return (
+            <Suspense
+                fallback={
+                    <div dir="rtl" className="flex items-center justify-center h-screen text-lg">
+                        در حال بارگذاری صفحه دانلود...
+                    </div>
+                }
+            >
+                <DriverAppPublicPage />
+            </Suspense>
+        );
+    }
 
     if (isDashboardShareLocation()) {
         return (

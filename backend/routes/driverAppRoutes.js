@@ -1,4 +1,5 @@
 const express = require('express');
+const path = require('path');
 const { authenticateToken, authorizeRole } = require('../middleware/authMiddleware');
 const {
   authenticateTokenOrDashboardShare,
@@ -45,6 +46,10 @@ const dashRead = [
 ];
 const dashWrite = [authenticateToken, authorizeRole(DASH_ROLES)];
 
+router.get('/download', (req, res) => {
+  const apk = path.join(__dirname, '..', 'public', 'driver-app', 'CargoConfirm.apk');
+  res.download(apk, 'CargoConfirm.apk');
+});
 router.post('/login', ctrl.login);
 router.post('/install', ctrl.install);
 router.get('/me', ctrl.requireDriverTrip, ctrl.me);

@@ -29,7 +29,7 @@ export function driverAppBackendOrigin() {
 const DriverAppDownloadPanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
   const origin = useMemo(() => driverAppBackendOrigin(), []);
   const pageUrl = `${origin}/driver-app/`;
-  const downloadUrl = `${origin}/driver-app/download`;
+  const downloadUrl = `${origin}/api/v1/driver-app/download`;
   const [qrHtml, setQrHtml] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [installCount, setInstallCount] = useState<number | null>(null);

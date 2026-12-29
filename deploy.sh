@@ -70,6 +70,8 @@ if [ "$BUILD_FRONTEND" = "true" ] && [ -d "$PROJECT_DIR/frontend" ]; then
     cd "$PROJECT_DIR/frontend"
     npm install
     npm run build
+    mkdir -p "$PROJECT_DIR/frontend/dist/driver-app"
+    cp -a "$PROJECT_DIR/backend/public/driver-app/." "$PROJECT_DIR/frontend/dist/driver-app/"
     deploy_ok "frontend build"
     deploy_sync_frontend_dist "$PROJECT_DIR"
 else

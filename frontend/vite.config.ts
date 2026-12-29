@@ -1,6 +1,18 @@
+import fs from 'fs';
 import path from 'path';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+
+function copyDriverApp() {
+    return {
+      name: 'copy-driver-app',
+      closeBundle() {
+        const src = path.resolve(__dirname, '../backend/public/driver-app');
+        const dest = path.resolve(__dirname, 'dist/driver-app');
+        fs.cpSync(src, dest, { recursive: true });
+      },
+    };
+}
 
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, '.', '');
@@ -13,9 +25,13 @@ export default defineConfig(({ mode }) => {
             target: 'http://127.0.0.1:3000',
             changeOrigin: true,
           },
+          '/api': {
+            target: 'http://127.0.0.1:3000',
+            changeOrigin: true,
+          },
         },
       },
-      plugins: [react()],
+      plugins: [react(), copyDriverApp()],
       define: {
         'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
         'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY)
