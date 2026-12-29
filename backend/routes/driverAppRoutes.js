@@ -40,12 +40,13 @@ const DASH_ROLES = [
 ];
 
 const dashRead = [
-  authenticateTokenOrDashboardShare(['driverPhone']),
+  authenticateTokenOrDashboardShare(['openTours']),
   authorizeRoleOrShare(DASH_ROLES),
 ];
 const dashWrite = [authenticateToken, authorizeRole(DASH_ROLES)];
 
 router.post('/login', ctrl.login);
+router.post('/install', ctrl.install);
 router.get('/me', ctrl.requireDriverTrip, ctrl.me);
 router.post('/confirm', ctrl.requireDriverTrip, ctrl.confirm);
 router.post('/mismatch', ctrl.requireDriverTrip, ctrl.mismatch);
@@ -54,6 +55,7 @@ router.post('/heartbeat', ctrl.requireDriverTrip, ctrl.heartbeat);
 router.get('/history', ctrl.requireDriverTrip, ctrl.history);
 router.post('/end', ctrl.requireDriverTrip, ctrl.end);
 
+router.get('/install-stats', ...dashRead, ctrl.installStats);
 router.get('/trips', ...dashRead, ctrl.listTrips);
 router.get('/trips/:id', ...dashRead, ctrl.getTrip);
 router.post('/trips/:id/refresh', ...dashWrite, ctrl.refreshTrip);

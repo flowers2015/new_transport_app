@@ -332,6 +332,9 @@ const PersonalDriverLocationTab: React.FC = () => {
                     ) : (
                       <span className="text-slate-400">—</span>
                     )}
+                    <div className="text-xs text-slate-500 mt-1">
+                      آخرین به‌روزرسانی {faTime(trip.lastAt)}
+                    </div>
                     {rowReason[trip.id] && (
                       <div className="text-xs text-amber-700 mt-1">{rowReason[trip.id]}</div>
                     )}

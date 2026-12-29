@@ -112,6 +112,24 @@ async function end(req, res) {
   }
 }
 
+async function install(req, res) {
+  try {
+    const data = await driverApp.recordInstall(req.body?.deviceId, req.body?.versionCode);
+    return res.json(data);
+  } catch (err) {
+    return sendErr(res, err);
+  }
+}
+
+async function installStats(req, res) {
+  try {
+    const data = await driverApp.installStats();
+    return res.json({ ok: true, ...data });
+  } catch (err) {
+    return sendErr(res, err);
+  }
+}
+
 async function listTrips(req, res) {
   try {
     const trips = await driverApp.listDashboardTrips();
@@ -163,6 +181,8 @@ module.exports = {
   heartbeat,
   history,
   end,
+  install,
+  installStats,
   listTrips,
   getTrip,
   refreshTrip,

@@ -14,7 +14,7 @@ import HeavyFleetPerformanceTab from './HeavyFleetPerformanceTab';
 import FreightOpsDashboardTab from './FreightOpsDashboardTab';
 import HrResourcesDashboardTab from './HrResourcesDashboardTab';
 import GpsTourAnalyticsDashboardTab from './GpsTourAnalyticsDashboardTab';
-import PersonalDriverLocationTab from './PersonalDriverLocationTab';
+import DriverAppDownloadDialog from './DriverAppDownloadDialog';
 type DashTab =
   | 'daily'
   | 'lines'
@@ -26,8 +26,7 @@ type DashTab =
   | 'openTours'
   | 'heavyFleet'
   | 'hrResources'
-  | 'gpsTourExplore'
-  | 'driverPhone';
+  | 'gpsTourExplore';
 
 /** تب‌های آمار قدیمی — فقط UI؛ برای برگرداندن به true کنید */
 const SHOW_LEGACY_STAT_TABS = false;
@@ -1220,6 +1219,7 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
     allowedTabs = null,
 }) => {
     const [isRulesOpen, setIsRulesOpen] = useState(false);
+    const [isDriverAppOpen, setIsDriverAppOpen] = useState(false);
     const [dailyStatsIndex, setDailyStatsIndex] = useState(0);
     const [vehicleTypePage, setVehicleTypePage] = useState(1);
     const [vehicleTypeSearch, setVehicleTypeSearch] = useState('');
@@ -1238,7 +1238,6 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
             'freightOps',
             'heavyFleet',
             'openTours',
-            'driverPhone',
             'gpsLive',
             'gpsTourExplore',
             'performance',
@@ -1501,6 +1500,13 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
             <div className="bg-white rounded-lg shadow p-4 flex items-center justify-between">
                 <h1 className="text-2xl font-bold text-slate-800">داشبورد ترابری</h1>
                 <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => setIsDriverAppOpen(true)}
+                        className="px-3 py-2 rounded-md bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700"
+                    >
+                        دانلود تأیید دریافت بار
+                    </button>
                     {!shareMode && (
                     <button onClick={() => setIsRulesOpen(true)} className="p-2 rounded-md hover:bg-slate-100" title="قوانین کارتابل">
                         <BookOpenIcon className="w-5 h-5 text-slate-600"/>
@@ -1618,18 +1624,6 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         }`}
                     >
                         تورهای باز
-                    </button>
-                    )}
-                    {tabOn('driverPhone') && (
-                    <button
-                        onClick={() => handleTabChange('driverPhone')}
-                        className={`flex-1 min-w-[130px] px-4 py-4 text-sm font-semibold transition-colors ${
-                            activeTab === 'driverPhone'
-                                ? 'border-b-2 border-emerald-600 text-emerald-700 bg-emerald-50'
-                                : 'text-slate-600 hover:text-slate-800 hover:bg-slate-50'
-                        }`}
-                    >
-                        تأیید دریافت بار
                     </button>
                     )}
                     {tabOn('gpsLive') && (
@@ -2556,12 +2550,6 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                         </div>
                     )}
 
-                    {loadedTabs.has('driverPhone') && (
-                        <div className={activeTab === 'driverPhone' ? 'space-y-4' : 'hidden'}>
-                            <PersonalDriverLocationTab />
-                        </div>
-                    )}
-
                     {loadedTabs.has('gpsLive') && (
                         <div className={activeTab === 'gpsLive' ? 'space-y-4' : 'hidden'}>
                             <GpsLiveDashboardTab
@@ -2576,6 +2564,10 @@ const TransportDashboard: React.FC<TransportDashboardProps> = ({
                     )}
                 </div>
             </div>
+
+            {isDriverAppOpen && (
+                <DriverAppDownloadDialog onClose={() => setIsDriverAppOpen(false)} />
+            )}
 
             {/* WorkflowRules Dialog */}
             {!shareMode && isRulesOpen && (

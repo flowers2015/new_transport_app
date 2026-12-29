@@ -602,6 +602,41 @@ async function listDriverHistory(trip) {
   return { months: 6, totalFreight: total, rows: out };
 }
 
+async function recordInstall(deviceId, versionCode) {
+  const id = String(deviceId || '')
+    .trim()
+    .slice(0, 80);
+  if (!/^[A-Za-z0-9._:-]{8,80}$/.test(id)) {
+    const err = new Error('شناسه نصب نامعتبر است');
+    err.status = 400;
+    throw err;
+  }
+  const ver = Number(versionCode);
+  await pool.query(
+    `
+    INSERT INTO driver_app_installs (device_id, version_code, first_seen_at, last_seen_at)
+    VALUES ($1, $2, NOW(), NOW())
+    ON CONFLICT (device_id) DO UPDATE
+      SET version_code = COALESCE(EXCLUDED.version_code, driver_app_installs.version_code),
+          last_seen_at = NOW()
+    `,
+    [id, Number.isFinite(ver) ? ver : null]
+  );
+  return { ok: true };
+}
+
+async function installStats() {
+  const installs = await pool.query(`SELECT COUNT(*)::int AS n FROM driver_app_installs`);
+  const phones = await pool.query(`SELECT COUNT(DISTINCT phone_norm)::int AS n FROM driver_app_trips`);
+  const installCount = installs.rows[0]?.n || 0;
+  const driverCount = phones.rows[0]?.n || 0;
+  return {
+    installCount: Math.max(installCount, driverCount),
+    deviceCount: installCount,
+    driverCount,
+  };
+}
+
 async function listDashboardTrips() {
   await closeCancelledTrips();
   try {
@@ -638,4 +673,6 @@ module.exports = {
   listDashboardTrips,
   dashboardTrip,
   listDriverHistory,
+  recordInstall,
+  installStats,
 };

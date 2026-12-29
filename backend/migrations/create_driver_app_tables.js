@@ -60,6 +60,14 @@ async function createDriverAppTables() {
   await pool.query(`ALTER TABLE driver_app_trips ADD COLUMN IF NOT EXISTS last_speed_kmh DOUBLE PRECISION`);
   await pool.query(`ALTER TABLE driver_app_trips ADD COLUMN IF NOT EXISTS last_zone_name VARCHAR(255)`);
   await pool.query(`ALTER TABLE driver_app_trips ADD COLUMN IF NOT EXISTS last_zone_status VARCHAR(32)`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS driver_app_installs (
+      device_id VARCHAR(80) PRIMARY KEY,
+      version_code INTEGER,
+      first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 }
 
 module.exports = { createDriverAppTables };

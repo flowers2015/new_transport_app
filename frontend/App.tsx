@@ -531,6 +531,14 @@ const App: React.FC = () => {
     );
 
     const renderView = () => {
+        if (typeof window !== 'undefined' && window.location.pathname.startsWith('/driver-app')) {
+            const backendOrigin =
+                window.location.port === '5173'
+                    ? `${window.location.protocol}//${window.location.hostname}:3000`
+                    : window.location.origin;
+            window.location.replace(`${backendOrigin}${window.location.pathname}${window.location.search}`);
+            return <div className="p-8 text-center">در حال باز کردن صفحه دانلود...</div>;
+        }
         if (!currentUser) {
             // Pass a modified onLogin that also expects the user object from the API response
             return <Login onLogin={handleLogin} />;

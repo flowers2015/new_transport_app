@@ -231,6 +231,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getDeviceId() {
+            String id = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+            return id == null ? "" : id;
+        }
+
+        @JavascriptInterface
         public int getVersionCode() {
             try {
                 android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);

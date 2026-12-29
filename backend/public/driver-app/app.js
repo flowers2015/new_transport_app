@@ -376,10 +376,35 @@
     openPermissionSettings();
   };
 
+  function reportInstall() {
+    if (!nativeApp()) return;
+    var id = '';
+    if (CargoConfirmNative.getDeviceId) {
+      id = String(CargoConfirmNative.getDeviceId() || '');
+    }
+    if (!id) {
+      id = localStorage.getItem('driverAppDeviceId') || '';
+      if (!id) {
+        id = 'web-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        localStorage.setItem('driverAppDeviceId', id);
+      }
+    }
+    var ver = 1;
+    if (CargoConfirmNative.getVersionCode) {
+      ver = Number(CargoConfirmNative.getVersionCode()) || 1;
+    }
+    fetch('/api/v1/driver-app/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: id, versionCode: ver }),
+    }).catch(function () {});
+  }
+
   if (nativeApp()) {
     show(permCard, false);
     show(loginCard, true);
     checkAppUpdate();
+    reportInstall();
   }
 
   document.getElementById('permBtn').onclick = function () {
