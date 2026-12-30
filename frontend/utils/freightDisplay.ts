@@ -1396,6 +1396,13 @@ export function isFreightDestinationDetailHeader(header: string): boolean {
     return /^مقصد \d+ -/.test(header);
 }
 
+export const DAIRY_MAX_DESTINATIONS = 10;
+export const FULL_DESTINATION_ORDINALS = ['اول', 'دوم', 'سوم', 'چهارم', 'پنجم', 'ششم', 'هفتم', 'هشتم', 'نهم', 'دهم'];
+
+export function fullDestinationSlotCount(isDairyFull: boolean): number {
+    return isDairyFull ? DAIRY_MAX_DESTINATIONS : 4;
+}
+
 export type IceCreamDisplayOrderItem = {
     id: string;
     displayPinned: boolean;

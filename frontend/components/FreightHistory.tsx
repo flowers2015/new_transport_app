@@ -27,6 +27,8 @@ import {
     formatDairyDestinationFreightCostsText,
     insertDairyCompactFreightExcelColumn,
     DAIRY_DEST_FREIGHT_EXCEL_HEADER,
+    FULL_DESTINATION_ORDINALS,
+    fullDestinationSlotCount,
     appendWarehouseLoadingExcelHeaders,
     isWarehouseLoadingExcelHeader,
     warehouseLoadingExcelValues,
@@ -834,7 +836,7 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
         
         // برای Full Dairy/Ambient، headers مقاصد را اضافه می‌کنیم
         if (isFullDairyAmbientMode) {
-            for (let i = 1; i <= 4; i++) {
+            for (let i = 1; i <= (isFullDairyMode ? 10 : 4); i++) {
                 if (isFullDairyMode) {
                     headers.push(
                         `مقصد ${i} - نوع برند`,
@@ -1002,7 +1004,7 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
             
             // برای Full Dairy/Ambient، مقاصد را اضافه می‌کنیم
             if (isFullDairyAmbientMode) {
-                for (let i = 0; i < 4; i++) {
+                for (let i = 0; i < (isFullDairyMode ? 10 : 4); i++) {
                     const dest = ann.destinations[i];
                     if (dest) {
                         const repType = resolveDestinationRepTypeLabel(ann, dest);
@@ -1121,7 +1123,7 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
                 });
                 
                 if (isFullDairyAmbientMode) {
-                    for (let i = 1; i <= 4; i++) {
+                    for (let i = 1; i <= (isFullDairyMode ? 10 : 4); i++) {
                         if (isFullDairyMode) {
                             headers.push(
                                 `مقصد ${i} - نوع برند`,
@@ -1263,7 +1265,7 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
                     });
                     
                     if (isFullDairyAmbientMode) {
-                    for (let i = 0; i < 4; i++) {
+                    for (let i = 0; i < (isFullDairyMode ? 10 : 4); i++) {
                         const dest = ann.destinations[i];
                         if (dest) {
                             const repType = resolveDestinationRepTypeLabel(ann, dest);
@@ -1449,7 +1451,8 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
     const isDairyCompactTable = viewMode === 'compact' && activeLine === FreightLineType.Dairy;
     const fullDestSubColCount = isFullDairy ? DAIRY_DEST_SUB_HEADERS.length : AMBIENT_DEST_SUB_HEADERS.length;
     const fullDestSubHeaders = isFullDairy ? DAIRY_DEST_SUB_HEADERS : AMBIENT_DEST_SUB_HEADERS;
-    const fullDestTotalCols = fullDestSubColCount * 4;
+    const fullDestSlotCount = fullDestinationSlotCount(isFullDairy);
+    const fullDestTotalCols = fullDestSubColCount * fullDestSlotCount;
     const commonCols = useMemo(() => visibleColumns, [visibleColumns]);
 
     const displayAnnouncements = useMemo(() => {
@@ -1806,7 +1809,7 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
         >
           <table className={`text-[10px] sm:text-xs text-center border-collapse [&_th]:px-1 [&_th]:py-1 [&_td]:px-1 [&_td]:py-1.5 ${
               isFullDairyAmbient
-                  ? 'table-auto w-max min-w-[2800px]'
+                  ? `table-auto w-max ${isFullDairy ? 'min-w-[6200px]' : 'min-w-[2800px]'}`
                     : isDairyCompactTable
                     ? 'table-auto w-max min-w-[2000px] transport-history-dairy-compact'
                     : 'w-full table-fixed transport-live-fit-table'
@@ -1832,13 +1835,12 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
                                                 />
                                             </th>
                                         ))}
-                                        <th colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد اول</th>
-                                        <th colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد دوم</th>
-                                        <th colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد سوم</th>
-                                        <th colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد چهارم</th>
+                                        {FULL_DESTINATION_ORDINALS.slice(0, fullDestSlotCount).map((label) => (
+                                        <th key={label} colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد {label}</th>
+                                        ))}
                                     </tr>
                                     <tr>
-                                        {[1, 2, 3, 4].map(i => (
+                                        {Array.from({ length: fullDestSlotCount }, (_, idx) => idx + 1).map(i => (
                                             <React.Fragment key={i}>
                                                 {fullDestSubHeaders.map((sub) => {
                                                     const key = `مقصد${i}-${sub}`;
@@ -1932,7 +1934,7 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
                                                     {col.render(ann, idx)}
                                                 </td>
                                             ))}
-                                            {[0, 1, 2, 3].map(i => {
+                                            {Array.from({ length: fullDestSlotCount }, (_, i) => i).map(i => {
                                                 const dest = ann.destinations[i];
                                                 if (isFullDairy) {
                                                     return (

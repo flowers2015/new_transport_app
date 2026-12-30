@@ -529,8 +529,9 @@ async function savePoint(trip, { lat, lng, accuracy, speed, permissionState }) {
     zoneStatus = 'unavailable';
   }
   await pool.query(
-    `INSERT INTO driver_app_points (trip_id, lat, lng, accuracy, speed_kmh) VALUES ($1, $2, $3, $4, $5)`,
-    [trip.id, latN, lngN, acc, speedKmh]
+    `INSERT INTO driver_app_points (trip_id, lat, lng, accuracy, speed_kmh, zone_name, zone_status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [trip.id, latN, lngN, acc, speedKmh, zoneStatus === 'inside' ? zoneName : null, zoneStatus]
   );
   await pool.query(
     `UPDATE driver_app_trips
@@ -657,7 +658,69 @@ async function dashboardTrip(trip) {
     lastAppSeenAt: trip.last_app_seen_at,
     lastFailReason: trip.last_fail_reason,
     freight: view,
+    zoneVisits: await zoneVisitsForTrip(trip.id),
   };
+}
+
+function durationFa(ms) {
+  const minutes = Math.max(0, Math.round(Number(ms) / 60000));
+  if (minutes < 60) return `${minutes} دقیقه`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} ساعت و ${rest} دقیقه` : `${hours} ساعت`;
+}
+
+async function zoneVisitsForTrip(tripId) {
+  const { rows } = await pool.query(
+    `SELECT lat, lng, zone_name, zone_status, recorded_at
+     FROM driver_app_points
+     WHERE trip_id = $1
+     ORDER BY recorded_at ASC
+     LIMIT 400`,
+    [tripId]
+  );
+  const visits = [];
+  let current = null;
+  for (const row of rows) {
+    let status = row.zone_status;
+    let name = row.zone_name;
+    if (!status) {
+      try {
+        const zone = await resolveZone(row.lat, row.lng);
+        status = zone.zoneStatus;
+        name = zone.zoneStatus === 'inside' ? zone.zoneName : null;
+      } catch (_) {
+        status = 'unavailable';
+        name = null;
+      }
+    }
+    const at = row.recorded_at;
+    if (status === 'inside' && name) {
+      if (current && current.zone === name) {
+        current.leftAt = at;
+        current.inside = true;
+      } else {
+        if (current) {
+          current.inside = false;
+          visits.push(current);
+        }
+        current = { zone: name, enteredAt: at, leftAt: at, inside: true };
+      }
+    } else if (current) {
+      current.leftAt = at;
+      current.inside = false;
+      visits.push(current);
+      current = null;
+    }
+  }
+  if (current) visits.push(current);
+  return visits.map((visit) => ({
+    zone: visit.zone,
+    enteredAt: visit.enteredAt,
+    leftAt: visit.leftAt,
+    inside: visit.inside,
+    durationFa: durationFa(new Date(visit.leftAt).getTime() - new Date(visit.enteredAt).getTime()),
+  }));
 }
 
 async function listDriverHistory(trip) {

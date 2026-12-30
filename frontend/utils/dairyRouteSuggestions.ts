@@ -144,8 +144,8 @@ export function applySuggestionToRoutes(
     const toAdd = addStops.filter((s) => !alreadyOnTarget.has(s.destinationId));
     const toRemove = removeStops.filter((s) => alreadyOnTarget.has(s.destinationId));
 
-    const emptyBefore = ensureRouteSlots(targetBefore.stops).filter((s) => s == null).length;
-    const emptyAfterRemoves = emptyBefore + toRemove.length;
+    const filledBefore = routeStopsInOrder(targetBefore).length;
+    const emptyAfterRemoves = DAIRY_ROUTE_SLOT_COUNT - filledBefore + toRemove.length;
     if (toAdd.length > emptyAfterRemoves) {
         return {
             nextRoutes: routes,

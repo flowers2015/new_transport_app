@@ -36,7 +36,7 @@ export type DairyArrangementStop =
 export interface DairyArrangementRoute {
     id: string;
     vehicleType: string;
-    /** همیشه ۴ اسلات — null یعنی خانه خالی */
+    /** ۴ اسلات پایه؛ تا ۱۰ تا در صورت پر بودن ردیف — null یعنی خانه خالی */
     stops: (DairyArrangementStop | null)[];
     approved: boolean;
     sourceAnnouncementIds: string[];
@@ -44,26 +44,48 @@ export interface DairyArrangementRoute {
     targetAnnouncementId?: string | null;
 }
 
-export const DAIRY_ROUTE_SLOT_COUNT = 4;
+export const DAIRY_ROUTE_BASE_SLOT_COUNT = 4;
+export const DAIRY_ROUTE_SLOT_COUNT = 10;
 
 export function emptyRouteSlots(): (DairyArrangementStop | null)[] {
-    return [null, null, null, null];
+    return Array.from({ length: DAIRY_ROUTE_BASE_SLOT_COUNT }, () => null);
 }
 
-/** تبدیل چیدمان قدیمی (فشرده) به ۴ اسلات ثابت */
+/** چیدمان قدیمی ۴تایی حفظ می‌شود؛ کارت بعد از خانهٔ چهارم حذف نمی‌شود و تا ۱۰ جا می‌ماند */
 export function ensureRouteSlots(
     stops: (DairyArrangementStop | null)[] | DairyArrangementStop[]
 ): (DairyArrangementStop | null)[] {
-    const slots = emptyRouteSlots();
-    const raw = stops as (DairyArrangementStop | null)[];
-    if (raw.length === DAIRY_ROUTE_SLOT_COUNT) {
-        for (let i = 0; i < DAIRY_ROUTE_SLOT_COUNT; i++) slots[i] = raw[i] ?? null;
-        return slots;
+    const raw = (stops || []) as (DairyArrangementStop | null)[];
+    const slots: (DairyArrangementStop | null)[] = [];
+    const limit = Math.min(raw.length, DAIRY_ROUTE_SLOT_COUNT);
+    for (let i = 0; i < limit; i++) slots[i] = raw[i] ?? null;
+    let lastFilled = -1;
+    for (let i = 0; i < slots.length; i++) {
+        if (slots[i]) lastFilled = i;
     }
-    for (let i = 0; i < Math.min(raw.length, DAIRY_ROUTE_SLOT_COUNT); i++) {
-        if (raw[i]) slots[i] = raw[i];
-    }
+    const len = Math.min(
+        DAIRY_ROUTE_SLOT_COUNT,
+        Math.max(DAIRY_ROUTE_BASE_SLOT_COUNT, lastFilled + 1)
+    );
+    while (slots.length < len) slots.push(null);
+    if (slots.length > len) slots.length = len;
     return slots;
+}
+
+function growSlotsForIncoming(
+    slots: (DairyArrangementStop | null)[],
+    targetIndex?: number
+): (DairyArrangementStop | null)[] {
+    const next = [...slots];
+    if (targetIndex != null && targetIndex >= next.length && targetIndex < DAIRY_ROUTE_SLOT_COUNT) {
+        while (next.length <= targetIndex) next.push(null);
+        return next;
+    }
+    const hasEmpty = next.some((s) => s == null);
+    if (!hasEmpty && next.length < DAIRY_ROUTE_SLOT_COUNT && (targetIndex == null || targetIndex >= next.length)) {
+        next.push(null);
+    }
+    return next;
 }
 
 export function routeStopsInOrder(route: DairyArrangementRoute): DairyArrangementStop[] {
@@ -89,9 +111,9 @@ function findSlotForDrag(slots: (DairyArrangementStop | null)[], dragKey: string
 }
 
 function resolveTargetSlot(targetIndex: number | undefined, slots: (DairyArrangementStop | null)[]): number {
-    if (targetIndex != null && targetIndex >= 0 && targetIndex < DAIRY_ROUTE_SLOT_COUNT) return targetIndex;
+    if (targetIndex != null && targetIndex >= 0 && targetIndex < slots.length) return targetIndex;
     const empty = slots.findIndex((s) => s == null);
-    return empty >= 0 ? empty : DAIRY_ROUTE_SLOT_COUNT - 1;
+    return empty >= 0 ? empty : Math.max(0, slots.length - 1);
 }
 
 /** قرار دادن در اسلات — اگر پر باشد جابجا (swap) می‌شود، هرگز تلفیق نمی‌شود */
@@ -102,12 +124,12 @@ function placeStopInSlots(
     stop: DairyArrangementStop
 ): (DairyArrangementStop | null)[] {
     const next = [...ensureRouteSlots(slots)];
-    if (fromSlot >= 0 && fromSlot < DAIRY_ROUTE_SLOT_COUNT) next[fromSlot] = null;
-    if (toSlot < 0 || toSlot >= DAIRY_ROUTE_SLOT_COUNT) return next;
+    if (fromSlot >= 0 && fromSlot < next.length) next[fromSlot] = null;
+    if (toSlot < 0 || toSlot >= next.length) return next;
 
     const existing = next[toSlot];
     next[toSlot] = stop;
-    if (existing && fromSlot >= 0 && fromSlot < DAIRY_ROUTE_SLOT_COUNT && fromSlot !== toSlot) {
+    if (existing && fromSlot >= 0 && fromSlot < next.length && fromSlot !== toSlot) {
         next[fromSlot] = existing;
     }
     return next;
@@ -269,7 +291,9 @@ export function routeFromAnnouncement(ann: FreightAnnouncement): DairyArrangemen
     const anchorCity = blocks[0].destination.city?.trim() || 'بدون شهر';
     const slots = emptyRouteSlots();
     blocks.forEach((b, i) => {
-        if (i < DAIRY_ROUTE_SLOT_COUNT) slots[i] = singleStop(b);
+        if (i >= DAIRY_ROUTE_SLOT_COUNT) return;
+        if (i >= slots.length) slots.push(null);
+        slots[i] = singleStop(b);
     });
     return {
         id: `route-${ann.id}`,
@@ -511,7 +535,7 @@ function reorderWithinRoute(
     const route = routes.find((r) => r.id === routeId);
     if (!route) return routes;
 
-    const slots = ensureRouteSlots(route.stops);
+    const slots = growSlotsForIncoming(ensureRouteSlots(route.stops), targetIndex);
     const fromSlot = findSlotForDrag(slots, dragKey);
     if (fromSlot < 0) return routes;
 
@@ -541,7 +565,9 @@ export function sortRouteStopsByAnnouncementOrder(
     });
     const next = emptyRouteSlots();
     sorted.forEach((s, i) => {
-        if (i < DAIRY_ROUTE_SLOT_COUNT) next[i] = s;
+        if (i >= DAIRY_ROUTE_SLOT_COUNT) return;
+        if (i >= next.length) next.push(null);
+        next[i] = s;
     });
     return { ...route, stops: next };
 }
@@ -611,8 +637,16 @@ export function moveBlockBetweenRoutes(
     const movingStop = sourceSlots[fromSlot];
     if (!movingStop) return routes;
 
-    const targetSlots = ensureRouteSlots(targetRoute.stops);
-    const toSlot = resolveTargetSlot(targetIndex, targetSlots);
+    const currentTargetSlots = ensureRouteSlots(targetRoute.stops);
+    const rowIsFull = currentTargetSlots.every((s) => s != null);
+    const growPastFull =
+        rowIsFull && currentTargetSlots.length < DAIRY_ROUTE_SLOT_COUNT;
+    const targetSlots = growPastFull
+        ? [...currentTargetSlots, null]
+        : growSlotsForIncoming(currentTargetSlots, targetIndex);
+    const toSlot = growPastFull
+        ? targetSlots.length - 1
+        : resolveTargetSlot(targetIndex, targetSlots);
 
     const nextSourceSlots = [...sourceSlots];
     nextSourceSlots[fromSlot] = null;
@@ -653,7 +687,7 @@ export function extractDestinationBlockFromRoutes(
 ): { routes: DairyArrangementRoute[]; block: DairyArrangementBlock; sourceRouteId: string } | null {
     for (const route of routes) {
         const slots = ensureRouteSlots(route.stops);
-        for (let i = 0; i < DAIRY_ROUTE_SLOT_COUNT; i++) {
+        for (let i = 0; i < slots.length; i++) {
             const stop = slots[i];
             if (!stop) continue;
             const blocks = stopBlocks(stop);
@@ -699,7 +733,7 @@ export function appendBlockToRouteEmptySlot(
     const targetRoute = routes.find((r) => r.id === targetRouteId);
     if (!targetRoute) return null;
 
-    const slots = ensureRouteSlots(targetRoute.stops);
+    const slots = growSlotsForIncoming(ensureRouteSlots(targetRoute.stops));
     const emptyIdx = slots.findIndex((s) => s == null);
     if (emptyIdx < 0) return null;
 
@@ -750,7 +784,7 @@ export function splitStopInRoute(
         if (r.id !== routeId) return r;
         const slots = ensureRouteSlots(r.stops);
         const next = [...slots];
-        for (let i = 0; i < DAIRY_ROUTE_SLOT_COUNT; i++) {
+        for (let i = 0; i < next.length; i++) {
             const stop = next[i];
             if (!stop) continue;
             const key = stopDragKey(stop);
@@ -759,10 +793,18 @@ export function splitStopInRoute(
             const blocks = stop.blocks;
             next[i] = singleStop(blocks[0]);
             let bi = 1;
-            for (let j = 0; j < DAIRY_ROUTE_SLOT_COUNT && bi < blocks.length; j++) {
-                if (j !== i && next[j] == null) {
-                    next[j] = singleStop(blocks[bi++]);
+            while (bi < blocks.length) {
+                let placed = false;
+                for (let j = 0; j < next.length; j++) {
+                    if (j !== i && next[j] == null) {
+                        next[j] = singleStop(blocks[bi++]);
+                        placed = true;
+                        break;
+                    }
                 }
+                if (placed) continue;
+                if (next.length >= DAIRY_ROUTE_SLOT_COUNT) break;
+                next.push(singleStop(blocks[bi++]));
             }
         }
         return { ...r, stops: next, sourceAnnouncementIds: collectAnnouncementIds(next) };
@@ -978,7 +1020,11 @@ function attachMissingDestinationsToRoutes(
             const route = result[existingIdx];
             const nextSlots = ensureRouteSlots(route.stops);
             for (const d of missing) {
-                const emptyIdx = nextSlots.findIndex((s) => s == null);
+                let emptyIdx = nextSlots.findIndex((s) => s == null);
+                if (emptyIdx < 0 && nextSlots.length < DAIRY_ROUTE_SLOT_COUNT) {
+                    nextSlots.push(null);
+                    emptyIdx = nextSlots.length - 1;
+                }
                 if (emptyIdx < 0) break;
                 nextSlots[emptyIdx] = singleStop(blockFromDestination(ann, d));
             }

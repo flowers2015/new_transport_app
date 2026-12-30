@@ -57,6 +57,8 @@ async function createDriverAppTables() {
     ON driver_app_points (trip_id, recorded_at DESC)
   `);
   await pool.query(`ALTER TABLE driver_app_points ADD COLUMN IF NOT EXISTS speed_kmh DOUBLE PRECISION`);
+  await pool.query(`ALTER TABLE driver_app_points ADD COLUMN IF NOT EXISTS zone_name VARCHAR(255)`);
+  await pool.query(`ALTER TABLE driver_app_points ADD COLUMN IF NOT EXISTS zone_status VARCHAR(32)`);
   await pool.query(`ALTER TABLE driver_app_trips ADD COLUMN IF NOT EXISTS last_speed_kmh DOUBLE PRECISION`);
   await pool.query(`ALTER TABLE driver_app_trips ADD COLUMN IF NOT EXISTS last_zone_name VARCHAR(255)`);
   await pool.query(`ALTER TABLE driver_app_trips ADD COLUMN IF NOT EXISTS last_zone_status VARCHAR(32)`);

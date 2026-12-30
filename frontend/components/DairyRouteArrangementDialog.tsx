@@ -487,11 +487,11 @@ const RouteRow: React.FC<{
                 )}
             </div>
 
-            <div className={`flex flex-row gap-1 ${mini ? 'min-h-[4rem]' : 'min-h-[5.5rem]'}`}>
+            <div className={`flex flex-row gap-1 overflow-x-auto ${mini ? 'min-h-[4rem]' : 'min-h-[5.5rem]'}`}>
                 {slots.map((stop, idx) => (
                     <div
                         key={`slot-${route.id}-${idx}`}
-                        className={`flex-1 min-w-0 rounded border border-dashed flex items-stretch ${
+                        className={`${slots.length > 4 ? 'min-w-[7.5rem] flex-1' : 'flex-1 min-w-0'} rounded border border-dashed flex items-stretch ${
                             assignmentLocked
                                 ? 'border-stone-400 bg-stone-300/40'
                                 : 'border-black/70 bg-stone-200/30'
@@ -1759,12 +1759,12 @@ const DairyRouteArrangementDialog: React.FC<Props> = ({
                     .map((b) => b.destinationId)
             );
             const neededAdds = suggestion.stops.filter((s) => !alreadyIds.has(s.destinationId));
-            const emptyCount = ensureRouteSlots(target.stops).filter((s) => s == null).length;
-            const emptyAfterRemove = emptyCount + [...removeIds].filter((id) => alreadyIds.has(id)).length;
+            const filledCount = routeStopsInOrder(target).length;
+            const emptyAfterRemove = 10 - filledCount + [...removeIds].filter((id) => alreadyIds.has(id)).length;
             if (neededAdds.length > emptyAfterRemove) {
                 alert(
                     emptyAfterRemove === 0
-                        ? 'این ردیف پر است (۴ مقصد). ابتدا یک مقصد را خالی کنید.'
+                        ? 'این ردیف پر است (۱۰ مقصد). ابتدا یک مقصد را خالی کنید.'
                         : `این ردیف فقط ${emptyAfterRemove.toLocaleString('fa-IR')} اسلات آزاد خواهد داشت.`
                 );
                 return;

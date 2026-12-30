@@ -2,7 +2,6 @@
   var TOKEN_KEY = 'driverAppToken';
   var INTERVAL_MS = 20 * 60 * 1000;
   var POLL_MS = 60 * 1000;
-  var POLL_MS = 5000;
   var token = localStorage.getItem(TOKEN_KEY) || '';
   var trip = null;
   var freight = null;
@@ -33,6 +32,69 @@
 
   function saveNativeSession() {
     if (nativeTracking() && token) CargoConfirmNative.saveSession(token);
+  }
+
+  function readSavedToken() {
+    var saved = localStorage.getItem(TOKEN_KEY) || '';
+    if (!saved && nativeApp() && CargoConfirmNative.getSession) {
+      saved = String(CargoConfirmNative.getSession() || '');
+    }
+    return saved;
+  }
+
+  function locationGranted() {
+    if (nativeApp() && CargoConfirmNative.hasLocationPermission) {
+      return Promise.resolve(Boolean(CargoConfirmNative.hasLocationPermission()));
+    }
+    return permissionState().then(function (state) {
+      return state === 'granted' || state == null;
+    });
+  }
+
+  var WHILE_USING_MSG =
+    'باید گزینه While using the app را انتخاب کنید. اگر Only this time یا Don’t allow را زده‌اید، تنظیمات را باز کنید و Location را روی While using the app بگذارید.';
+
+  function blockWithoutLocation() {
+    trip = null;
+    freight = null;
+    show(document.getElementById('tabBar'), false);
+    show(infoCard, false);
+    show(mapCard, false);
+    show(document.getElementById('historyCard'), false);
+    show(loginCard, false);
+    show(permCard, true);
+    document.getElementById('permErr').textContent = WHILE_USING_MSG;
+    document.getElementById('settingsBtn').classList.remove('hidden');
+  }
+
+  function restoreSession() {
+    token = readSavedToken();
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    return locationGranted().then(function (ok) {
+      if (!ok) {
+        blockWithoutLocation();
+        return;
+      }
+      show(permCard, false);
+      if (!token) {
+        show(loginCard, true);
+        return;
+      }
+      return api('/me')
+        .then(function (data) {
+          afterLogin({ token: token, trip: data.trip, freight: data.freight });
+        })
+        .catch(function (err) {
+          if (err && err.status === 401) {
+            localStorage.removeItem(TOKEN_KEY);
+            token = '';
+            show(loginCard, true);
+            return;
+          }
+          show(permCard, true);
+          document.getElementById('permErr').textContent = 'ورود قبلی ذخیره است. اتصال برقرار نشد؛ دوباره باز کنید.';
+        });
+    });
   }
 
   function openPermissionSettings() {
@@ -580,10 +642,11 @@
   }
 
   if (nativeApp()) {
-    show(permCard, false);
-    show(loginCard, true);
     checkAppUpdate();
     reportInstall();
+    restoreSession();
+  } else {
+    restoreSession();
   }
 
   document.getElementById('permBtn').onclick = function () {
@@ -597,26 +660,13 @@
         function () {
           document.getElementById('settingsBtn').classList.remove('hidden');
           openPermissionSettings();
-          reject(new Error('اجازه مکان قطع است'));
+          reject(new Error(WHILE_USING_MSG));
         }
       );
     });
     Promise.all([geo])
       .then(function () {
-        show(permCard, false);
-        if (token) {
-          api('/me')
-            .then(function (data) {
-              afterLogin({ token: token, trip: data.trip, freight: data.freight });
-            })
-            .catch(function () {
-              localStorage.removeItem(TOKEN_KEY);
-              token = '';
-              show(loginCard, true);
-            });
-        } else {
-          show(loginCard, true);
-        }
+        return restoreSession();
       })
       .catch(function (err) {
         errEl.textContent = err.message || 'اجازه مکان قطع است';
@@ -626,7 +676,12 @@
   document.getElementById('loginBtn').onclick = function () {
     var errEl = document.getElementById('loginErr');
     errEl.textContent = '';
-    api('/login', {
+    locationGranted().then(function (ok) {
+      if (!ok) {
+        blockWithoutLocation();
+        return;
+      }
+      return api('/login', {
       method: 'POST',
       body: {
         billOfLadingNumber: document.getElementById('bol').value,
@@ -637,6 +692,7 @@
       .catch(function (err) {
         errEl.textContent = err.message || 'ورود انجام نشد';
       });
+    });
   };
 
   document.getElementById('confirmBtn').onclick = function () {
@@ -666,7 +722,11 @@
   };
 
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState !== 'visible' || !trip || trip.confirmStatus !== 'confirmed') return;
+    if (document.visibilityState !== 'visible') return;
+    locationGranted().then(function (ok) {
+      if (!ok) blockWithoutLocation();
+    });
+    if (!trip || trip.confirmStatus !== 'confirmed') return;
     api('/me')
       .then(function (data) {
         var changed = trip && data.trip && trip.announcementId !== data.trip.announcementId;

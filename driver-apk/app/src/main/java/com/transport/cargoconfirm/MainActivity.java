@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
     private Button settingsBtn;
     private boolean askedOnce = false;
     private boolean askedBackground = false;
+    private boolean locationWasMissing = false;
     private String serverBase = "http://10.1.8.87:3000";
 
     @Override
@@ -80,8 +81,13 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (!hasLocationPermission()) {
-            if (askedOnce) showPermissionPanel(true);
+            locationWasMissing = true;
+            showPermissionPanel(true);
             return;
+        }
+        if (locationWasMissing && web.getUrl() != null) {
+            locationWasMissing = false;
+            web.reload();
         }
         if (!hasBackgroundPermission()) {
             showBackgroundPanel();
@@ -246,6 +252,18 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openSettings() {
             runOnUiThread(() -> openAppSettings());
+        }
+
+        @JavascriptInterface
+        public boolean hasLocationPermission() {
+            return MainActivity.this.hasLocationPermission();
+        }
+
+        @JavascriptInterface
+        public String getSession() {
+            String saved = getSharedPreferences(TrackingService.PREFS, MODE_PRIVATE)
+                    .getString(TrackingService.KEY_TOKEN, "");
+            return saved == null ? "" : saved;
         }
 
         @JavascriptInterface

@@ -52,6 +52,8 @@ import {
     formatDairyDestinationFreightCostsText,
     insertDairyCompactFreightExcelColumn,
     DAIRY_DEST_FREIGHT_EXCEL_HEADER,
+    FULL_DESTINATION_ORDINALS,
+    fullDestinationSlotCount,
     appendWarehouseLoadingExcelHeaders,
     isWarehouseLoadingExcelHeader,
     warehouseLoadingExcelValues,
@@ -2052,7 +2054,8 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
     const fullDestSubHeaders = isFullDairy
         ? ['نوع برند', 'کد LIS', 'محصولات', 'نماینده', 'مقصد', 'تناژ', 'تاریخ تحویل', 'ساعت تخلیه', 'کرایه (ریال)']
         : ['نماینده', 'مقصد', 'تناژ', 'تاریخ تحویل', 'ساعت تخلیه', 'کرایه (ریال)'];
-    const fullDestTotalCols = fullDestSubColCount * 4;
+    const fullDestSlotCount = fullDestinationSlotCount(isFullDairy);
+    const fullDestTotalCols = fullDestSubColCount * fullDestSlotCount;
     const commonCols = useMemo(() => visibleColumns, [visibleColumns]);
 
     const resolveExportColumns = useCallback(
@@ -2063,7 +2066,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
     /** اکسل کامل پاستوریزه — فقط ستون‌های توافق‌شده + استایل نمونه */
     const buildDairyFullExcelPayload = () => {
         const headers: string[] = [];
-        for (let i = 1; i <= 4; i++) {
+        for (let i = 1; i <= 10; i++) {
             headers.push(
                 `مقصد ${i} - نماینده`,
                 `مقصد ${i} - شهر`,
@@ -2098,7 +2101,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
 
         const rows: ExcelCellValue[][] = excelExportAnnouncements.map((ann) => {
             const row: ExcelCellValue[] = [];
-            for (let i = 0; i < 4; i++) {
+            for (let i = 0; i < 10; i++) {
                 const dest = ann.destinations?.[i];
                 if (dest) {
                     const tonnage =
@@ -2210,7 +2213,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         // برای Full Dairy/Ambient، headers مقاصد را اضافه می‌کنیم (پاستوریزه: برند/LIS/محصولات هم)
         if (isFullDairyAmbientMode) {
             const isFullDairyExport = activeLine === FreightLineType.Dairy;
-            for (let i = 1; i <= 4; i++) {
+            for (let i = 1; i <= (isFullDairyExport ? 10 : 4); i++) {
                 if (isFullDairyExport) {
                     headers.push(
                         `مقصد ${i} - نوع برند`,
@@ -2371,7 +2374,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             // برای Full Dairy/Ambient، مقاصد را اضافه می‌کنیم
             if (isFullDairyAmbientMode) {
                 const isFullDairyExport = activeLine === FreightLineType.Dairy;
-                for (let i = 0; i < 4; i++) {
+                for (let i = 0; i < (isFullDairyExport ? 10 : 4); i++) {
                     const dest = ann.destinations[i];
                     if (dest) {
                         const repType = resolveDestinationRepTypeLabel(ann, dest);
@@ -2558,7 +2561,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             
             if (isFullDairyAmbientMode) {
                 const isFullDairyExport = activeLine === FreightLineType.Dairy;
-                for (let i = 1; i <= 4; i++) {
+                for (let i = 1; i <= (isFullDairyExport ? 10 : 4); i++) {
                     if (isFullDairyExport) {
                         headers.push(
                             `مقصد ${i} - نوع برند`,
@@ -2747,8 +2750,8 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                 
                 if (isFullDairyAmbientMode) {
                     const isFullDairyExport = activeLine === FreightLineType.Dairy;
-                    for (let i = 0; i < 4; i++) {
-                        const dest = ann.destinations[i];
+                    for (let i = 0; i < (isFullDairyExport ? 10 : 4); i++) {
+                    const dest = ann.destinations[i];
                         if (dest) {
                             const repType = resolveDestinationRepTypeLabel(ann, dest);
                             const tonnage =
@@ -3318,7 +3321,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                                 : '[&_th]:px-1 [&_th]:py-1 [&_td]:px-1 [&_td]:py-1.5'
                         } ${
                             isFullDairyAmbient
-                                ? 'table-auto w-max min-w-[2800px]'
+                                ? `table-auto w-max ${isFullDairy ? 'min-w-[6200px]' : 'min-w-[2800px]'}`
                                 : `w-full table-fixed transport-live-fit-table${isDairyCompactTable ? ' transport-live-dairy-compact' : ''}`
                         }`}
                     >
@@ -3344,14 +3347,13 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                                                 />
                                             </th>
                                         ))}
-                                        <th colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد اول</th>
-                                        <th colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد دوم</th>
-                                        <th colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد سوم</th>
-                                        <th colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد چهارم</th>
+                                        {FULL_DESTINATION_ORDINALS.slice(0, fullDestSlotCount).map((label) => (
+                                        <th key={label} colSpan={fullDestSubColCount} className="p-2 text-center border-x">مقصد {label}</th>
+                                        ))}
                                         <th rowSpan={2} className="p-2 text-center align-middle sticky -left-px bg-gray-50 freight-sticky-corner col-operations" style={{width: '180px'}}>{isWarehouseKeeper ? 'عملیات بارگیری' : 'عملیات'}</th>
                                     </tr>
                                     <tr>
-                                        {[1, 2, 3, 4].map(i => (
+                                        {Array.from({ length: fullDestSlotCount }, (_, idx) => idx + 1).map(i => (
                                             <React.Fragment key={i}>
                                                 {fullDestSubHeaders.map((sub) => {
                                                     const key = `مقصد${i}-${sub}`;
@@ -3614,7 +3616,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                                                     {col.render(ann, idx, props)}
                                                 </td>
                                             ))}
-                                            {[0, 1, 2, 3].map(i => {
+                                            {Array.from({ length: fullDestSlotCount }, (_, i) => i).map(i => {
                                                 const dest = ann.destinations[i];
                                                 if (isFullDairy) {
                                                     return (

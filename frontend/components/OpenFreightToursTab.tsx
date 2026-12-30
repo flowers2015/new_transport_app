@@ -50,6 +50,12 @@ type DriverGps = {
   lastFailReason?: string | null;
   pointCount?: number;
   trackingEndedAt?: string | null;
+  zoneVisits?: Array<{
+    zone?: string | null;
+    enteredAt?: string | null;
+    durationFa?: string | null;
+    inside?: boolean;
+  }>;
   freight?: { announcementId?: string | null; lineType?: string | null } | null;
 };
 
@@ -1248,7 +1254,9 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                 </th>
               ))}
               <th
-                className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0 min-w-[28rem]"
+                className={`p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0 ${
+                  fleetScope === 'personal' ? 'w-16' : 'min-w-[28rem]'
+                }`}
                 title={
                   fleetScope === 'personal'
                     ? 'تعداد نقاط ثبت‌شده اپ راننده'
@@ -1258,10 +1266,12 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                 {fleetScope === 'personal' ? 'نقاط اپ' : 'توقف حصار (≥۳۰د)'}
               </th>
               <th
-                className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0"
+                className={`p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0 ${
+                  fleetScope === 'personal' ? 'min-w-[18rem]' : ''
+                }`}
                 title={
                   fleetScope === 'personal'
-                    ? 'آخرین حصار از موقعیت اپ راننده'
+                    ? 'حصارهایی که اپ راننده دیده، با ساعت ورود و مدت'
                     : 'ورود/خروج حصار مشتری — دالان جاده‌ای (نام چند شهر با خط تیره) نشان داده نمی‌شود'
                 }
               >
@@ -1473,11 +1483,27 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                     <FenceStopStrip stops={r.fenceStops} />
                   )}
                 </td>
-                <td className="p-2 border-l max-w-[140px]">
+                <td className={`p-2 border-l ${fleetScope === 'personal' ? 'min-w-[18rem]' : 'max-w-[140px]'}`}>
                   {fleetScope === 'personal' ? (
-                    <span className="text-slate-600">
-                      {driverByAnn[r.announcementId]?.lastZoneName || 'موقعیت اپ نیست'}
-                    </span>
+                    (driverByAnn[r.announcementId]?.zoneVisits || []).length ? (
+                      <ul className="space-y-1 max-h-28 overflow-y-auto text-[11px]">
+                        {(driverByAnn[r.announcementId]?.zoneVisits || []).map((visit, i) => (
+                          <li key={`${visit.zone}-${visit.enteredAt}-${i}`} className="border-b border-slate-100 pb-0.5">
+                            <div className="font-medium text-slate-800">{visit.zone || '—'}</div>
+                            <div className="text-slate-500 tabular-nums">
+                              {visit.enteredAt ? new Date(visit.enteredAt).toLocaleString('fa-IR') : '—'}
+                              {' · '}
+                              {visit.durationFa || '—'}
+                              {visit.inside ? ' · داخل' : ''}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-slate-400">
+                        {driverByAnn[r.announcementId]?.lastZoneName || 'حصاری دیده نشده'}
+                      </span>
+                    )
                   ) : (r.zoneVisits || []).length ? (
                     <ul className="space-y-1 max-h-24 overflow-y-auto text-[10px]">
                       {(r.zoneVisits || []).map((z, i) => (

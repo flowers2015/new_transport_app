@@ -245,7 +245,7 @@ export function applyTransportLiveFilters(
 
         for (const [header, filterValue] of activeColumnFilters) {
             const needle = normalizeFilterText(filterValue);
-            const destMatch = header.match(/^مقصد(\d)-(.+)$/);
+            const destMatch = header.match(/^مقصد(\d+)-(.+)$/);
             if (destMatch) {
                 const destIndex = parseInt(destMatch[1], 10) - 1;
                 const sub = destMatch[2];

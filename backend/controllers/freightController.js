@@ -2369,6 +2369,10 @@ async function updateFreightAnnouncement(req, res) {
       const isKeeper = isWarehouseKeeperRole(role);
       const isDairyAnnouncement = isDairyLineTypeValue(lineType || oldRecord.line_type);
       const isIceCreamAnnouncement = isIceCreamLineType(oldRecord.line_type);
+      if (isDairyAnnouncement && Array.isArray(destinations) && destinations.length > 10) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ message: 'اعلام بار پاستوریزه حداکثر ۱۰ مقصد دارد.' });
+      }
 
       // مسیر باریک بستنی: فقط سکو / حواله‌گیر / ارجاع به بارچین — بدون کد LIS و بدون اجبار فیلد
       if (remittanceOnlyRequested) {
@@ -3563,6 +3567,9 @@ async function createFreightAnnouncement(req, res) {
 
     if (!loadingDate || !lineType || !vehicleType) {
       return res.status(400).json({ message: 'loadingDate, lineType and vehicleType are required.' });
+    }
+    if (isDairyLineTypeValue(lineType) && Array.isArray(destinations) && destinations.length > 10) {
+      return res.status(400).json({ message: 'اعلام بار پاستوریزه حداکثر ۱۰ مقصد دارد.' });
     }
 
     const weekDayInput =
@@ -12152,7 +12159,7 @@ async function transferDestination(req, res) {
     return res.status(400).json({ message: 'پارامترهای destinationId، targetAnnouncementId و newPosition الزامی است.' });
   }
 
-  if (newPosition < 1 || newPosition > 4) {
+  if (newPosition < 1) {
     return res.status(400).json({ message: 'موقعیت جدید باید بین 1 تا 4 باشد.' });
   }
 
@@ -12175,6 +12182,20 @@ async function transferDestination(req, res) {
       return res.status(404).json({ message: 'اعلام بار هدف یافت نشد.' });
     }
     const targetAnn = targetRows[0];
+    const targetLine = await client.query(
+      `SELECT line_type FROM freight_announcements WHERE id = $1`,
+      [targetAnnouncementId]
+    );
+    const dairyTarget = isDairyLineTypeValue(targetLine.rows[0]?.line_type);
+    const maxPosition = dairyTarget ? 10 : 4;
+    if (newPosition > maxPosition) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        message: dairyTarget
+          ? 'موقعیت جدید باید بین 1 تا 10 باشد.'
+          : 'موقعیت جدید باید بین 1 تا 4 باشد.',
+      });
+    }
 
     // مقصد را با id پیدا کن؛ اگر روی source درخواستی نبود، مالک فعلی را بگیر
     let effectiveSourceId = sourceAnnouncementId;
@@ -12250,6 +12271,14 @@ async function transferDestination(req, res) {
        ${orderByClause}`,
       [targetAnnouncementId]
     );
+    if (
+      dairyTarget &&
+      String(effectiveSourceId) !== String(targetAnnouncementId) &&
+      targetDestRows.filter((d) => String(d.id) !== String(destinationId)).length >= 10
+    ) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ message: 'اعلام بار پاستوریزه حداکثر ۱۰ مقصد دارد.' });
+    }
 
     console.log('🔍 [transferDestination] Target destinations before transfer:', {
       targetAnnouncementId,

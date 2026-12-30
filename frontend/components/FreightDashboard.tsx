@@ -2390,7 +2390,8 @@ const FreightDashboard: React.FC<FreightDashboardProps> = (props) => {
     const isFullDairy = viewMode === 'full' && activeTab === FreightLineType.Dairy;
     const fullDestSubColCount = isFullDairy ? DAIRY_DEST_SUB_COL_COUNT : AMBIENT_DEST_SUB_COL_COUNT;
     const fullDestSubHeaders = isFullDairy ? DAIRY_DEST_SUB_HEADERS : AMBIENT_DEST_SUB_HEADERS;
-    const fullDestTotalCols = fullDestSubColCount * 4;
+    const fullDestSlotCount = isFullDairy ? 10 : 4;
+    const fullDestTotalCols = fullDestSubColCount * fullDestSlotCount;
     // فیلتر کردن checkbox و عملیات از commonCols - checkbox جداگانه render می‌شود
     const commonCols = useMemo(() => visibleColumns.filter(c => c.header !== 'عملیات' && c.header !== ''), [visibleColumns]);
     const actionCol = useMemo(() => visibleColumns.find(c => c.header === 'عملیات'), [visibleColumns]);
@@ -2477,7 +2478,9 @@ const FreightDashboard: React.FC<FreightDashboardProps> = (props) => {
                                 className={
                                     isDairyCompactTable
                                         ? 'w-full table-fixed planning-dairy-compact text-sm'
-                                        : isFullDairyAmbient
+                                        : isFullDairy
+                                          ? 'text-sm planning-dairy-full table-auto w-max min-w-[6200px]'
+                                          : isFullDairyAmbient
                                           ? 'w-full text-sm planning-dairy-full'
                                           : 'w-full text-sm'
                                 }
@@ -2511,10 +2514,9 @@ const FreightDashboard: React.FC<FreightDashboardProps> = (props) => {
                                                         ) : null}
                                                     </th>
                                                 ))}
-                                                <th colSpan={fullDestSubColCount} className="p-2 text-center border-x border">مقصد اول</th>
-                                                <th colSpan={fullDestSubColCount} className="p-2 text-center border-x border">مقصد دوم</th>
-                                                <th colSpan={fullDestSubColCount} className="p-2 text-center border-x border">مقصد سوم</th>
-                                                <th colSpan={fullDestSubColCount} className="p-2 text-center border-x border">مقصد چهارم</th>
+                                                {['اول', 'دوم', 'سوم', 'چهارم', 'پنجم', 'ششم', 'هفتم', 'هشتم', 'نهم', 'دهم'].slice(0, fullDestSlotCount).map((label) => (
+                                                <th key={label} colSpan={fullDestSubColCount} className="p-2 text-center border-x border">مقصد {label}</th>
+                                                ))}
                                                 {actionCol && (
                                                     <th
                                                         key={actionCol.header}
@@ -2527,7 +2529,7 @@ const FreightDashboard: React.FC<FreightDashboardProps> = (props) => {
                                                 )}
                                             </tr>
                                             <tr>
-                                                {[1, 2, 3, 4].map(i => (
+                                                {Array.from({ length: fullDestSlotCount }, (_, idx) => idx + 1).map(i => (
                                                     <React.Fragment key={i}>
                                                         {fullDestSubHeaders.map((header) => {
                                                             const key = `مقصد${i}-${header}`;
@@ -2643,7 +2645,7 @@ const FreightDashboard: React.FC<FreightDashboardProps> = (props) => {
                                                         />
                                                     </td>
                                                     {commonCols.map(col => <td key={col.header} className="p-2 text-center border">{col.render(ann, idx, { ...props, ...tableCellProps }, activeTab as FreightLineType)}</td>)}
-                                                    {[0, 1, 2, 3].map(i => {
+                                                    {Array.from({ length: fullDestSlotCount }, (_, i) => i).map(i => {
                                                         const dest = ann.destinations[i];
                                                         if (isFullDairy) {
                                                             return (
@@ -3369,7 +3371,7 @@ const AnnouncementPanel: React.FC<{
 
     const addDestination = () => {
         if (isDairyLisCodeOnlyEdit) return;
-        if (destinations.length < 4) {
+        if (destinations.length < (lineType === FreightLineType.Dairy ? 10 : 4)) {
             const newDest =
                 lineType === FreightLineType.Dairy
                     ? createInitialDairyDestination(currentUserId)
@@ -4316,7 +4318,7 @@ const AnnouncementPanel: React.FC<{
                                     </div>
                                 ))}
                             </div>
-                            {destinations.length < 4 && (
+                            {destinations.length < (lineType === FreightLineType.Dairy ? 10 : 4) && (
                                 <button
                                     type="button"
                                     onClick={addDestination}
@@ -4870,7 +4872,7 @@ const AnnouncementPanel: React.FC<{
                                     </div>
                                     );
                                 })}
-                                {destinations.length < 4 && !isDairyLisCodeOnlyEdit && (
+                                {destinations.length < (lineType === FreightLineType.Dairy ? 10 : 4) && !isDairyLisCodeOnlyEdit && (
                                     <button type="button" onClick={addDestination} className="text-sm text-sky-600 hover:underline mt-2">
                                         {isDairyNextDestEdit ? '+ افزودن مقصد بعدی' : '+ افزودن مقصد'}
                                     </button>
