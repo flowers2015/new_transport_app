@@ -61,6 +61,7 @@ router.get('/history', ctrl.requireDriverTrip, ctrl.history);
 router.post('/end', ctrl.requireDriverTrip, ctrl.end);
 
 router.get('/install-stats', ...dashRead, ctrl.installStats);
+router.get('/tracks', ...dashRead, ctrl.tracks);
 router.get('/trips', ...dashRead, ctrl.listTrips);
 router.get('/trips/:id', ...dashRead, ctrl.getTrip);
 router.post('/trips/:id/refresh', ...dashWrite, ctrl.refreshTrip);

@@ -44,6 +44,7 @@ function shortFailReason(trip) {
   if (trip.last_fail_reason === 'unavailable') return 'موقعیت گوشی خاموش است';
   if (trip.last_fail_reason === 'timeout') return 'موقعیت گوشی نیامد';
   if (trip.last_fail_reason === 'offline') return 'اینترنت راننده قطع است';
+  if (trip.last_fail_reason === 'cap') return 'سقف زمانی؛ فقط با به‌روزرسانی';
   const seen = trip.last_app_seen_at ? new Date(trip.last_app_seen_at).getTime() : 0;
   if (!seen || Date.now() - seen > APP_STALE_MS) return 'اپ باز نیست';
   return 'موقعیت تازه نرسید';
@@ -327,6 +328,8 @@ function publicTrip(trip) {
     lastZoneName: trip.last_zone_name || null,
     lastZoneStatus: trip.last_zone_status || null,
     lastAt: trip.last_at,
+    lastFailReason: trip.last_fail_reason || null,
+    announcementId: trip.announcement_id,
     locationRequestedAt: trip.location_requested_at,
     lastPermissionState: trip.last_permission_state,
     locationIntervalMs: LOCATION_INTERVAL_MS,
@@ -370,6 +373,119 @@ function normalizeSpeedKmh(speed) {
   return Math.round(n * 10) / 10;
 }
 
+async function approvedMissionDays(announcementId) {
+  const dest = await pool.query(
+    `SELECT city FROM freight_destinations WHERE freight_announcement_id = $1`,
+    [announcementId]
+  );
+  const cities = dest.rows.map((r) => String(r.city || '').trim()).filter(Boolean);
+  if (!cities.length) return null;
+  const routes = await pool.query(
+    `
+    SELECT city, approved_allowance, expected_days
+    FROM dispatch_routes
+    WHERE is_active IS NOT FALSE
+    `
+  );
+  let best = null;
+  for (const city of cities) {
+    const key = city.replace(/\s+/g, '').toLowerCase();
+    for (const route of routes.rows) {
+      const routeKey = String(route.city || '').replace(/\s+/g, '').toLowerCase();
+      if (!routeKey || (routeKey !== key && !key.includes(routeKey) && !routeKey.includes(key))) continue;
+      const raw = route.approved_allowance != null && route.approved_allowance !== ''
+        ? route.approved_allowance
+        : route.expected_days;
+      const days = Number(String(raw || '').replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+      if (!Number.isFinite(days) || days <= 0) continue;
+      if (!best || days > best) best = days;
+    }
+  }
+  return best;
+}
+
+async function trackingCapAt(trip) {
+  const start = trip.tracking_started_at || trip.confirmed_at;
+  if (!start) return null;
+  const days = await approvedMissionDays(trip.announcement_id);
+  if (!days) return null;
+  return new Date(new Date(start).getTime() + (days / 2) * 24 * 60 * 60 * 1000);
+}
+
+function manualRefreshOpen(trip) {
+  if (!trip.location_requested_at) return false;
+  return Date.now() - new Date(trip.location_requested_at).getTime() < 3 * 60 * 1000;
+}
+
+async function latestPersonalAnnouncement(phone) {
+  const { rows } = await pool.query(
+    `
+    SELECT fa.id,
+           COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) AS assigned_at
+    FROM freight_announcements fa
+    LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
+    LEFT JOIN personal_drivers pd ON fa.assigned_driver_id = pd.id
+    WHERE fa.status NOT IN ('Cancelled', 'Reannounced')
+      AND (
+        pd.id IS NOT NULL
+        OR COALESCE(fa.assignment_type, '') ILIKE '%person%'
+        OR COALESCE(fa.assignment_type, '') ILIKE '%شخص%'
+      )
+      AND (
+        right(regexp_replace(COALESCE(d.mobile, ''), '\\D', '', 'g'), 10) = right($1, 10)
+        OR right(regexp_replace(COALESCE(pd.mobile, ''), '\\D', '', 'g'), 10) = right($1, 10)
+        OR right(regexp_replace(COALESCE(fa.helper_driver_contact, ''), '\\D', '', 'g'), 10) = right($1, 10)
+      )
+    ORDER BY COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) DESC
+    LIMIT 1
+    `,
+    [phone]
+  );
+  return rows[0] || null;
+}
+
+async function adoptLatestAssignment(trip) {
+  if (!trip || !trip.phone_norm) return trip;
+  const latest = await latestPersonalAnnouncement(trip.phone_norm);
+  if (!latest || String(latest.id) === String(trip.announcement_id)) return trip;
+  if (trip.tracking_ended_at) return trip;
+  await endTrip(trip.id, 'replaced');
+  await pool.query(`UPDATE driver_app_trips SET token_hash = $2 WHERE id = $1`, [
+    trip.id,
+    `ended-${trip.id}`,
+  ]);
+  const existing = await pool.query(
+    `SELECT id FROM driver_app_trips WHERE announcement_id = $1 AND phone_norm = $2`,
+    [latest.id, trip.phone_norm]
+  );
+  let nextId = existing.rows[0]?.id;
+  if (!nextId) {
+    nextId = newId();
+    await pool.query(
+      `INSERT INTO driver_app_trips (
+         id, announcement_id, bill_of_lading_number, phone_norm, token_hash,
+         confirm_status, confirmed_at, tracking_started_at, last_app_seen_at
+       ) VALUES ($1, $2, $3, $4, $5, 'confirmed', NOW(), NOW(), NOW())`,
+      [nextId, latest.id, trip.bill_of_lading_number, trip.phone_norm, trip.token_hash]
+    );
+  } else {
+    await pool.query(
+      `UPDATE driver_app_trips
+       SET token_hash = $2,
+           confirm_status = 'confirmed',
+           confirmed_at = COALESCE(confirmed_at, NOW()),
+           tracking_started_at = COALESCE(tracking_started_at, NOW()),
+           tracking_ended_at = NULL,
+           end_reason = NULL,
+           last_app_seen_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [nextId, trip.token_hash]
+    );
+  }
+  return getTripById(nextId);
+}
+
 async function savePoint(trip, { lat, lng, accuracy, speed, permissionState }) {
   if (trip.confirm_status !== 'confirmed') {
     const err = new Error('ابتدا اطلاعات را تأیید کنید');
@@ -380,6 +496,19 @@ async function savePoint(trip, { lat, lng, accuracy, speed, permissionState }) {
     const err = new Error('این سفر تمام شده است');
     err.status = 409;
     throw err;
+  }
+  const capAt = await trackingCapAt(trip);
+  if (capAt && Date.now() > capAt.getTime() && !manualRefreshOpen(trip)) {
+    await pool.query(
+      `UPDATE driver_app_trips
+       SET last_fail_reason = 'cap', last_app_seen_at = NOW(), updated_at = NOW()
+       WHERE id = $1`,
+      [trip.id]
+    );
+    const capped = publicTrip(await getTripById(trip.id));
+    capped.trackingCapped = true;
+    capped.capAt = capAt.toISOString();
+    return capped;
   }
   const latN = Number(lat);
   const lngN = Number(lng);
@@ -542,10 +671,17 @@ async function listDriverHistory(trip) {
       fa.announcement_code,
       fa.line_type,
       fa.origin_city,
+      fa.cargo_value,
       fa.total_freight_cost,
       fa.loading_date,
+      fa.loading_started_at,
+      fa.loading_ended_at,
       fa.status,
-      COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) AS trip_at
+      fa.vehicle_plate,
+      fa.assignment_finalized_at,
+      COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) AS trip_at,
+      COALESCE(NULLIF(TRIM(fa.assigned_driver_name), ''), NULLIF(TRIM(d.name), ''), NULLIF(TRIM(pd.name), '')) AS driver_name,
+      COALESCE(d.mobile, pd.mobile, fa.helper_driver_contact) AS driver_mobile
     FROM freight_announcements fa
     LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
     LEFT JOIN personal_drivers pd ON fa.assigned_driver_id = pd.id
@@ -571,7 +707,7 @@ async function listDriverHistory(trip) {
   if (ids.length) {
     const dest = await pool.query(
       `
-      SELECT freight_announcement_id, city
+      SELECT freight_announcement_id, city, unload_time, delivery_date
       FROM freight_destinations
       WHERE freight_announcement_id = ANY($1::varchar[])
       ORDER BY created_at ASC
@@ -580,22 +716,35 @@ async function listDriverHistory(trip) {
     );
     for (const d of dest.rows) {
       if (!destById[d.freight_announcement_id]) destById[d.freight_announcement_id] = [];
-      if (d.city) destById[d.freight_announcement_id].push(d.city);
+      destById[d.freight_announcement_id].push({
+        city: d.city || null,
+        unloadTime: d.unload_time || null,
+        deliveryDate: d.delivery_date || null,
+      });
     }
   }
   let total = 0;
   const out = rows.map((r) => {
     const cost = r.total_freight_cost != null ? Number(r.total_freight_cost) : null;
     if (Number.isFinite(cost)) total += cost;
+    const dests = destById[r.id] || [];
     return {
       id: r.id,
       billOfLadingNumber: r.bill_of_lading_number || r.announcement_code || null,
       lineType: r.line_type || null,
       originCity: r.origin_city || null,
-      destinations: destById[r.id] || [],
+      destinations: dests.map((d) => d.city).filter(Boolean),
+      destinationDetails: dests,
+      cargoValue: r.cargo_value != null ? Number(r.cargo_value) : null,
       freightCost: Number.isFinite(cost) ? cost : null,
       loadingDate: r.loading_date || null,
+      loadingStartedAt: r.loading_started_at || null,
+      loadingEndedAt: r.loading_ended_at || null,
+      assignedAt: r.assignment_finalized_at || r.trip_at || null,
       tripAt: r.trip_at || null,
+      driverName: r.driver_name || null,
+      driverMobile: r.driver_mobile || null,
+      vehiclePlate: r.vehicle_plate || null,
       status: r.status || null,
     };
   });
@@ -637,6 +786,32 @@ async function installStats() {
   };
 }
 
+async function listTracks(announcementIds) {
+  const ids = (announcementIds || []).map(String).filter(Boolean).slice(0, 80);
+  if (!ids.length) return [];
+  const { rows } = await pool.query(
+    `
+    SELECT t.announcement_id, p.lat, p.lng, p.recorded_at
+    FROM driver_app_points p
+    JOIN driver_app_trips t ON t.id = p.trip_id
+    WHERE t.announcement_id = ANY($1::varchar[])
+      AND t.confirm_status = 'confirmed'
+    ORDER BY t.announcement_id, p.recorded_at ASC
+    `,
+    [ids]
+  );
+  const byId = {};
+  for (const row of rows) {
+    if (!byId[row.announcement_id]) byId[row.announcement_id] = [];
+    byId[row.announcement_id].push({
+      lat: Number(row.lat),
+      lng: Number(row.lng),
+      at: row.recorded_at,
+    });
+  }
+  return Object.keys(byId).map((id) => ({ announcementId: id, points: byId[id].slice(-200) }));
+}
+
 async function listDashboardTrips() {
   await closeCancelledTrips();
   try {
@@ -673,6 +848,9 @@ module.exports = {
   listDashboardTrips,
   dashboardTrip,
   listDriverHistory,
+  adoptLatestAssignment,
+  trackingCapAt,
+  listTracks,
   recordInstall,
   installStats,
 };

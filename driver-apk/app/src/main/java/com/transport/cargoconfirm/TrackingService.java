@@ -243,7 +243,10 @@ public class TrackingService extends Service {
     private void createChannel() {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL, "Tracking", NotificationManager.IMPORTANCE_LOW);
+                CHANNEL, "Tracking", NotificationManager.IMPORTANCE_MIN);
+        channel.setShowBadge(false);
+        channel.enableVibration(false);
+        channel.setSound(null, null);
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) nm.createNotificationChannel(channel);
     }

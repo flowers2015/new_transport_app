@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiUrl, getAuthHeaders } from '../utils/apiConfig';
 import GpsFleetLiveMap, { FleetMapVehicle } from './GpsFleetLiveMap';
-import PersonalDriverLocationTab from './PersonalDriverLocationTab';
 import { isInspectionRole } from '../utils/roleAccess';
 
 type TimeStack = { jalali?: string | null; time?: string | null };
@@ -38,6 +37,20 @@ type DelayNote = {
 type DelayCatalogs = {
   justified: Array<{ code: string; label: string }>;
   reasons: Record<string, Array<{ code: string; label: string }>>;
+};
+
+type DriverGps = {
+  id: string;
+  announcementId?: string | null;
+  lastLat?: number | null;
+  lastLng?: number | null;
+  lastAt?: string | null;
+  lastSpeedKmh?: number | null;
+  lastZoneName?: string | null;
+  lastFailReason?: string | null;
+  pointCount?: number;
+  trackingEndedAt?: string | null;
+  freight?: { announcementId?: string | null; lineType?: string | null } | null;
 };
 
 type OpenTourRow = {
@@ -194,6 +207,14 @@ type SortKey =
 
 const timeKey = (stack?: TimeStack | null) =>
   stack?.jalali ? `${stack.jalali} ${stack.time || ''}` : '';
+
+const driverLineKey = (line?: string | null) => {
+  const s = String(line || '');
+  if (/IceCream|بستنی/i.test(s)) return 'IceCream';
+  if (/Ambient|فروتلند|لبنیات/i.test(s)) return 'Ambient';
+  if (/Dairy|Pastur|پاستوریزه/i.test(s)) return 'Dairy';
+  return s;
+};
 
 const missionLabel = (r: OpenTourRow) => {
   if (r.approvedMissionDays != null && Number.isFinite(r.approvedMissionDays)) {
@@ -549,6 +570,10 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [fleetScope, setFleetScope] = useState<'company' | 'personal'>('company');
   const [personalPage, setPersonalPage] = useState(1);
+  const [driverByAnn, setDriverByAnn] = useState<Record<string, DriverGps>>({});
+  const [driverTrails, setDriverTrails] = useState<Record<string, Array<{ lat: number; lng: number }>>>({});
+  const [mapLine, setMapLine] = useState('all');
+  const [refreshingAnn, setRefreshingAnn] = useState<string | null>(null);
   const [kingEventsMeta, setKingEventsMeta] = useState<KingEventsMeta | null>(null);
   const [zoneBackgroundSync, setZoneBackgroundSync] = useState(false);
   const loadGenRef = useRef(0);
@@ -652,6 +677,54 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
     }, 10 * 60 * 1000);
     return () => window.clearInterval(t);
   }, [load]);
+
+  const loadDriverGps = useCallback(async () => {
+    if (fleetScope !== 'personal') return;
+    const res = await fetch(getApiUrl('/driver-app/trips'), { headers: authHeaders() });
+    const data = await res.json().catch(() => ({}));
+    const trips = Array.isArray(data.trips) ? data.trips : [];
+    const next: Record<string, DriverGps> = {};
+    for (const trip of trips as DriverGps[]) {
+      const ann = trip.freight?.announcementId || trip.announcementId;
+      if (ann) next[String(ann)] = trip;
+    }
+    setDriverByAnn(next);
+    const ids = Object.keys(next);
+    if (!ids.length) {
+      setDriverTrails({});
+      return;
+    }
+    const tracksRes = await fetch(getApiUrl(`/driver-app/tracks?ids=${encodeURIComponent(ids.join(','))}`), {
+      headers: authHeaders(),
+    });
+    const tracksBody = await tracksRes.json().catch(() => ({}));
+    const trails: Record<string, Array<{ lat: number; lng: number }>> = {};
+    for (const track of tracksBody.tracks || []) {
+      trails[String(track.announcementId)] = Array.isArray(track.points) ? track.points : [];
+    }
+    setDriverTrails(trails);
+  }, [fleetScope]);
+
+  useEffect(() => {
+    if (fleetScope !== 'personal') return;
+    loadDriverGps().catch(() => {});
+  }, [fleetScope, items, loadDriverGps]);
+
+  const refreshDriver = async (announcementId: string) => {
+    const trip = driverByAnn[announcementId];
+    if (!trip) return;
+    setRefreshingAnn(announcementId);
+    try {
+      await fetch(getApiUrl(`/driver-app/trips/${trip.id}/refresh`), {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      await new Promise((r) => setTimeout(r, 8000));
+      await loadDriverGps();
+    } finally {
+      setRefreshingAnn(null);
+    }
+  };
 
   useEffect(() => {
     fetch(getApiUrl('gps-live/open-freight-tours/delay-catalogs'), { headers: authHeaders() })
@@ -853,19 +926,21 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
   const mapVehicle: FleetMapVehicle | null = useMemo(() => {
     if (dialog?.type !== 'map') return null;
     const r = dialog.row;
-    const lat = r.liveGps?.lat;
-    const lng = r.liveGps?.lng;
-    if (lat == null || lng == null || !r.vehicleCode) return null;
+    const driver = fleetScope === 'personal' ? driverByAnn[r.announcementId] : null;
+    const lat = driver?.lastLat ?? r.liveGps?.lat;
+    const lng = driver?.lastLng ?? r.liveGps?.lng;
+    const code = r.vehicleCode || r.driverName || r.announcementId;
+    if (lat == null || lng == null || !code) return null;
     return {
-      vehicleCode: r.vehicleCode,
+      vehicleCode: String(code),
       plateNumber: r.vehiclePlate,
       lat: Number(lat),
       lng: Number(lng),
-      statusBucket: r.liveGps?.moving ? 'moving' : 'stopped',
-      statusLabel: r.liveGps?.statusLabel,
-      speed: r.liveGps?.speed,
+      statusBucket: driver ? (driver.trackingEndedAt ? 'stopped' : 'moving') : r.liveGps?.moving ? 'moving' : 'stopped',
+      statusLabel: driver?.lastZoneName || r.liveGps?.statusLabel,
+      speed: driver?.lastSpeedKmh ?? r.liveGps?.speed,
     };
-  }, [dialog]);
+  }, [dialog, fleetScope, driverByAnn]);
 
   return (
     <div className="space-y-4">
@@ -1045,7 +1120,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
         </button>
       </div>
 
-      {(zoneBackgroundSync || loading) && (
+      {fleetScope !== 'personal' && (zoneBackgroundSync || loading) && (
         <div className="text-[11px] text-sky-900 bg-sky-50 border border-sky-200 rounded-md p-2 flex items-center gap-2">
           <span className="inline-block w-3 h-3 border-2 border-sky-600 border-t-transparent rounded-full animate-spin" />
           <span>
@@ -1174,15 +1249,23 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
               ))}
               <th
                 className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0 min-w-[28rem]"
-                title="توقف ≥۳۰ دقیقه در حصار غیرستاد — دالان و مجموعه تهران نیست. ۴ کارت در یک نگاه، بقیه اسکرول افقی"
+                title={
+                  fleetScope === 'personal'
+                    ? 'تعداد نقاط ثبت‌شده اپ راننده'
+                    : 'توقف ≥۳۰ دقیقه در حصار غیرستاد — دالان و مجموعه تهران نیست. ۴ کارت در یک نگاه، بقیه اسکرول افقی'
+                }
               >
-                توقف حصار (≥۳۰د)
+                {fleetScope === 'personal' ? 'نقاط اپ' : 'توقف حصار (≥۳۰د)'}
               </th>
               <th
                 className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0"
-                title="ورود/خروج حصار مشتری — دالان جاده‌ای (نام چند شهر با خط تیره) نشان داده نمی‌شود"
+                title={
+                  fleetScope === 'personal'
+                    ? 'آخرین حصار از موقعیت اپ راننده'
+                    : 'ورود/خروج حصار مشتری — دالان جاده‌ای (نام چند شهر با خط تیره) نشان داده نمی‌شود'
+                }
               >
-                رویداد حصار (مشتری)
+                {fleetScope === 'personal' ? 'حصار اپ' : 'رویداد حصار (مشتری)'}
               </th>
               <th className="p-2 border-b border-slate-200 bg-slate-100 sticky top-0">نقشه</th>
             </tr>
@@ -1226,7 +1309,14 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                       sub="از زمان شروع بارگیری (حصار انبار نیامده)"
                     />
                   ) : (
-                    <TimeCell stack={null} sub={zoneEmptyHint(r) || undefined} />
+                    <TimeCell
+                      stack={null}
+                      sub={
+                        fleetScope === 'personal'
+                          ? 'موقعیت اپ راننده'
+                          : zoneEmptyHint(r) || undefined
+                      }
+                    />
                   )}
                 </td>
                 <td className="p-2 border-l">
@@ -1322,7 +1412,29 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                   ) : null}
                 </td>
                 <td className="p-2 border-l min-w-[100px]">
-                  {r.liveGps ? (
+                  {fleetScope === 'personal' ? (
+                    driverByAnn[r.announcementId] ? (
+                      <div className="space-y-0.5">
+                        <div className="tabular-nums">
+                          {driverByAnn[r.announcementId].lastSpeedKmh != null
+                            ? `${driverByAnn[r.announcementId].lastSpeedKmh} km/h`
+                            : '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-600">
+                          {driverByAnn[r.announcementId].lastZoneName || 'بدون حصار'}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {driverByAnn[r.announcementId].lastFailReason === 'cap'
+                            ? 'سقف نصف مصوب'
+                            : driverByAnn[r.announcementId].lastAt
+                              ? new Date(driverByAnn[r.announcementId].lastAt as string).toLocaleString('fa-IR')
+                              : 'موقعیت نیست'}
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="text-slate-400">اپ تأیید نشده</span>
+                    )
+                  ) : r.liveGps ? (
                     <div className="space-y-0.5">
                       {r.departureAlert?.level === 'critical' ? (
                         <div className="text-[10px] font-bold text-red-800 uppercase tracking-tight">
@@ -1351,10 +1463,22 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                   )}
                 </td>
                 <td className="p-2 border-l align-top">
-                  <FenceStopStrip stops={r.fenceStops} />
+                  {fleetScope === 'personal' ? (
+                    <div className="text-[11px] text-slate-700">
+                      {driverByAnn[r.announcementId]
+                        ? `${driverByAnn[r.announcementId].pointCount ?? 0} نقطه`
+                        : '—'}
+                    </div>
+                  ) : (
+                    <FenceStopStrip stops={r.fenceStops} />
+                  )}
                 </td>
                 <td className="p-2 border-l max-w-[140px]">
-                  {(r.zoneVisits || []).length ? (
+                  {fleetScope === 'personal' ? (
+                    <span className="text-slate-600">
+                      {driverByAnn[r.announcementId]?.lastZoneName || 'موقعیت اپ نیست'}
+                    </span>
+                  ) : (r.zoneVisits || []).length ? (
                     <ul className="space-y-1 max-h-24 overflow-y-auto text-[10px]">
                       {(r.zoneVisits || []).map((z, i) => (
                         <li key={i} className="border-b border-slate-100 pb-0.5">
@@ -1367,18 +1491,40 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                       ))}
                     </ul>
                   ) : (
-                    <span className="text-slate-400">{zoneEmptyHint(r)}</span>
+                    <span className="text-slate-400">
+                      {fleetScope === 'personal'
+                        ? driverByAnn[r.announcementId]?.lastZoneName || 'موقعیت اپ نیست'
+                        : zoneEmptyHint(r)}
+                    </span>
                   )}
                 </td>
                 <td className="p-2">
-                  <button
-                    type="button"
-                    disabled={!r.vehicleCode}
-                    className="text-sky-700 border rounded px-2 py-1 hover:bg-sky-50 disabled:opacity-40"
-                    onClick={() => setDialog({ type: 'map', row: r })}
-                  >
-                    نقشه
-                  </button>
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      disabled={!r.vehicleCode && !(fleetScope === 'personal' && driverByAnn[r.announcementId]?.lastLat != null)}
+                      className="text-sky-700 border rounded px-2 py-1 hover:bg-sky-50 disabled:opacity-40"
+                      onClick={() => setDialog({ type: 'map', row: r })}
+                    >
+                      نقشه
+                    </button>
+                    {fleetScope === 'personal' && driverByAnn[r.announcementId] && (
+                      <button
+                        type="button"
+                        className="text-emerald-800 border rounded px-2 py-1 hover:bg-emerald-50 disabled:opacity-40"
+                        disabled={refreshingAnn === r.announcementId}
+                        onClick={() => refreshDriver(r.announcementId)}
+                      >
+                        {refreshingAnn === r.announcementId ? '...' : 'به‌روزرسانی'}
+                      </button>
+                    )}
+                    {fleetScope === 'personal' && driverByAnn[r.announcementId]?.lastAt && (
+                      <div className="text-[10px] text-slate-500">
+                        آخرین به‌روزرسانی{' '}
+                        {new Date(driverByAnn[r.announcementId].lastAt as string).toLocaleString('fa-IR')}
+                      </div>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -1413,7 +1559,53 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
         </div>
       )}
 
-      {fleetScope === 'personal' && <PersonalDriverLocationTab />}
+      {fleetScope === 'personal' && (
+        <div className="bg-white rounded-lg border p-3 space-y-2">
+          <div className="flex flex-wrap gap-1">
+            {(
+              [
+                ['all', 'همه لاین‌ها'],
+                ['Dairy', 'پاستوریزه'],
+                ['IceCream', 'بستنی'],
+                ['Ambient', 'لبنیات-فروتلند'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setMapLine(key)}
+                className={`text-xs px-2 py-1 rounded border ${
+                  mapLine === key ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <GpsFleetLiveMap
+            vehicles={Object.values(driverByAnn)
+              .filter((t) => mapLine === 'all' || driverLineKey(t.freight?.lineType) === mapLine)
+              .filter((t) => t.lastLat != null && t.lastLng != null)
+              .map((t) => ({
+                vehicleCode: t.id,
+                lat: Number(t.lastLat),
+                lng: Number(t.lastLng),
+                statusBucket: t.trackingEndedAt ? 'stopped' : 'moving',
+                statusLabel: t.lastZoneName || 'اپ راننده',
+                speed: t.lastSpeedKmh,
+              }))}
+            trails={Object.values(driverByAnn)
+              .filter((t) => mapLine === 'all' || driverLineKey(t.freight?.lineType) === mapLine)
+              .map((t) => ({
+                id: String(t.announcementId || t.freight?.announcementId || t.id),
+                points: driverTrails[String(t.announcementId || t.freight?.announcementId || '')] || [],
+              }))
+              .filter((t) => t.points.length > 1)}
+            height={320}
+            resetBoundsKey={`${mapLine}-${filtered.length}`}
+          />
+        </div>
+      )}
 
       {dialog && (
         <div
@@ -1756,15 +1948,45 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                         vehicles={[mapVehicle]}
                         selectedVehicleCode={mapVehicle.vehicleCode}
                         height={280}
+                        trails={
+                          fleetScope === 'personal'
+                            ? [
+                                {
+                                  id: dialog.row.announcementId,
+                                  points: driverTrails[dialog.row.announcementId] || [],
+                                },
+                              ]
+                            : undefined
+                        }
                       />
                     </div>
                   ) : (
-                    <div className="text-amber-800 text-xs">موقعیت لحظه‌ای از King نیست</div>
+                    <div className="text-amber-800 text-xs">
+                      {fleetScope === 'personal' ? 'موقعیت اپ راننده نیست' : 'موقعیت لحظه‌ای از King نیست'}
+                    </div>
                   )}
                   <div className="text-xs space-y-1">
-                    <div>{dialog.row.liveGps?.statusLabel}</div>
-                    <div className="tabular-nums">سرعت {fmtEn(dialog.row.liveGps?.speed, 0)} km/h</div>
-                    <div>حصار: {dialog.row.liveGps?.nearestZone || '—'}</div>
+                    <div>
+                      {fleetScope === 'personal'
+                        ? driverByAnn[dialog.row.announcementId]?.lastZoneName || 'موقعیت اپ راننده'
+                        : dialog.row.liveGps?.statusLabel}
+                    </div>
+                    <div className="tabular-nums">
+                      سرعت{' '}
+                      {fmtEn(
+                        fleetScope === 'personal'
+                          ? driverByAnn[dialog.row.announcementId]?.lastSpeedKmh
+                          : dialog.row.liveGps?.speed,
+                        0,
+                      )}{' '}
+                      km/h
+                    </div>
+                    <div>
+                      حصار:{' '}
+                      {fleetScope === 'personal'
+                        ? driverByAnn[dialog.row.announcementId]?.lastZoneName || '—'
+                        : dialog.row.liveGps?.nearestZone || '—'}
+                    </div>
                     <div className="tabular-nums">
                       یخچال:{' '}
                       {dialog.row.liveGps?.fridgeSensorAbsent

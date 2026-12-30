@@ -9,12 +9,26 @@
   --warn: #b45309;
 }
 * { box-sizing: border-box; }
+@font-face {
+  font-family: Vazirmatn;
+  src: url("/driver-app/fonts/Vazirmatn-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: Vazirmatn;
+  src: url("/driver-app/fonts/Vazirmatn-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
 html, body {
   margin: 0;
   padding: 0;
   background: #f1f5f9;
   color: var(--text);
-  font-family: Tahoma, "Segoe UI", sans-serif;
+  font-family: Vazirmatn, Tahoma, sans-serif;
 }
 body { min-height: 100vh; }
 .wrap { max-width: 480px; margin: 0 auto; padding: 16px 14px 32px; }
@@ -25,7 +39,42 @@ body { min-height: 100vh; }
   padding: 18px 16px;
   margin-bottom: 14px;
 }
+.hero-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .hero h1 { margin: 0 0 6px; font-size: 20px; }
+.btn-logout {
+  width: auto;
+  background: transparent;
+  color: #fff;
+  border: 1px solid #94a3b8;
+  padding: 6px 12px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+.tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.tab {
+  flex: 1;
+  background: #fff;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  padding: 10px;
+  font-size: 14px;
+}
+.tab.on { background: #0f172a; color: #fff; border-color: #0f172a; }
+.month { border: 1px solid #e2e8f0; border-radius: 12px; margin-top: 10px; overflow: hidden; }
+.month-h, .trip-h {
+  width: 100%;
+  text-align: right;
+  background: #f8fafc;
+  color: #0f172a;
+  border: 0;
+  border-radius: 0;
+  padding: 12px;
+  font-size: 14px;
+}
+.trip-h { background: #fff; border-top: 1px solid #f1f5f9; font-weight: 400; }
+.month-b, .trip-b { display: none; padding: 0 10px 10px; }
+.month.open .month-b, .trip.open .trip-b { display: block; }
+.month-meta { color: #64748b; font-size: 12px; margin-top: 4px; }
 .hero p { margin: 0; color: #cbd5e1; font-size: 13px; line-height: 1.7; }
 .card {
   background: var(--card);

@@ -19,6 +19,11 @@ const BUCKET_COLOR: Record<string, string> = {
   no_signal: '#ef4444',
 };
 
+export type FleetMapTrail = {
+  id: string;
+  points: Array<{ lat: number; lng: number }>;
+};
+
 type Props = {
   vehicles: FleetMapVehicle[];
   selectedVehicleCode?: string | null;
@@ -26,6 +31,7 @@ type Props = {
   onPickVehicle?: (code: string) => void;
   /** با هر بروزرسانی ناوگان یک‌بار bounds اولیه اعمال می‌شود */
   resetBoundsKey?: string | null;
+  trails?: FleetMapTrail[];
 };
 
 const GpsFleetLiveMap: React.FC<Props> = ({
@@ -34,11 +40,13 @@ const GpsFleetLiveMap: React.FC<Props> = ({
   height = 380,
   onPickVehicle,
   resetBoundsKey,
+  trails = [],
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
   const markersRef = useRef<Map<string, L.CircleMarker>>(new Map());
+  const trailsRef = useRef<L.LayerGroup | null>(null);
   const onPickRef = useRef(onPickVehicle);
   const lastBoundsKeyRef = useRef<string | null>(null);
   const lastSelectedRef = useRef<string | null>(null);
@@ -79,6 +87,7 @@ const GpsFleetLiveMap: React.FC<Props> = ({
       attribution: '&copy; OpenStreetMap',
     }).addTo(map);
     layerRef.current = L.layerGroup().addTo(map);
+    trailsRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
     return () => {
       map.remove();
@@ -150,6 +159,19 @@ const GpsFleetLiveMap: React.FC<Props> = ({
       }
     }
 
+    const trailLayer = trailsRef.current;
+    if (trailLayer) {
+      trailLayer.clearLayers();
+      for (const trail of trails) {
+        const latlngs = (trail.points || [])
+          .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
+          .map((p) => [p.lat, p.lng] as [number, number]);
+        if (latlngs.length < 2) continue;
+        L.polyline(latlngs, { color: '#0369a1', weight: 3, opacity: 0.8 }).addTo(trailLayer);
+        bounds.push(...latlngs);
+      }
+    }
+
     const boundsKey = resetBoundsKey || 'initial';
     if (bounds.length > 0 && lastBoundsKeyRef.current !== boundsKey) {
       if (bounds.length === 1) {
@@ -159,7 +181,7 @@ const GpsFleetLiveMap: React.FC<Props> = ({
       }
       lastBoundsKeyRef.current = boundsKey;
     }
-  }, [pointsKey, resetBoundsKey, points]);
+  }, [pointsKey, resetBoundsKey, points, trails]);
 
   useEffect(() => {
     const map = mapRef.current;

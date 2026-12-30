@@ -13,14 +13,15 @@
 <body>
   <div class="wrap">
     <div class="hero">
-      <h1>تأیید دریافت بار</h1>
+      <div class="hero-top">
+        <h1>تأیید دریافت بار</h1>
+      </div>
       <p>ورود با شماره بارنامه و شماره تماس. موقعیت فقط بعد از تأیید ارسال می‌شود.</p>
     </div>
 
     <section id="permCard" class="card">
-      <div class="msg">برای کار برنامه این مجوزها لازم است:</div>
+      <div class="msg">برای کار برنامه اجازه موقعیت مکانی لازم است.</div>
       <div class="perm">موقعیت مکانی، برای ارسال نقطه روی نقشه</div>
-      <div class="perm">اعلان، در صورت پشتیبانی گوشی</div>
       <button id="permBtn" class="btn-main" type="button">اجازه می‌دهم</button>
       <button id="settingsBtn" class="btn-muted hidden" type="button">باز کردن تنظیمات مجوز</button>
       <div id="permErr" class="err"></div>
@@ -35,16 +36,29 @@
       <div id="loginErr" class="err"></div>
     </section>
 
-    <section id="infoCard" class="card hidden">
-      <div id="infoRows"></div>
-      <div id="confirmBox">
-        <button id="confirmBtn" class="btn-green" type="button">تأیید می‌کنم</button>
-        <button id="mismatchBtn" class="btn-muted" type="button">اطلاعات مغایر است</button>
-      </div>
-      <button id="historyBtn" class="btn-muted" type="button">بارهای ۶ ماه اخیر</button>
-      <div id="infoMsg" class="ok"></div>
-      <div id="infoErr" class="err"></div>
-    </section>
+    <div id="tabBar" class="tabs hidden">
+      <button id="tabTrip" class="tab on" type="button">بار جاری</button>
+      <button id="tabHistory" class="tab" type="button">بارهای ۶ ماه</button>
+    </div>
+
+    <div id="tripPane">
+      <section id="infoCard" class="card hidden">
+        <div id="infoRows"></div>
+        <div id="confirmBox">
+          <button id="confirmBtn" class="btn-green" type="button">تأیید می‌کنم</button>
+          <button id="mismatchBtn" class="btn-muted" type="button">اطلاعات مغایر است</button>
+        </div>
+        <div id="infoMsg" class="ok"></div>
+        <div id="infoErr" class="err"></div>
+      </section>
+
+      <section id="mapCard" class="card hidden">
+        <div class="row"><span class="k">آخرین به‌روزرسانی</span><span id="lastAt" class="v">—</span></div>
+        <div id="map"></div>
+        <p class="small">موقعیت هر ۲۰ دقیقه ارسال می‌شود. اگر اجازه مکان قطع شود نقطه تازه نمی‌آید و همان آخرین زمان قبلی می‌ماند.</p>
+        <div id="mapErr" class="err"></div>
+      </section>
+    </div>
 
     <section id="historyCard" class="card hidden">
       <div class="row"><span class="k">مجموع کرایه ۶ ماه</span><span id="historyTotal" class="v">—</span></div>
@@ -55,14 +69,6 @@
     <section id="updateCard" class="card hidden">
       <div class="msg">نسخه جدید برنامه آماده است. دانلود کنید، نصب را بزنید و اگر پرسید اجازه نصب را بدهید.</div>
       <a class="btn-green" href="/api/v1/driver-app/download">دانلود نسخه جدید</a>
-    </section>
-
-    <section id="mapCard" class="card hidden">
-      <div class="row"><span class="k">آخرین به‌روزرسانی</span><span id="lastAt" class="v">—</span></div>
-      <div id="map"></div>
-      <p class="small">موقعیت هر ۲۰ دقیقه ارسال می‌شود. اگر اجازه مکان قطع شود نقطه تازه نمی‌آید و همان آخرین زمان قبلی می‌ماند.</p>
-      <button id="endBtn" class="btn-end" type="button">پایان سفر</button>
-      <div id="mapErr" class="err"></div>
     </section>
   </div>
 

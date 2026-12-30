@@ -37,12 +37,18 @@ async function login(req, res) {
 
 async function me(req, res) {
   try {
-    await driverApp.touchTrip(req.driverTrip.id, {
+    const current = await driverApp.adoptLatestAssignment(req.driverTrip);
+    req.driverTrip = current;
+    await driverApp.touchTrip(current.id, {
       permissionState: req.query?.permission || req.body?.permissionState,
     });
-    const trip = await driverApp.getTripById(req.driverTrip.id);
+    const trip = await driverApp.getTripById(current.id);
     const freight = await driverApp.loadTripView(trip.announcement_id);
-    return res.json({ ok: true, trip: driverApp.publicTrip(trip), freight });
+    const view = driverApp.publicTrip(trip);
+    const capAt = await driverApp.trackingCapAt(trip);
+    view.capAt = capAt ? capAt.toISOString() : null;
+    view.trackingCapped = Boolean(capAt && Date.now() > capAt.getTime());
+    return res.json({ ok: true, trip: view, freight });
   } catch (err) {
     return sendErr(res, err);
   }
@@ -83,11 +89,13 @@ async function location(req, res) {
 
 async function heartbeat(req, res) {
   try {
-    await driverApp.touchTrip(req.driverTrip.id, {
+    const current = await driverApp.adoptLatestAssignment(req.driverTrip);
+    req.driverTrip = current;
+    await driverApp.touchTrip(current.id, {
       permissionState: req.body?.permissionState,
       failReason: req.body?.failReason,
     });
-    const trip = await driverApp.getTripById(req.driverTrip.id);
+    const trip = await driverApp.getTripById(current.id);
     return res.json({ ok: true, trip: driverApp.publicTrip(trip) });
   } catch (err) {
     return sendErr(res, err);
@@ -125,6 +133,19 @@ async function installStats(req, res) {
   try {
     const data = await driverApp.installStats();
     return res.json({ ok: true, ...data });
+  } catch (err) {
+    return sendErr(res, err);
+  }
+}
+
+async function tracks(req, res) {
+  try {
+    const ids = String(req.query.ids || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const tracks = await driverApp.listTracks(ids);
+    return res.json({ ok: true, tracks });
   } catch (err) {
     return sendErr(res, err);
   }
@@ -183,6 +204,7 @@ module.exports = {
   end,
   install,
   installStats,
+  tracks,
   listTrips,
   getTrip,
   refreshTrip,

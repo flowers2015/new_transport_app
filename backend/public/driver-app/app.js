@@ -1,6 +1,7 @@
 (function () {
   var TOKEN_KEY = 'driverAppToken';
   var INTERVAL_MS = 20 * 60 * 1000;
+  var POLL_MS = 60 * 1000;
   var POLL_MS = 5000;
   var token = localStorage.getItem(TOKEN_KEY) || '';
   var trip = null;
@@ -16,6 +17,7 @@
   var loginCard = document.getElementById('loginCard');
   var infoCard = document.getElementById('infoCard');
   var mapCard = document.getElementById('mapCard');
+  var historyLoaded = false;
 
   function show(el, on) {
     el.classList.toggle('hidden', !on);
@@ -99,6 +101,52 @@
     }
   }
 
+  function div(a, b) {
+    return ~~(a / b);
+  }
+
+  function gregorianToJalali(gy, gm, gd) {
+    var g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    var gy2 = gm > 2 ? gy + 1 : gy;
+    var days = 355666 + 365 * gy + div(gy2 + 3, 4) - div(gy2 + 99, 100) + div(gy2 + 399, 400) + gd + g_d_m[gm - 1];
+    var jy = -1595 + 33 * div(days, 12053);
+    days %= 12053;
+    jy += 4 * div(days, 1461);
+    days %= 1461;
+    if (days > 365) {
+      jy += div(days - 1, 365);
+      days = (days - 1) % 365;
+    }
+    var jm = days < 186 ? 1 + div(days, 31) : 7 + div(days - 186, 30);
+    var jd = 1 + (days < 186 ? days % 31 : (days - 186) % 30);
+    return [jy, jm, jd];
+  }
+
+  function jalaliDate(value) {
+    if (!value) return '—';
+    var raw = String(value).trim();
+    var m = raw.match(/^(1[34]\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (m) return m[1] + '/' + String(m[2]).padStart(2, '0') + '/' + Number(m[3]);
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return raw;
+    var j = gregorianToJalali(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    return j[0] + '/' + String(j[1]).padStart(2, '0') + '/' + j[2];
+  }
+
+  function jalaliMonthKey(value) {
+    var text = jalaliDate(value);
+    var m = String(text).match(/^(1[34]\d{2})\/(\d{2})\//);
+    return m ? m[1] + '/' + m[2] : 'نامشخص';
+  }
+
+  function lineLabel(raw) {
+    var s = String(raw || '');
+    if (/IceCream|بستنی/i.test(s)) return 'بستنی';
+    if (/Ambient|فروتلند|لبنیات/i.test(s)) return 'لبنیات-فروتلند';
+    if (/Dairy|Pastur|پاستوریزه/i.test(s)) return 'پاستوریزه';
+    return s || '—';
+  }
+
   function money(n) {
     if (n == null || n === '') return '—';
     var num = Number(n);
@@ -133,12 +181,12 @@
       .filter(Boolean)
       .join('، ');
     var loadBits = [];
-    if (freight.loadingDate) loadBits.push(freight.loadingDate);
+    if (freight.loadingDate) loadBits.push(jalaliDate(freight.loadingDate));
     if (freight.loadingStartedAt) loadBits.push('شروع ' + faTime(freight.loadingStartedAt));
     if (freight.loadingEndedAt) loadBits.push('پایان ' + faTime(freight.loadingEndedAt));
     if (freight.loadingEndedAt2) loadBits.push('پایان مرحله ۲ ' + faTime(freight.loadingEndedAt2));
     document.getElementById('infoRows').innerHTML =
-      row('خط', freight.lineType) +
+      row('خط', lineLabel(freight.lineType)) +
       row('مبدأ بارگیری', freight.originCity) +
       row('مقصد', dest) +
       row('ارزش بار', money(freight.cargoValue), true) +
@@ -281,14 +329,22 @@
     pollTimer = setInterval(function () {
       api('/me')
         .then(function (data) {
+          var changed = trip && data.trip && trip.announcementId !== data.trip.announcementId;
           trip = data.trip;
           freight = data.freight;
+          renderFreight();
           document.getElementById('lastAt').textContent = faTime(trip && trip.lastAt);
           if (trip.lastLat != null && trip.lastLng != null) ensureMap(trip.lastLat, trip.lastLng);
           if (trip.trackingEndedAt) {
             document.getElementById('infoMsg').textContent = 'سفر تمام شد.';
             show(mapCard, false);
             if (nativeTracking() && CargoConfirmNative.stopTracking) CargoConfirmNative.stopTracking();
+            return;
+          }
+          if (changed && trip.confirmStatus === 'confirmed') {
+            document.getElementById('confirmBox').classList.add('hidden');
+            document.getElementById('infoMsg').textContent = 'بار جدید تخصیص شد.';
+            startTracking();
             return;
           }
           if (nativeTracking()) return;
@@ -299,6 +355,45 @@
     }, POLL_MS);
   }
 
+  function showLoggedInChrome() {
+    show(document.getElementById('tabBar'), true);
+  }
+
+  function setTab(name) {
+    var tripOn = name !== 'history';
+    document.getElementById('tabTrip').classList.toggle('on', tripOn);
+    document.getElementById('tabHistory').classList.toggle('on', !tripOn);
+    show(document.getElementById('tripPane'), tripOn);
+    show(document.getElementById('historyCard'), !tripOn);
+    if (!tripOn) loadHistory();
+    if (tripOn && map) {
+      setTimeout(function () {
+        map.invalidateSize();
+      }, 200);
+    }
+  }
+
+  function logout() {
+    if (pollTimer) clearInterval(pollTimer);
+    if (locTimer) clearInterval(locTimer);
+    pollTimer = null;
+    locTimer = null;
+    if (nativeTracking() && CargoConfirmNative.stopTracking) CargoConfirmNative.stopTracking();
+    token = '';
+    trip = null;
+    freight = null;
+    historyLoaded = false;
+    localStorage.removeItem(TOKEN_KEY);
+    show(document.getElementById('tabBar'), false);
+    show(infoCard, false);
+    show(mapCard, false);
+    show(document.getElementById('historyCard'), false);
+    show(document.getElementById('tripPane'), true);
+    document.getElementById('infoMsg').textContent = '';
+    document.getElementById('historyRows').innerHTML = '';
+    show(loginCard, true);
+  }
+
   function afterLogin(data) {
     token = data.token;
     localStorage.setItem(TOKEN_KEY, token);
@@ -307,6 +402,8 @@
     freight = data.freight;
     show(loginCard, false);
     show(infoCard, true);
+    showLoggedInChrome();
+    setTab('trip');
     renderFreight();
     if (trip.confirmStatus === 'mismatch') {
       document.getElementById('confirmBox').classList.add('hidden');
@@ -320,37 +417,119 @@
     }
   }
 
-  document.getElementById('historyBtn').onclick = function () {
+  function historyDetail(item) {
+    var dest = (item.destinations || []).filter(Boolean).join('، ');
+    var unload = (item.destinationDetails || [])
+      .map(function (d) {
+        return d.unloadTime || d.deliveryDate || '';
+      })
+      .filter(Boolean)
+      .join('، ');
+    return (
+      row('بارنامه', item.billOfLadingNumber, true) +
+      row('خط', lineLabel(item.lineType)) +
+      row('تاریخ تخصیص', jalaliDate(item.assignedAt || item.tripAt)) +
+      row('مبدأ', item.originCity) +
+      row('مقصد', dest) +
+      row('ارزش بار', money(item.cargoValue), true) +
+      row('زمان بارگیری', jalaliDate(item.loadingDate)) +
+      row('زمان تخلیه', unload || '—') +
+      row('راننده', item.driverName) +
+      row('تماس', item.driverMobile, true) +
+      row('پلاک', item.vehiclePlate, true) +
+      row('کرایه', money(item.freightCost), true)
+    );
+  }
+
+  function renderHistory(rows) {
+    if (!rows.length) {
+      document.getElementById('historyRows').innerHTML =
+        '<div class="small">در ۶ ماه اخیر باری برای این شماره ثبت نشده است.</div>';
+      return;
+    }
+    var groups = [];
+    var byMonth = {};
+    rows.forEach(function (item) {
+      var key = jalaliMonthKey(item.assignedAt || item.tripAt || item.loadingDate);
+      if (!byMonth[key]) {
+        byMonth[key] = { key: key, rows: [], freight: 0 };
+        groups.push(byMonth[key]);
+      }
+      byMonth[key].rows.push(item);
+      if (item.freightCost != null && isFinite(Number(item.freightCost))) {
+        byMonth[key].freight += Number(item.freightCost);
+      }
+    });
+    document.getElementById('historyRows').innerHTML = groups
+      .map(function (group) {
+        var trips = group.rows
+          .map(function (item, idx) {
+            var dest = (item.destinations || []).filter(Boolean).join('، ') || '—';
+            var summary =
+              lineLabel(item.lineType) +
+              ': ' +
+              jalaliDate(item.assignedAt || item.tripAt) +
+              '-' +
+              dest +
+              '-' +
+              money(item.freightCost);
+            return (
+              '<div class="trip" data-trip="' +
+              group.key +
+              '-' +
+              idx +
+              '"><button class="trip-h" type="button">' +
+              summary +
+              '</button><div class="trip-b">' +
+              historyDetail(item) +
+              '</div></div>'
+            );
+          })
+          .join('');
+        return (
+          '<div class="month"><button class="month-h" type="button">' +
+          group.key +
+          '<div class="month-meta">' +
+          group.rows.length.toLocaleString('fa-IR') +
+          ' بار — کرایه ' +
+          money(group.freight) +
+          '</div></button><div class="month-b">' +
+          trips +
+          '</div></div>'
+        );
+      })
+      .join('');
+  }
+
+  function loadHistory() {
+    if (historyLoaded) return;
     var errEl = document.getElementById('historyErr');
     errEl.textContent = '';
     api('/history')
       .then(function (data) {
-        show(document.getElementById('historyCard'), true);
+        historyLoaded = true;
         document.getElementById('historyTotal').textContent = money(data.totalFreight);
-        var rows = data.rows || [];
-        if (!rows.length) {
-          document.getElementById('historyRows').innerHTML =
-            '<div class="small">در ۶ ماه اخیر باری برای این شماره ثبت نشده است.</div>';
-          return;
-        }
-        document.getElementById('historyRows').innerHTML = rows
-          .map(function (item) {
-            var dest = (item.destinations || []).filter(Boolean).join('، ');
-            return (
-              '<div class="hist">' +
-              row('بارنامه', item.billOfLadingNumber, true) +
-              row('تاریخ', item.loadingDate || faTime(item.tripAt)) +
-              row('مبدأ', item.originCity) +
-              row('مقصد', dest) +
-              row('کرایه', money(item.freightCost), true) +
-              '</div>'
-            );
-          })
-          .join('');
+        renderHistory(data.rows || []);
       })
       .catch(function (err) {
         errEl.textContent = err.message || 'سابقه خوانده نشد';
       });
+  }
+
+  document.getElementById('tabTrip').onclick = function () {
+    setTab('trip');
+  };
+  document.getElementById('tabHistory').onclick = function () {
+    setTab('history');
+  };
+  document.getElementById('historyRows').onclick = function (ev) {
+    var monthBtn = ev.target.closest('.month-h');
+    if (monthBtn) {
+      monthBtn.parentNode.classList.toggle('open');
+      return;
+    }
+    var tripBtn = ev.target.closest('.trip-h');
+    if (tripBtn) tripBtn.parentNode.classList.toggle('open');
   };
 
   function checkAppUpdate() {
@@ -422,11 +601,7 @@
         }
       );
     });
-    var note = Promise.resolve();
-    if (window.Notification && Notification.permission === 'default') {
-      note = Notification.requestPermission().catch(function () {});
-    }
-    Promise.all([geo, note])
+    Promise.all([geo])
       .then(function () {
         show(permCard, false);
         if (token) {
@@ -490,25 +665,20 @@
       });
   };
 
-  document.getElementById('endBtn').onclick = function () {
-    api('/end', { method: 'POST', body: {} })
-      .then(function () {
-        if (pollTimer) clearInterval(pollTimer);
-        if (locTimer) clearInterval(locTimer);
-        if (nativeTracking() && CargoConfirmNative.stopTracking) CargoConfirmNative.stopTracking();
-        show(mapCard, false);
-        document.getElementById('infoMsg').textContent = 'سفر تمام شد.';
-      })
-      .catch(function (err) {
-        document.getElementById('mapErr').textContent = err.message;
-      });
-  };
-
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible' || !trip || trip.confirmStatus !== 'confirmed') return;
     api('/me')
       .then(function (data) {
+        var changed = trip && data.trip && trip.announcementId !== data.trip.announcementId;
         trip = data.trip;
+        freight = data.freight;
+        renderFreight();
+        if (changed && trip.confirmStatus === 'confirmed' && !trip.trackingEndedAt) {
+          document.getElementById('confirmBox').classList.add('hidden');
+          document.getElementById('infoMsg').textContent = 'بار جدید تخصیص شد.';
+          startTracking();
+          return;
+        }
         if (nativeTracking()) return;
         var req = trip.locationRequestedAt ? new Date(trip.locationRequestedAt).getTime() : 0;
         if (req && req > lastSentAt) sendLocation(true);
