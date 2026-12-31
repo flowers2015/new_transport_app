@@ -48,6 +48,8 @@ type DriverGps = {
   lastSpeedKmh?: number | null;
   lastZoneName?: string | null;
   lastFailReason?: string | null;
+  lastPermissionState?: string | null;
+  confirmStatus?: string | null;
   pointCount?: number;
   trackingEndedAt?: string | null;
   zoneVisits?: Array<{
@@ -577,7 +579,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
   const [fleetScope, setFleetScope] = useState<'company' | 'personal'>('company');
   const [personalPage, setPersonalPage] = useState(1);
   const [driverByAnn, setDriverByAnn] = useState<Record<string, DriverGps>>({});
-  const [driverTrails, setDriverTrails] = useState<Record<string, Array<{ lat: number; lng: number }>>>({});
+  const [driverTrails, setDriverTrails] = useState<Record<string, Array<{ lat: number; lng: number; at?: string | null }>>>({});
   const [mapLine, setMapLine] = useState('all');
   const [refreshingAnn, setRefreshingAnn] = useState<string | null>(null);
   const [kingEventsMeta, setKingEventsMeta] = useState<KingEventsMeta | null>(null);
@@ -704,7 +706,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
       headers: authHeaders(),
     });
     const tracksBody = await tracksRes.json().catch(() => ({}));
-    const trails: Record<string, Array<{ lat: number; lng: number }>> = {};
+    const trails: Record<string, Array<{ lat: number; lng: number; at?: string | null }>> = {};
     for (const track of tracksBody.tracks || []) {
       trails[String(track.announcementId)] = Array.isArray(track.points) ? track.points : [];
     }
@@ -881,6 +883,12 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
     setPersonalPage(1);
   }, [search, fleetScope, personalLines, filterOverApproved, filterTempDrop, filterStuckDepot, filterPathKey, sortKey, sortDir]);
 
+  useEffect(() => {
+    if (fleetScope !== 'personal') return;
+    setFilterTempDrop(false);
+    if (filterPathKey === 'excessive_offcampus_stop') setFilterPathKey(null);
+  }, [fleetScope, filterPathKey]);
+
   const overApprovedRows = useMemo(
     () => items.filter((r) => r.daysOverApproved != null && r.daysOverApproved > 0),
     [items]
@@ -990,6 +998,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-9 gap-2">
+        {fleetScope !== 'personal' && (
         <button
           type="button"
           onClick={() => setDialog({ type: 'queue' })}
@@ -998,6 +1007,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
           <div className="text-xs text-slate-600">در نوبت اعلام‌بار</div>
           <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.queueTotal ?? 0, 0)}</div>
         </button>
+        )}
         <button
           type="button"
           onClick={() => setDialog({ type: 'en_route' })}
@@ -1028,6 +1038,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
             {fmtEn(overApprovedRows.length, 0)}
           </div>
         </button>
+        {fleetScope !== 'personal' && (
         <button
           type="button"
           onClick={() => {
@@ -1044,6 +1055,8 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
             {fmtEn(earlyReturnItems.length || counts.earlyReturns || 0, 0)}
           </div>
         </button>
+        )}
+        {fleetScope !== 'personal' && (
         <button
           type="button"
           onClick={() => {
@@ -1058,6 +1071,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
           <div className="text-xs text-violet-900">دمای غیر مجاز</div>
           <div className="text-2xl font-bold tabular-nums">{fmtEn(tempDropRows.length, 0)}</div>
         </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -1094,6 +1108,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
             {fmtEn(tourStuckDepotCount, 0)}
           </div>
         </button>
+        {fleetScope !== 'personal' && (
         <button
           type="button"
           onClick={() => {
@@ -1113,6 +1128,8 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
             {fmtEn(excessiveStopCount, 0)}
           </div>
         </button>
+        )}
+        {fleetScope !== 'personal' && (
         <button
           type="button"
           onClick={() => {
@@ -1124,6 +1141,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
           <div className="text-[11px] text-slate-800 font-semibold leading-tight">تاریخچه ثبت علت</div>
           <div className="text-2xl font-bold tabular-nums">{fmtEn(counts.delayNotesTotal ?? historyNotes.length, 0)}</div>
         </button>
+        )}
       </div>
 
       {fleetScope !== 'personal' && (zoneBackgroundSync || loading) && (
@@ -1434,11 +1452,18 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                           {driverByAnn[r.announcementId].lastZoneName || 'بدون حصار'}
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          {driverByAnn[r.announcementId].lastFailReason === 'cap'
-                            ? 'سقف نصف مصوب'
-                            : driverByAnn[r.announcementId].lastAt
-                              ? new Date(driverByAnn[r.announcementId].lastAt as string).toLocaleString('fa-IR')
-                              : 'موقعیت نیست'}
+                          {driverByAnn[r.announcementId].confirmStatus === 'pending'
+                            ? 'منتظر تأیید'
+                            : driverByAnn[r.announcementId].confirmStatus === 'mismatch'
+                              ? 'مغایرت'
+                              : driverByAnn[r.announcementId].lastPermissionState === 'denied' ||
+                                  driverByAnn[r.announcementId].lastFailReason === 'اجازه مکان قطع است'
+                                ? 'اجازه مکان قطع است'
+                                : driverByAnn[r.announcementId].lastFailReason === 'cap'
+                                  ? 'سقف نصف مصوب'
+                                  : driverByAnn[r.announcementId].lastAt
+                                    ? new Date(driverByAnn[r.announcementId].lastAt as string).toLocaleString('fa-IR')
+                                    : 'موقعیت نیست'}
                         </div>
                       </div>
                     ) : (
@@ -1626,8 +1651,9 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                 id: String(t.announcementId || t.freight?.announcementId || t.id),
                 points: driverTrails[String(t.announcementId || t.freight?.announcementId || '')] || [],
               }))
-              .filter((t) => t.points.length > 1)}
+              .filter((t) => t.points.length > 0)}
             height={320}
+            trailAsPoints
             resetBoundsKey={`${mapLine}-${filtered.length}`}
           />
         </div>
@@ -1974,6 +2000,7 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                         vehicles={[mapVehicle]}
                         selectedVehicleCode={mapVehicle.vehicleCode}
                         height={280}
+                        trailAsPoints={fleetScope === 'personal'}
                         trails={
                           fleetScope === 'personal'
                             ? [

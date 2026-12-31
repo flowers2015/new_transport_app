@@ -42,12 +42,25 @@ async function me(req, res) {
     await driverApp.touchTrip(current.id, {
       permissionState: req.query?.permission || req.body?.permissionState,
     });
-    const trip = await driverApp.getTripById(current.id);
+    let trip = await driverApp.getTripById(current.id);
+    const capAt = await driverApp.trackingCapAt(trip);
+    const refreshOpen =
+      trip.location_requested_at &&
+      Date.now() - new Date(trip.location_requested_at).getTime() < 3 * 60 * 1000;
+    if (
+      trip.confirm_status === 'confirmed' &&
+      !trip.tracking_ended_at &&
+      capAt &&
+      Date.now() > capAt.getTime() &&
+      !refreshOpen
+    ) {
+      await driverApp.endTrip(trip.id, 'cap');
+      trip = await driverApp.getTripById(trip.id);
+    }
     const freight = await driverApp.loadTripView(trip.announcement_id);
     const view = driverApp.publicTrip(trip);
-    const capAt = await driverApp.trackingCapAt(trip);
     view.capAt = capAt ? capAt.toISOString() : null;
-    view.trackingCapped = Boolean(capAt && Date.now() > capAt.getTime());
+    view.trackingCapped = Boolean(trip.tracking_ended_at && trip.end_reason === 'cap');
     return res.json({ ok: true, trip: view, freight });
   } catch (err) {
     return sendErr(res, err);

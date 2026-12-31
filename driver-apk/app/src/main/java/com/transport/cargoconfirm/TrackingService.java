@@ -128,6 +128,17 @@ public class TrackingService extends Service {
             }
             return;
         }
+        LocationManager providers = (LocationManager) getSystemService(LOCATION_SERVICE);
+        boolean gpsOn = providers != null && (providers.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                || providers.isProviderEnabled(LocationManager.NETWORK_PROVIDER));
+        if (!gpsOn) {
+            try {
+                http("POST", base + "/api/v1/driver-app/heartbeat", token,
+                        "{\"permissionState\":\"granted\",\"failReason\":\"unavailable\"}");
+            } catch (Exception ignored) {
+            }
+            return;
+        }
         Location loc = readLocation();
         if (loc == null) {
             try {

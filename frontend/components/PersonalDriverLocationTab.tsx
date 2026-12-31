@@ -35,6 +35,7 @@ type TripRow = {
   lastZoneName?: string | null;
   lastZoneStatus?: string | null;
   lastZoneNames?: string[];
+  lastPermissionState?: string | null;
   pointCount?: number;
   billOfLadingNumber?: string | null;
   freight?: FreightView | null;
@@ -306,11 +307,15 @@ const PersonalDriverLocationTab: React.FC = () => {
                   <td className="px-3 py-2 whitespace-nowrap">{speedLabel(trip.lastSpeedKmh)}</td>
                   <td className="px-3 py-2">{trip.pointCount ?? 0}</td>
                   <td className="px-3 py-2">
-                    {trip.confirmStatus === 'mismatch'
-                      ? 'مغایرت'
-                      : trip.trackingEndedAt
-                        ? 'تمام‌شده'
-                        : 'در حال ردیابی'}
+                    {trip.confirmStatus === 'pending'
+                      ? 'منتظر تأیید'
+                      : trip.confirmStatus === 'mismatch'
+                        ? 'مغایرت'
+                        : trip.trackingEndedAt
+                          ? 'تمام‌شده'
+                          : trip.lastPermissionState === 'denied'
+                            ? 'اجازه مکان قطع است'
+                            : 'در حال ردیابی'}
                     {trip.trackingEndedAt && (
                       <div className="text-xs text-slate-500">
                         شروع {faTime(trip.trackingStartedAt)} تا {faTime(trip.lastAt)}

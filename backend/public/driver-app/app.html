@@ -16,7 +16,7 @@
       <div class="hero-top">
         <h1>تأیید دریافت بار</h1>
       </div>
-      <p>ورود با شماره بارنامه و شماره تماس. موقعیت فقط بعد از تأیید ارسال می‌شود.</p>
+      <p>ورود با شماره بارنامه و شماره تماس. موقعیت برای پیگیری و امنیت بار لازم است.</p>
     </div>
 
     <section id="permCard" class="card">
@@ -44,10 +44,12 @@
     <div id="tripPane">
       <section id="infoCard" class="card hidden">
         <div id="infoRows"></div>
+        <div id="ruleBox" class="msg">بار را که تأیید کنید، موقعیت تا تحویل همین بار روشن می‌ماند. مسیر برای پیگیری و امنیت بار ثبت می‌شود و کرایه همین بار در پرونده پیگیری شما ثبت می‌شود. اگر بار را تأیید نکنید، این بار و کرایه‌اش در پرونده پیگیری شما ثبت نمی‌شود. بعد از تحویل، ارسال موقعیت قطع می‌شود.</div>
         <div id="confirmBox">
           <button id="confirmBtn" class="btn-green" type="button">تأیید می‌کنم</button>
           <button id="mismatchBtn" class="btn-muted" type="button">اطلاعات مغایر است</button>
         </div>
+        <button id="endBtn" class="btn-end hidden" type="button">بار تحویل شد</button>
         <div id="infoMsg" class="ok"></div>
         <div id="infoErr" class="err"></div>
       </section>
@@ -55,20 +57,21 @@
       <section id="mapCard" class="card hidden">
         <div class="row"><span class="k">آخرین به‌روزرسانی</span><span id="lastAt" class="v">—</span></div>
         <div id="map"></div>
-        <p class="small">موقعیت هر ۲۰ دقیقه ارسال می‌شود. اگر اجازه مکان قطع شود نقطه تازه نمی‌آید و همان آخرین زمان قبلی می‌ماند.</p>
+        <p class="small">موقعیت تا تحویل همین بار روشن می‌ماند و هر ۲۰ دقیقه ثبت می‌شود. اگر اجازه مکان قطع شود، مسیر ناقص می‌ماند و تا روشن شدن دوباره نقطه تازه نمی‌آید.</p>
         <div id="mapErr" class="err"></div>
       </section>
     </div>
 
     <section id="historyCard" class="card hidden">
-      <div class="row"><span class="k">مجموع کرایه ۶ ماه</span><span id="historyTotal" class="v">—</span></div>
+      <div class="row"><span class="k">مجموع کرایه پرونده پیگیری</span><span id="historyTotal" class="v">—</span></div>
       <div id="historyRows"></div>
       <div id="historyErr" class="err"></div>
     </section>
 
     <section id="updateCard" class="card hidden">
-      <div class="msg">نسخه جدید برنامه آماده است. دانلود کنید، نصب را بزنید و اگر پرسید اجازه نصب را بدهید.</div>
-      <a class="btn-green" href="/api/v1/driver-app/download">دانلود نسخه جدید</a>
+      <div class="msg">نسخه جدید برنامه آماده است. تا نصب تمام نشود کار بار باز نمی‌شود. نصب را بزنید و اگر پرسید اجازه نصب را بدهید.</div>
+      <button id="updateBtn" class="btn-green" type="button">نصب نسخه جدید</button>
+      <div id="updateErr" class="err"></div>
     </section>
   </div>
 

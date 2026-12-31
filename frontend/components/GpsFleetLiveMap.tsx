@@ -21,7 +21,7 @@ const BUCKET_COLOR: Record<string, string> = {
 
 export type FleetMapTrail = {
   id: string;
-  points: Array<{ lat: number; lng: number }>;
+  points: Array<{ lat: number; lng: number; at?: string | null }>;
 };
 
 type Props = {
@@ -32,6 +32,8 @@ type Props = {
   /** با هر بروزرسانی ناوگان یک‌بار bounds اولیه اعمال می‌شود */
   resetBoundsKey?: string | null;
   trails?: FleetMapTrail[];
+  /** نقطه با زمان، بدون خط بین نقطه‌ها */
+  trailAsPoints?: boolean;
 };
 
 const GpsFleetLiveMap: React.FC<Props> = ({
@@ -41,6 +43,7 @@ const GpsFleetLiveMap: React.FC<Props> = ({
   onPickVehicle,
   resetBoundsKey,
   trails = [],
+  trailAsPoints = false,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -166,8 +169,26 @@ const GpsFleetLiveMap: React.FC<Props> = ({
         const latlngs = (trail.points || [])
           .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
           .map((p) => [p.lat, p.lng] as [number, number]);
-        if (latlngs.length < 2) continue;
-        L.polyline(latlngs, { color: '#0369a1', weight: 3, opacity: 0.8 }).addTo(trailLayer);
+        if (latlngs.length < 1) continue;
+        if (trailAsPoints) {
+          (trail.points || []).forEach((p, idx) => {
+            if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng)) return;
+            const when = p.at ? new Date(p.at).toLocaleString('fa-IR') : 'زمان ثبت نشده';
+            const dot = L.circleMarker([p.lat, p.lng], {
+              radius: 5,
+              color: '#0369a1',
+              weight: 1,
+              fillColor: '#38bdf8',
+              fillOpacity: 0.9,
+            });
+            dot.bindPopup(
+              `<div dir="rtl" style="font-family:tahoma;font-size:12px;text-align:right">نقطه ${idx + 1}<br/>${when}</div>`
+            );
+            dot.addTo(trailLayer);
+          });
+        } else if (latlngs.length >= 2) {
+          L.polyline(latlngs, { color: '#0369a1', weight: 3, opacity: 0.8 }).addTo(trailLayer);
+        }
         bounds.push(...latlngs);
       }
     }
@@ -181,7 +202,7 @@ const GpsFleetLiveMap: React.FC<Props> = ({
       }
       lastBoundsKeyRef.current = boundsKey;
     }
-  }, [pointsKey, resetBoundsKey, points, trails]);
+  }, [pointsKey, resetBoundsKey, points, trails, trailAsPoints]);
 
   useEffect(() => {
     const map = mapRef.current;

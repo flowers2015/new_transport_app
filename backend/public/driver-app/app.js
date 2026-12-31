@@ -11,6 +11,7 @@
   var sending = false;
   var pollTimer = null;
   var locTimer = null;
+  var updateRequired = false;
 
   var permCard = document.getElementById('permCard');
   var loginCard = document.getElementById('loginCard');
@@ -42,9 +43,16 @@
     return saved;
   }
 
+  function gpsOn() {
+    if (nativeApp() && CargoConfirmNative.isGpsOn) {
+      return Boolean(CargoConfirmNative.isGpsOn());
+    }
+    return true;
+  }
+
   function locationGranted() {
     if (nativeApp() && CargoConfirmNative.hasLocationPermission) {
-      return Promise.resolve(Boolean(CargoConfirmNative.hasLocationPermission()));
+      return Promise.resolve(Boolean(CargoConfirmNative.hasLocationPermission()) && gpsOn());
     }
     return permissionState().then(function (state) {
       return state === 'granted' || state == null;
@@ -68,6 +76,7 @@
   }
 
   function restoreSession() {
+    if (updateRequired) return Promise.resolve();
     token = readSavedToken();
     if (token) localStorage.setItem(TOKEN_KEY, token);
     return locationGranted().then(function (ok) {
@@ -98,7 +107,25 @@
   }
 
   function openPermissionSettings() {
+    if (nativeApp() && !gpsOn() && CargoConfirmNative.openLocationSettings) {
+      CargoConfirmNative.openLocationSettings();
+      return;
+    }
     if (nativeApp() && CargoConfirmNative.openSettings) CargoConfirmNative.openSettings();
+  }
+
+  function ensureLocationThen(next) {
+    return locationGranted().then(function (ok) {
+      if (!ok) {
+        blockWithoutLocation();
+        if (!gpsOn()) openPermissionSettings();
+        document.getElementById('infoErr').textContent = gpsOn()
+          ? WHILE_USING_MSG
+          : 'موقعیت گوشی خاموش است. آن را روشن کنید تا تأیید ثبت شود.';
+        throw new Error('location');
+      }
+      return next();
+    });
   }
 
   function readPosition(success, failure) {
@@ -351,6 +378,13 @@
             reason = null;
             perm = 'denied';
             document.getElementById('mapErr').textContent = 'اجازه مکان قطع است';
+            blockWithoutLocation();
+            openPermissionSettings();
+          } else if (geoErr && geoErr.code === 2) {
+            reason = 'unavailable';
+            perm = 'granted';
+            document.getElementById('mapErr').textContent = 'موقعیت گوشی خاموش است';
+            blockWithoutLocation();
             openPermissionSettings();
           } else if (geoErr && geoErr.code === 3) {
             reason = 'timeout';
@@ -372,9 +406,26 @@
     });
   }
 
+  function stopTrackingUi() {
+    if (pollTimer) clearInterval(pollTimer);
+    if (locTimer) clearInterval(locTimer);
+    pollTimer = null;
+    locTimer = null;
+    show(mapCard, false);
+    document.getElementById('endBtn').classList.add('hidden');
+    if (nativeTracking() && CargoConfirmNative.stopTracking) CargoConfirmNative.stopTracking();
+  }
+
+  function showPendingConfirm() {
+    stopTrackingUi();
+    document.getElementById('confirmBox').classList.remove('hidden');
+    document.getElementById('infoMsg').textContent = 'بار جدید تخصیص شد. برای همین بار دوباره تأیید کنید.';
+  }
+
   function startTracking() {
     show(mapCard, true);
     document.getElementById('confirmBox').classList.add('hidden');
+    document.getElementById('endBtn').classList.remove('hidden');
     document.getElementById('lastAt').textContent = faTime(trip && trip.lastAt);
     ensureMap(trip && trip.lastLat, trip && trip.lastLng);
     if (nativeTracking()) {
@@ -398,9 +449,12 @@
           document.getElementById('lastAt').textContent = faTime(trip && trip.lastAt);
           if (trip.lastLat != null && trip.lastLng != null) ensureMap(trip.lastLat, trip.lastLng);
           if (trip.trackingEndedAt) {
-            document.getElementById('infoMsg').textContent = 'سفر تمام شد.';
-            show(mapCard, false);
-            if (nativeTracking() && CargoConfirmNative.stopTracking) CargoConfirmNative.stopTracking();
+            document.getElementById('infoMsg').textContent = 'بار تحویل شد و ارسال موقعیت قطع شد.';
+            stopTrackingUi();
+            return;
+          }
+          if (changed && trip.confirmStatus !== 'confirmed') {
+            showPendingConfirm();
             return;
           }
           if (changed && trip.confirmStatus === 'confirmed') {
@@ -469,14 +523,22 @@
     renderFreight();
     if (trip.confirmStatus === 'mismatch') {
       document.getElementById('confirmBox').classList.add('hidden');
+      document.getElementById('endBtn').classList.add('hidden');
       document.getElementById('infoMsg').textContent = 'مغایرت ثبت شد.';
       return;
     }
     if (trip.confirmStatus === 'confirmed') {
       document.getElementById('infoMsg').textContent = 'اطلاعات تأیید شده است.';
       if (!trip.trackingEndedAt) startTracking();
-      else document.getElementById('infoMsg').textContent = 'سفر تمام شد.';
+      else {
+        document.getElementById('endBtn').classList.add('hidden');
+        document.getElementById('infoMsg').textContent = 'بار تحویل شد و ارسال موقعیت قطع شد.';
+      }
+      return;
     }
+    document.getElementById('confirmBox').classList.remove('hidden');
+    document.getElementById('endBtn').classList.add('hidden');
+    document.getElementById('infoMsg').textContent = '';
   }
 
   function historyDetail(item) {
@@ -499,7 +561,8 @@
       row('راننده', item.driverName) +
       row('تماس', item.driverMobile, true) +
       row('پلاک', item.vehiclePlate, true) +
-      row('کرایه', money(item.freightCost), true)
+      row('کرایه', money(item.freightCost), true) +
+      (item.fileRegistered === false ? row('پرونده پیگیری', 'این بار و کرایه‌اش ثبت نشده است') : '')
     );
   }
 
@@ -518,7 +581,7 @@
         groups.push(byMonth[key]);
       }
       byMonth[key].rows.push(item);
-      if (item.freightCost != null && isFinite(Number(item.freightCost))) {
+      if (item.fileRegistered !== false && item.freightCost != null && isFinite(Number(item.freightCost))) {
         byMonth[key].freight += Number(item.freightCost);
       }
     });
@@ -534,7 +597,7 @@
               '-' +
               dest +
               '-' +
-              money(item.freightCost);
+              (item.fileRegistered === false ? 'ثبت نشده' : money(item.freightCost));
             return (
               '<div class="trip" data-trip="' +
               group.key +
@@ -595,22 +658,44 @@
   };
 
   function checkAppUpdate() {
-    if (!nativeApp()) return;
+    if (!nativeApp()) return Promise.resolve(false);
     var local = 1;
     if (CargoConfirmNative.getVersionCode) {
       local = Number(CargoConfirmNative.getVersionCode()) || 1;
     }
-    fetch('/driver-app/version.json')
+    return fetch('/driver-app/version.json')
       .then(function (res) {
         return res.json();
       })
       .then(function (data) {
         var remote = Number(data && data.versionCode);
         if (remote && remote > local) {
+          updateRequired = true;
           show(document.getElementById('updateCard'), true);
+          show(permCard, false);
+          show(loginCard, false);
+          show(document.getElementById('tabBar'), false);
+          show(document.getElementById('tripPane'), false);
+          show(document.getElementById('historyCard'), false);
+          return true;
         }
+        return false;
       })
-      .catch(function () {});
+      .catch(function () {
+        return false;
+      });
+  }
+
+  function startInstall() {
+    var errEl = document.getElementById('updateErr');
+    errEl.textContent = '';
+    var url = location.origin + '/api/v1/driver-app/download';
+    if (nativeApp() && CargoConfirmNative.installApk) {
+      CargoConfirmNative.installApk(url);
+      errEl.textContent = 'دانلود شروع شد. نصب را تأیید کنید.';
+      return;
+    }
+    errEl.textContent = 'نصب از داخل این نسخه باز نمی‌شود. برنامه را یک‌بار از صفحه دانلود نصب کنید.';
   }
 
   document.getElementById('settingsBtn').onclick = function () {
@@ -642,12 +727,17 @@
   }
 
   if (nativeApp()) {
-    checkAppUpdate();
     reportInstall();
-    restoreSession();
+    checkAppUpdate().then(function (blocked) {
+      if (!blocked) restoreSession();
+    });
   } else {
     restoreSession();
   }
+
+  document.getElementById('updateBtn').onclick = function () {
+    startInstall();
+  };
 
   document.getElementById('permBtn').onclick = function () {
     var errEl = document.getElementById('permErr');
@@ -697,14 +787,29 @@
 
   document.getElementById('confirmBtn').onclick = function () {
     document.getElementById('infoErr').textContent = '';
-    api('/confirm', { method: 'POST', body: {} })
+    ensureLocationThen(function () {
+      return api('/confirm', { method: 'POST', body: {} }).then(function (data) {
+        trip = data.trip;
+        document.getElementById('infoMsg').textContent = 'تأیید شد. موقعیت تا تحویل همین بار روشن می‌ماند.';
+        startTracking();
+      });
+    }).catch(function (err) {
+      if (err && err.message && err.message !== 'location') {
+        document.getElementById('infoErr').textContent = err.message;
+      }
+    });
+  };
+
+  document.getElementById('endBtn').onclick = function () {
+    document.getElementById('infoErr').textContent = '';
+    api('/end', { method: 'POST', body: {} })
       .then(function (data) {
         trip = data.trip;
-        document.getElementById('infoMsg').textContent = 'تأیید شد.';
-        startTracking();
+        document.getElementById('infoMsg').textContent = 'بار تحویل شد و ارسال موقعیت قطع شد.';
+        stopTrackingUi();
       })
       .catch(function (err) {
-        document.getElementById('infoErr').textContent = err.message;
+        document.getElementById('infoErr').textContent = err.message || 'تحویل ثبت نشد';
       });
   };
 
@@ -714,6 +819,7 @@
       .then(function (data) {
         trip = data.trip;
         document.getElementById('confirmBox').classList.add('hidden');
+        document.getElementById('endBtn').classList.add('hidden');
         document.getElementById('infoMsg').textContent = 'مغایرت ثبت شد.';
       })
       .catch(function (err) {
@@ -723,22 +829,33 @@
 
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible') return;
+    if (updateRequired) return;
     locationGranted().then(function (ok) {
       if (!ok) blockWithoutLocation();
     });
-    if (!trip || trip.confirmStatus !== 'confirmed') return;
+    if (!trip) return;
     api('/me')
       .then(function (data) {
         var changed = trip && data.trip && trip.announcementId !== data.trip.announcementId;
         trip = data.trip;
         freight = data.freight;
         renderFreight();
+        if (changed && trip.confirmStatus !== 'confirmed') {
+          showPendingConfirm();
+          return;
+        }
         if (changed && trip.confirmStatus === 'confirmed' && !trip.trackingEndedAt) {
           document.getElementById('confirmBox').classList.add('hidden');
           document.getElementById('infoMsg').textContent = 'بار جدید تخصیص شد.';
           startTracking();
           return;
         }
+        if (trip.trackingEndedAt) {
+          stopTrackingUi();
+          document.getElementById('infoMsg').textContent = 'بار تحویل شد و ارسال موقعیت قطع شد.';
+          return;
+        }
+        if (trip.confirmStatus !== 'confirmed') return;
         if (nativeTracking()) return;
         var req = trip.locationRequestedAt ? new Date(trip.locationRequestedAt).getTime() : 0;
         if (req && req > lastSentAt) sendLocation(true);

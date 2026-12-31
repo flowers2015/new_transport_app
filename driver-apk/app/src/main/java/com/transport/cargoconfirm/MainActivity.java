@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
+import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -27,7 +28,12 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
@@ -46,6 +52,8 @@ public class MainActivity extends Activity {
     private boolean askedOnce = false;
     private boolean askedBackground = false;
     private boolean locationWasMissing = false;
+    private boolean installing = false;
+    private String pendingInstallUrl = null;
     private String serverBase = "http://10.1.8.87:3000";
 
     @Override
@@ -67,7 +75,10 @@ public class MainActivity extends Activity {
         permBody = findViewById(R.id.permBody);
         settingsBtn = findViewById(R.id.settingsBtn);
         findViewById(R.id.allowBtn).setOnClickListener(v -> requestNeededPermissions());
-        settingsBtn.setOnClickListener(v -> openAppSettings());
+        settingsBtn.setOnClickListener(v -> {
+            if (!isGpsOn()) openLocationSettings();
+            else openAppSettings();
+        });
         setupWeb();
         if (hasLocationPermission()) {
             afterForegroundGranted();
@@ -85,6 +96,11 @@ public class MainActivity extends Activity {
             showPermissionPanel(true);
             return;
         }
+        if (!isGpsOn()) {
+            locationWasMissing = true;
+            showGpsOffPanel();
+            return;
+        }
         if (locationWasMissing && web.getUrl() != null) {
             locationWasMissing = false;
             web.reload();
@@ -94,6 +110,11 @@ public class MainActivity extends Activity {
             return;
         }
         showApp();
+        if (pendingInstallUrl != null && canInstallPackages()) {
+            String url = pendingInstallUrl;
+            pendingInstallUrl = null;
+            downloadAndInstall(url);
+        }
     }
 
     private String readServerBase() {
@@ -120,6 +141,26 @@ public class MainActivity extends Activity {
         permBody.setText(R.string.perm_background);
     }
 
+    private void showGpsOffPanel() {
+        web.setVisibility(View.GONE);
+        permPanel.setVisibility(View.VISIBLE);
+        settingsBtn.setVisibility(View.VISIBLE);
+        permBody.setText(R.string.perm_gps_off);
+        openLocationSettings();
+    }
+
+    private boolean isGpsOn() {
+        LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        if (lm == null) return false;
+        return lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+    }
+
+    private boolean canInstallPackages() {
+        if (Build.VERSION.SDK_INT < 26) return true;
+        return getPackageManager().canRequestPackageInstalls();
+    }
+
     private void showApp() {
         permPanel.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
@@ -139,6 +180,10 @@ public class MainActivity extends Activity {
     }
 
     private void afterForegroundGranted() {
+        if (!isGpsOn()) {
+            showGpsOffPanel();
+            return;
+        }
         if (hasBackgroundPermission()) {
             showApp();
             return;
@@ -204,6 +249,52 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
+    private void openLocationSettings() {
+        Intent intent = new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(intent);
+    }
+
+    private void downloadAndInstall(String url) {
+        if (url == null || url.trim().isEmpty()) return;
+        if (!canInstallPackages()) {
+            pendingInstallUrl = url;
+            Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+            return;
+        }
+        if (installing) return;
+        installing = true;
+        new Thread(() -> {
+            File out = new File(getCacheDir(), "update.apk");
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(120000);
+                conn.connect();
+                try (InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(out)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                }
+                conn.disconnect();
+                runOnUiThread(() -> promptInstall(out));
+            } catch (Exception ignored) {
+            } finally {
+                installing = false;
+            }
+        }).start();
+    }
+
+    private void promptInstall(File apk) {
+        Uri uri = Uri.parse("content://" + getPackageName() + ".fileprovider/update.apk");
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(intent);
+    }
+
     private void startTrackingService() {
         Intent intent = new Intent(this, TrackingService.class);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
@@ -224,6 +315,12 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new NativeBridge(), "CargoConfirmNative");
         web.setWebViewClient(new WebViewClient());
         web.setWebChromeClient(new WebChromeClient());
+        web.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
+                downloadAndInstall(url);
+            }
+        });
     }
 
     public class NativeBridge {
@@ -252,6 +349,21 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openSettings() {
             runOnUiThread(() -> openAppSettings());
+        }
+
+        @JavascriptInterface
+        public void openLocationSettings() {
+            runOnUiThread(() -> MainActivity.this.openLocationSettings());
+        }
+
+        @JavascriptInterface
+        public boolean isGpsOn() {
+            return MainActivity.this.isGpsOn();
+        }
+
+        @JavascriptInterface
+        public void installApk(String url) {
+            runOnUiThread(() -> downloadAndInstall(url));
         }
 
         @JavascriptInterface

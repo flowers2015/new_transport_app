@@ -276,8 +276,9 @@ async function loginDriver(bolRaw, phoneRaw) {
     );
   }
 
-  const trip = await getTripById(tripId);
-  const view = await loadTripView(announcement.id);
+  let trip = await getTripById(tripId);
+  trip = await adoptLatestAssignment(trip);
+  const view = await loadTripView(trip.announcement_id);
   return { token, trip: publicTrip(trip), freight: view };
 }
 
@@ -448,35 +449,32 @@ async function adoptLatestAssignment(trip) {
   if (!trip || !trip.phone_norm) return trip;
   const latest = await latestPersonalAnnouncement(trip.phone_norm);
   if (!latest || String(latest.id) === String(trip.announcement_id)) return trip;
-  if (trip.tracking_ended_at) return trip;
-  await endTrip(trip.id, 'replaced');
+  const existing = await pool.query(
+    `SELECT id, tracking_ended_at FROM driver_app_trips WHERE announcement_id = $1 AND phone_norm = $2`,
+    [latest.id, trip.phone_norm]
+  );
+  if (existing.rows[0]?.tracking_ended_at) return trip;
+  if (!trip.tracking_ended_at) {
+    await endTrip(trip.id, 'replaced');
+  }
   await pool.query(`UPDATE driver_app_trips SET token_hash = $2 WHERE id = $1`, [
     trip.id,
     `ended-${trip.id}`,
   ]);
-  const existing = await pool.query(
-    `SELECT id FROM driver_app_trips WHERE announcement_id = $1 AND phone_norm = $2`,
-    [latest.id, trip.phone_norm]
-  );
   let nextId = existing.rows[0]?.id;
   if (!nextId) {
     nextId = newId();
     await pool.query(
       `INSERT INTO driver_app_trips (
          id, announcement_id, bill_of_lading_number, phone_norm, token_hash,
-         confirm_status, confirmed_at, tracking_started_at, last_app_seen_at
-       ) VALUES ($1, $2, $3, $4, $5, 'confirmed', NOW(), NOW(), NOW())`,
+         confirm_status, last_app_seen_at
+       ) VALUES ($1, $2, $3, $4, $5, 'pending', NOW())`,
       [nextId, latest.id, trip.bill_of_lading_number, trip.phone_norm, trip.token_hash]
     );
   } else {
     await pool.query(
       `UPDATE driver_app_trips
        SET token_hash = $2,
-           confirm_status = 'confirmed',
-           confirmed_at = COALESCE(confirmed_at, NOW()),
-           tracking_started_at = COALESCE(tracking_started_at, NOW()),
-           tracking_ended_at = NULL,
-           end_reason = NULL,
            last_app_seen_at = NOW(),
            updated_at = NOW()
        WHERE id = $1`,
@@ -484,6 +482,40 @@ async function adoptLatestAssignment(trip) {
     );
   }
   return getTripById(nextId);
+}
+
+function haversineMeters(aLat, aLng, bLat, bLng) {
+  const toRad = (n) => (Number(n) * Math.PI) / 180;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const s =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+}
+
+async function assertDriverDoneAllowed(trip) {
+  if (!trip || trip.confirm_status !== 'confirmed') {
+    const err = new Error('ابتدا اطلاعات را تأیید کنید');
+    err.status = 409;
+    throw err;
+  }
+  const { rows } = await pool.query(
+    `SELECT lat, lng FROM driver_app_points WHERE trip_id = $1 ORDER BY recorded_at ASC`,
+    [trip.id]
+  );
+  if (rows.length < 2) {
+    const err = new Error('تا وقتی حرکت بار ثبت نشده، تحویل ثبت نمی‌شود');
+    err.status = 409;
+    throw err;
+  }
+  const first = rows[0];
+  const moved = rows.some((p) => haversineMeters(first.lat, first.lng, p.lat, p.lng) >= 300);
+  if (!moved) {
+    const err = new Error('تا وقتی حرکت بار ثبت نشده، تحویل ثبت نمی‌شود');
+    err.status = 409;
+    throw err;
+  }
 }
 
 async function savePoint(trip, { lat, lng, accuracy, speed, permissionState }) {
@@ -499,12 +531,7 @@ async function savePoint(trip, { lat, lng, accuracy, speed, permissionState }) {
   }
   const capAt = await trackingCapAt(trip);
   if (capAt && Date.now() > capAt.getTime() && !manualRefreshOpen(trip)) {
-    await pool.query(
-      `UPDATE driver_app_trips
-       SET last_fail_reason = 'cap', last_app_seen_at = NOW(), updated_at = NOW()
-       WHERE id = $1`,
-      [trip.id]
-    );
+    await endTrip(trip.id, 'cap');
     const capped = publicTrip(await getTripById(trip.id));
     capped.trackingCapped = true;
     capped.capAt = capAt.toISOString();
@@ -557,6 +584,9 @@ async function endTrip(tripId, reason) {
   const trip = await getTripById(tripId);
   if (!trip) return null;
   if (trip.tracking_ended_at) return publicTrip(trip);
+  if (reason === 'driver_done') {
+    await assertDriverDoneAllowed(trip);
+  }
 
   const countRes = await pool.query(
     `SELECT COUNT(*)::int AS n FROM driver_app_points WHERE trip_id = $1`,
@@ -574,7 +604,6 @@ async function endTrip(tripId, reason) {
      WHERE id = $1`,
     [tripId, String(reason || 'ended').slice(0, 64), pointCount]
   );
-  await pool.query(`DELETE FROM driver_app_points WHERE trip_id = $1`, [tripId]);
   return publicTrip(await getTripById(tripId));
 }
 
@@ -585,7 +614,6 @@ async function closeCancelledTrips() {
     FROM driver_app_trips t
     JOIN freight_announcements fa ON fa.id = t.announcement_id
     WHERE t.tracking_ended_at IS NULL
-      AND t.confirm_status = 'confirmed'
       AND fa.status IN ('Cancelled', 'Reannounced')
     `
   );
@@ -744,10 +772,19 @@ async function listDriverHistory(trip) {
       fa.assignment_finalized_at,
       COALESCE(fa.assignment_finalized_at, fa.updated_at, fa.created_at) AS trip_at,
       COALESCE(NULLIF(TRIM(fa.assigned_driver_name), ''), NULLIF(TRIM(d.name), ''), NULLIF(TRIM(pd.name), '')) AS driver_name,
-      COALESCE(d.mobile, pd.mobile, fa.helper_driver_contact) AS driver_mobile
+      COALESCE(d.mobile, pd.mobile, fa.helper_driver_contact) AS driver_mobile,
+      app.confirm_status AS app_confirm_status
     FROM freight_announcements fa
     LEFT JOIN drivers d ON fa.assigned_driver_id = d.id
     LEFT JOIN personal_drivers pd ON fa.assigned_driver_id = pd.id
+    LEFT JOIN LATERAL (
+      SELECT t.confirm_status
+      FROM driver_app_trips t
+      WHERE t.announcement_id = fa.id
+        AND right(t.phone_norm, 10) = right($1, 10)
+      ORDER BY t.updated_at DESC NULLS LAST
+      LIMIT 1
+    ) app ON true
     WHERE fa.status NOT IN ('Cancelled', 'Reannounced')
       AND (
         pd.id IS NOT NULL
@@ -789,7 +826,9 @@ async function listDriverHistory(trip) {
   let total = 0;
   const out = rows.map((r) => {
     const cost = r.total_freight_cost != null ? Number(r.total_freight_cost) : null;
-    if (Number.isFinite(cost)) total += cost;
+    const appStatus = r.app_confirm_status || null;
+    const fileRegistered = !appStatus || appStatus === 'confirmed';
+    if (fileRegistered && Number.isFinite(cost)) total += cost;
     const dests = destById[r.id] || [];
     return {
       id: r.id,
@@ -800,6 +839,8 @@ async function listDriverHistory(trip) {
       destinationDetails: dests,
       cargoValue: r.cargo_value != null ? Number(r.cargo_value) : null,
       freightCost: Number.isFinite(cost) ? cost : null,
+      fileRegistered,
+      confirmStatus: appStatus,
       loadingDate: r.loading_date || null,
       loadingStartedAt: r.loading_started_at || null,
       loadingEndedAt: r.loading_ended_at || null,
@@ -882,7 +923,7 @@ async function listDashboardTrips() {
   } catch (_) {}
   const { rows } = await pool.query(
     `SELECT * FROM driver_app_trips
-     WHERE confirm_status IN ('confirmed', 'mismatch')
+     WHERE confirm_status IN ('pending', 'confirmed', 'mismatch')
      ORDER BY COALESCE(last_at, confirmed_at, mismatch_at, created_at) DESC
      LIMIT 300`
   );

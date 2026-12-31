@@ -7,4 +7,5 @@
     <string name="perm_settings">Open settings</string>
     <string name="perm_denied">باید گزینه While using the app را انتخاب کنید. اگر Only this time یا Don’t allow را زده‌اید، تنظیمات را باز کنید و Location را روی While using the app بگذارید.</string>
     <string name="perm_background">Tracking when the app is closed needs Allow all the time. Open settings, tap Permissions, tap Location, then choose Allow all the time.</string>
+    <string name="perm_gps_off">موقعیت گوشی خاموش است. آن را روشن کنید تا کار بار ادامه پیدا کند.</string>
 </resources>
