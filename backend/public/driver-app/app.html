@@ -8,7 +8,7 @@
   <title>تأیید دریافت بار</title>
   <link rel="manifest" href="/driver-app/manifest.webmanifest" />
   <link rel="stylesheet" href="/driver-app/vendor/leaflet.css" />
-  <link rel="stylesheet" href="/driver-app/app.css" />
+  <link rel="stylesheet" href="/driver-app/app.css?v=6" />
 </head>
 <body>
   <div class="wrap">
@@ -49,7 +49,10 @@
           <button id="confirmBtn" class="btn-green" type="button">تأیید می‌کنم</button>
           <button id="mismatchBtn" class="btn-muted" type="button">اطلاعات مغایر است</button>
         </div>
-        <button id="endBtn" class="btn-end hidden" type="button">بار تحویل شد</button>
+        <div id="deliverBox" class="deliver hidden">
+          <div class="small">بعد از رسیدن و تخلیه، این دکمه را بزنید تا ارسال موقعیت همین بار قطع شود.</div>
+          <button id="endBtn" class="btn-end" type="button">بار تحویل شد</button>
+        </div>
         <div id="infoMsg" class="ok"></div>
         <div id="infoErr" class="err"></div>
       </section>
@@ -66,6 +69,7 @@
       <div class="row"><span class="k">مجموع کرایه پرونده پیگیری</span><span id="historyTotal" class="v">—</span></div>
       <div id="historyRows"></div>
       <div id="historyErr" class="err"></div>
+      <button id="logoutBtn" class="btn-logout-quiet" type="button">خروج از حساب</button>
     </section>
 
     <section id="updateCard" class="card hidden">
@@ -76,6 +80,6 @@
   </div>
 
   <script src="/driver-app/vendor/leaflet.js"></script>
-  <script src="/driver-app/app.js"></script>
+  <script src="/driver-app/app.js?v=6"></script>
 </body>
 </html>

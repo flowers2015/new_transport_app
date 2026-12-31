@@ -50,6 +50,7 @@ type DriverGps = {
   lastFailReason?: string | null;
   lastPermissionState?: string | null;
   confirmStatus?: string | null;
+  endReason?: string | null;
   pointCount?: number;
   trackingEndedAt?: string | null;
   zoneVisits?: Array<{
@@ -546,6 +547,21 @@ const FenceStopStrip: React.FC<{
     </div>
   );
 };
+
+function driverDeliverLabel(trip?: DriverGps | null) {
+  if (!trip) return 'اپ باز نشده';
+  if (trip.confirmStatus === 'pending') return 'منتظر تأیید';
+  if (trip.confirmStatus === 'mismatch') return 'مغایرت';
+  if (trip.trackingEndedAt) {
+    if (trip.endReason === 'driver_done') return 'بار تحویل شد';
+    if (trip.endReason === 'cap') return 'بسته با سقف زمانی';
+    if (trip.endReason === 'replaced') return 'بار جدید جایگزین شد';
+    if (trip.endReason === 'cancelled') return 'بار لغو شد';
+    return 'ردیابی تمام شد';
+  }
+  if (trip.confirmStatus === 'confirmed') return 'دکمه تحویل نزده';
+  return '—';
+}
 
 type HistorySortKey =
   | 'createdAt'
@@ -1295,13 +1311,18 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
               >
                 {fleetScope === 'personal' ? 'حصار اپ' : 'رویداد حصار (مشتری)'}
               </th>
+              {fleetScope === 'personal' && (
+                <th className="p-2 border-l border-b border-slate-200 bg-slate-100 sticky top-0 min-w-[8rem]">
+                  تحویل راننده
+                </th>
+              )}
               <th className="p-2 border-b border-slate-200 bg-slate-100 sticky top-0">نقشه</th>
             </tr>
           </thead>
           <tbody>
             {!tableRows.length && (
               <tr>
-                <td colSpan={17} className="p-8 text-center text-slate-500">
+                <td colSpan={fleetScope === 'personal' ? 18 : 17} className="p-8 text-center text-slate-500">
                   {loading ? 'در حال دریافت…' : 'ردیفی نیست'}
                 </td>
               </tr>
@@ -1549,6 +1570,18 @@ const OpenFreightToursTab: React.FC<{ userRole?: string }> = ({ userRole }) => {
                     </span>
                   )}
                 </td>
+                {fleetScope === 'personal' && (
+                  <td className="p-2 border-l align-top">
+                    <div className="text-[11px] font-medium text-slate-800">
+                      {driverDeliverLabel(driverByAnn[r.announcementId])}
+                    </div>
+                    {driverByAnn[r.announcementId]?.trackingEndedAt && (
+                      <div className="text-[10px] text-slate-500 tabular-nums">
+                        {new Date(driverByAnn[r.announcementId].trackingEndedAt as string).toLocaleString('fa-IR')}
+                      </div>
+                    )}
+                  </td>
+                )}
                 <td className="p-2">
                   <div className="flex flex-col gap-1">
                     <button

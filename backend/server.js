@@ -195,7 +195,13 @@ app.use('/api/v1/driver-app', require('./routes/driverAppRoutes'));
 app.use('/uploads/freight-transactions', express.static(path.join(__dirname, 'uploads', 'freight-transactions')));
 app.use('/uploads/regulations', express.static(path.join(__dirname, 'uploads', 'regulations')));
 app.use('/uploads/bale-reports', express.static(path.join(__dirname, 'uploads', 'bale-reports')));
-app.use('/driver-app', express.static(path.join(__dirname, 'public', 'driver-app')));
+app.use('/driver-app', express.static(path.join(__dirname, 'public', 'driver-app'), {
+  setHeaders(res, filePath) {
+    if (/\.(html|js|css|json)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+  },
+}));
 app.get('/driver-app', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'driver-app', 'index.html'));
 });

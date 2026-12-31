@@ -28,6 +28,7 @@ type TripRow = {
   confirmStatus: string;
   trackingStartedAt?: string | null;
   trackingEndedAt?: string | null;
+  endReason?: string | null;
   lastLat?: number | null;
   lastLng?: number | null;
   lastAt?: string | null;
@@ -312,10 +313,12 @@ const PersonalDriverLocationTab: React.FC = () => {
                       : trip.confirmStatus === 'mismatch'
                         ? 'مغایرت'
                         : trip.trackingEndedAt
-                          ? 'تمام‌شده'
+                          ? trip.endReason === 'driver_done'
+                            ? 'بار تحویل شد'
+                            : 'تمام‌شده'
                           : trip.lastPermissionState === 'denied'
                             ? 'اجازه مکان قطع است'
-                            : 'در حال ردیابی'}
+                            : 'دکمه تحویل نزده'}
                     {trip.trackingEndedAt && (
                       <div className="text-xs text-slate-500">
                         شروع {faTime(trip.trackingStartedAt)} تا {faTime(trip.lastAt)}

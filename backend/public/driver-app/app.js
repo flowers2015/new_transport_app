@@ -406,13 +406,20 @@
     });
   }
 
+  function syncDeliverButton() {
+    var box = document.getElementById('deliverBox');
+    if (!box) return;
+    var on = Boolean(trip && trip.confirmStatus === 'confirmed' && !trip.trackingEndedAt);
+    show(box, on);
+  }
+
   function stopTrackingUi() {
     if (pollTimer) clearInterval(pollTimer);
     if (locTimer) clearInterval(locTimer);
     pollTimer = null;
     locTimer = null;
     show(mapCard, false);
-    document.getElementById('endBtn').classList.add('hidden');
+    syncDeliverButton();
     if (nativeTracking() && CargoConfirmNative.stopTracking) CargoConfirmNative.stopTracking();
   }
 
@@ -425,7 +432,7 @@
   function startTracking() {
     show(mapCard, true);
     document.getElementById('confirmBox').classList.add('hidden');
-    document.getElementById('endBtn').classList.remove('hidden');
+    syncDeliverButton();
     document.getElementById('lastAt').textContent = faTime(trip && trip.lastAt);
     ensureMap(trip && trip.lastLat, trip && trip.lastLng);
     if (nativeTracking()) {
@@ -446,6 +453,7 @@
           trip = data.trip;
           freight = data.freight;
           renderFreight();
+          syncDeliverButton();
           document.getElementById('lastAt').textContent = faTime(trip && trip.lastAt);
           if (trip.lastLat != null && trip.lastLng != null) ensureMap(trip.lastLat, trip.lastLng);
           if (trip.trackingEndedAt) {
@@ -523,7 +531,7 @@
     renderFreight();
     if (trip.confirmStatus === 'mismatch') {
       document.getElementById('confirmBox').classList.add('hidden');
-      document.getElementById('endBtn').classList.add('hidden');
+      syncDeliverButton();
       document.getElementById('infoMsg').textContent = 'مغایرت ثبت شد.';
       return;
     }
@@ -531,13 +539,13 @@
       document.getElementById('infoMsg').textContent = 'اطلاعات تأیید شده است.';
       if (!trip.trackingEndedAt) startTracking();
       else {
-        document.getElementById('endBtn').classList.add('hidden');
+        syncDeliverButton();
         document.getElementById('infoMsg').textContent = 'بار تحویل شد و ارسال موقعیت قطع شد.';
       }
       return;
     }
     document.getElementById('confirmBox').classList.remove('hidden');
-    document.getElementById('endBtn').classList.add('hidden');
+    syncDeliverButton();
     document.getElementById('infoMsg').textContent = '';
   }
 
@@ -791,6 +799,7 @@
       return api('/confirm', { method: 'POST', body: {} }).then(function (data) {
         trip = data.trip;
         document.getElementById('infoMsg').textContent = 'تأیید شد. موقعیت تا تحویل همین بار روشن می‌ماند.';
+        syncDeliverButton();
         startTracking();
       });
     }).catch(function (err) {
@@ -798,6 +807,11 @@
         document.getElementById('infoErr').textContent = err.message;
       }
     });
+  };
+
+  document.getElementById('logoutBtn').onclick = function () {
+    if (!window.confirm('از حساب خارج می‌شوید؟')) return;
+    logout();
   };
 
   document.getElementById('endBtn').onclick = function () {
@@ -819,7 +833,7 @@
       .then(function (data) {
         trip = data.trip;
         document.getElementById('confirmBox').classList.add('hidden');
-        document.getElementById('endBtn').classList.add('hidden');
+        syncDeliverButton();
         document.getElementById('infoMsg').textContent = 'مغایرت ثبت شد.';
       })
       .catch(function (err) {

@@ -120,7 +120,18 @@ a.btn-green {
   border: 1px solid #cbd5e1;
   margin-top: 10px;
 }
-.btn-end { background: #fff; color: #b91c1c; border: 1px solid #fecaca; margin-top: 10px; }
+.deliver { margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0; }
+.btn-end { background: #b91c1c; color: #fff; font-weight: 700; margin-top: 10px; }
+.btn-logout-quiet {
+  display: block;
+  width: auto;
+  margin: 28px auto 0;
+  padding: 4px 0;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 400;
+}
 .row { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 14px; }
 .row:last-child { border-bottom: 0; }
 .k { color: var(--muted); }
