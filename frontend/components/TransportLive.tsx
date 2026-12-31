@@ -85,6 +85,7 @@ import {
     applyTransportLiveDisplayOrder,
     type IceCreamTransportViewMode,
     isReannouncement,
+    isIceCreamOpenLoadingRow,
 } from '../utils/transportLiveViewUtils';
 import {
     applyTransportLiveFilters,
@@ -289,6 +290,7 @@ const renderDairyCompactDestinations = (ann: FreightAnnouncement) => {
 
 interface TransportLiveProps {
     announcements: FreightAnnouncement[];
+    iceCreamOpenLoadingAnnouncements?: FreightAnnouncement[];
     vehicles: Vehicle[];
     drivers: Driver[];
     personalDrivers: PersonalDriver[];
@@ -458,7 +460,7 @@ const statusStyles: { [key in FreightAnnouncementStatus]: string } = {
 const VEHICLE_TYPES = ['تریلی', 'مینی تریلی', 'ده چرخ', 'تک', 'مینی تک', 'خاور'];
 
 const TransportLive: React.FC<TransportLiveProps> = (props) => {
-    const { announcements, vehicles, drivers, personalDrivers, personalVehicles, onUpdateAssignment, onFinalize, currentUser, onCancel, onForward, onReferToCarrier, onReferToCarrierBulk, onCancelCarrierRefer, onCarrierReturn, onCarrierComplete, onCarrierCompleteBulk, carriers = [], onTransferDestination, onSplitDestinationToNew, onReturnToCreator, onReturnDestinationToCreator, onChangeRequest, onChangeVehicleType, onOpenHistory, onOpenAssignmentDialog, onRefresh, activeLine, setActiveLine, pendingSubLine, setPendingSubLine, pendingDayOffset, setPendingDayOffset, finalizePermissions = {}, intakeLocks = {}, intakeLockBusy = false, onToggleIntakeLock } = props;
+    const { announcements, iceCreamOpenLoadingAnnouncements = [], vehicles, drivers, personalDrivers, personalVehicles, onUpdateAssignment, onFinalize, currentUser, onCancel, onForward, onReferToCarrier, onReferToCarrierBulk, onCancelCarrierRefer, onCarrierReturn, onCarrierComplete, onCarrierCompleteBulk, carriers = [], onTransferDestination, onSplitDestinationToNew, onReturnToCreator, onReturnDestinationToCreator, onChangeRequest, onChangeVehicleType, onOpenHistory, onOpenAssignmentDialog, onRefresh, activeLine, setActiveLine, pendingSubLine, setPendingSubLine, pendingDayOffset, setPendingDayOffset, finalizePermissions = {}, intakeLocks = {}, intakeLockBusy = false, onToggleIntakeLock } = props;
     
     // Debug logging for re-renders
     // console.log('🔄 [TransportLive] Component re-rendered with:', {
@@ -475,6 +477,10 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
     const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>({});
     const [quickSearch, setQuickSearch] = useState('');
     const [iceCreamViewMode, setIceCreamViewMode] = useState<IceCreamTransportViewMode>('my');
+    const [iceCreamOpenLoadingPane, setIceCreamOpenLoadingPane] = useState(false);
+    useEffect(() => {
+        if (activeLine !== FreightLineType.IceCream) setIceCreamOpenLoadingPane(false);
+    }, [activeLine]);
     const [hideReferred, setHideReferred] = useState(false);
     const [sortColumn, setSortColumn] = useState<string | null>(null);
     const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
@@ -665,6 +671,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
 
     const canPerformActions = useMemo(
         () =>
+            !iceCreamOpenLoadingPane &&
             !isViewOnlyFreight &&
             (isCarrierUser ||
                 hasAccess([
@@ -672,7 +679,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                     UserRole.TransportationUser,
                     UserRole.Transportation_Personal_Vehicle_User,
                 ])),
-        [hasAccess, isCarrierUser, isViewOnlyFreight]
+        [hasAccess, isCarrierUser, isViewOnlyFreight, iceCreamOpenLoadingPane]
     );
 
     // Warehouse Keeper loading operations
@@ -690,7 +697,8 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
     }, [isWarehouseKeeper]);
     const [timerTick, setTimerTick] = useState(0);
     // Timer tick every second for in-progress loading
-    const hasInProgress = announcements.some(a => a.loadingStatus === 'in_progress' || a.loadingStatus2 === 'in_progress');
+    const hasInProgress = announcements.some(a => a.loadingStatus === 'in_progress' || a.loadingStatus2 === 'in_progress')
+        || iceCreamOpenLoadingAnnouncements.some(a => a.loadingStatus === 'in_progress' || a.loadingStatus2 === 'in_progress');
     useEffect(() => {
         if (!hasInProgress) return;
         const iv = setInterval(() => setTimerTick(t => t + 1), 1000);
@@ -782,6 +790,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         ) {
             return false;
         }
+        if (isIceCreamOpenLoadingRow(ann)) return true;
         if (ann.assignmentFinalizedAt) return false;
         const locked = new Set([
             FreightAnnouncementStatus.Finalized,
@@ -1400,6 +1409,11 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             if (pendingDayTabs.length > 0) {
                 list = list.filter((a) => getPendingBillAgeDays(a) === pendingDayOffset);
             }
+        } else if (
+            activeLine === FreightLineType.IceCream &&
+            iceCreamOpenLoadingPane
+        ) {
+            list = iceCreamOpenLoadingAnnouncements.filter((a) => isIceCreamOpenLoadingRow(a));
         } else {
             list = liveAnnouncements.filter(
                 (a) => matchesFreightLine(a, activeLine as FreightLineType) && !isPendingBillOfLading(a)
@@ -1409,7 +1423,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             list = sortByIceCreamDisplayOrder(list);
         }
         return list;
-    }, [liveAnnouncements, activeLine, pendingBolAnnouncements, pendingSubLine, pendingDayOffset, pendingDayTabs]);
+    }, [liveAnnouncements, iceCreamOpenLoadingAnnouncements, iceCreamOpenLoadingPane, activeLine, pendingBolAnnouncements, pendingSubLine, pendingDayOffset, pendingDayTabs]);
 
     const dairyWeekDayTabs = useMemo(() => {
         if (activeLine !== FreightLineType.Dairy || isPendingBillOfLadingTab(activeLine)) {
@@ -1827,8 +1841,8 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         const ordered = applyTransportLiveDisplayOrder(dairyDayFilteredAnnouncements, {
             activeLine,
             role: currentUser.role,
-            iceCreamViewMode: isTransportUser ? iceCreamViewMode : 'planning',
-            hideReferred: isTransportUser ? hideReferred : false,
+            iceCreamViewMode: iceCreamOpenLoadingPane ? 'planning' : (isTransportUser ? iceCreamViewMode : 'planning'),
+            hideReferred: iceCreamOpenLoadingPane ? false : (isTransportUser ? hideReferred : false),
         });
         const filtered = applyTransportLiveFilters(ordered, {
             columnFilters,
@@ -1846,6 +1860,7 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         currentUser.role,
         isTransportUser,
         iceCreamViewMode,
+        iceCreamOpenLoadingPane,
         hideReferred,
         columnFilters,
         quickSearch,
@@ -3027,6 +3042,34 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                                         ))}
                                     </div>
                                 )}
+                            </div>
+                        )}
+                        {activeLine === FreightLineType.IceCream && !isPendingBillOfLadingTab(activeLine) && (
+                            <div className="flex items-center p-1 bg-sky-50 rounded-lg flex-nowrap gap-1 overflow-x-auto min-w-0 border border-sky-200 w-full">
+                                <button
+                                    type="button"
+                                    aria-pressed={!iceCreamOpenLoadingPane}
+                                    onClick={() => setIceCreamOpenLoadingPane(false)}
+                                    className={`shrink-0 px-2.5 py-1 rounded-md text-sm font-semibold transition-colors whitespace-nowrap ${
+                                        !iceCreamOpenLoadingPane
+                                            ? 'bg-sky-700 text-white shadow'
+                                            : 'text-sky-900 hover:bg-sky-100'
+                                    }`}
+                                >
+                                    بستنی ({tabCounts.byLine[FreightLineType.IceCream].toLocaleString('fa-IR')})
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-pressed={iceCreamOpenLoadingPane}
+                                    onClick={() => setIceCreamOpenLoadingPane(true)}
+                                    className={`shrink-0 px-2.5 py-1 rounded-md text-sm font-semibold transition-colors whitespace-nowrap ${
+                                        iceCreamOpenLoadingPane
+                                            ? 'bg-sky-700 text-white shadow'
+                                            : 'text-sky-900 hover:bg-sky-100'
+                                    }`}
+                                >
+                                    تخصیص تمام، بارگیری باز ({iceCreamOpenLoadingAnnouncements.filter((a) => isIceCreamOpenLoadingRow(a)).length.toLocaleString('fa-IR')})
+                                </button>
                             </div>
                         )}
                         {activeLine === FreightLineType.Dairy &&

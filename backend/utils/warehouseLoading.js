@@ -143,10 +143,35 @@ function slotStatusOf(row, slot) {
   return loadingStatusOf(row);
 }
 
+function tehranDateKey(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Tehran',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function isIceCreamOpenLoading(row, now = new Date()) {
+  if (!row || !isIceCreamAnnouncement(row)) return false;
+  const status = String(row.status || '');
+  if (status !== 'Finalized' && status !== 'نهایی شده') return false;
+  if (!row.assigned_driver_id && !row.assignedDriverId) return false;
+  if (!row.assigned_vehicle_id && !row.assignedVehicleId) return false;
+  const finalizedAt = row.assignment_finalized_at || row.assignmentFinalizedAt;
+  if (!finalizedAt || tehranDateKey(finalizedAt) !== tehranDateKey(now)) return false;
+  if (isDoubleIceCreamLoading(row)) {
+    return slotStatusOf(row, 1) !== 'completed' || slotStatusOf(row, 2) !== 'completed';
+  }
+  return slotStatusOf(row, 1) !== 'completed';
+}
+
 function canStart(row, slot = 1) {
   if (!row) return false;
-  if (!ALLOWED_START_STATUSES.includes(row.status)) return false;
-  if (!row.assigned_driver_id) return false;
+  if (!ALLOWED_START_STATUSES.includes(row.status) && !isIceCreamOpenLoading(row)) return false;
+  if (!row.assigned_driver_id && !row.assignedDriverId) return false;
   const st = slotStatusOf(row, slot);
   return !st || st === 'not_started';
 }
@@ -194,6 +219,7 @@ module.exports = {
   warehouseMatchesAnnouncement,
   keeperPlaceIndexes,
   canStart,
+  isIceCreamOpenLoading,
   canEnd,
   canCancelStart,
   canReopen,

@@ -30,6 +30,7 @@ import {
     matchesFreightLine,
     isPendingBillOfLading,
 } from '../utils/freightDisplay';
+import { isIceCreamOpenLoadingRow } from '../utils/transportLiveViewUtils';
 import { isInspectionRole, isFreightViewOnlyRole } from '../utils/roleAccess';
 import { confirmBillOfLadingNotDuplicate } from '../utils/billOfLadingDuplicate';
 
@@ -53,6 +54,7 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
     });
     
     const [announcements, setAnnouncements] = useState<FreightAnnouncement[]>([]);
+    const [iceCreamOpenLoadingAnnouncements, setIceCreamOpenLoadingAnnouncements] = useState<FreightAnnouncement[]>([]);
     const announcementsRef = useRef<FreightAnnouncement[]>([]);
     useEffect(() => {
         announcementsRef.current = announcements;
@@ -144,6 +146,7 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
                 if (forceRefresh) {
                     const transportLiveCacheKeys = [
                         `GET:${getApiUrl('freight-announcements')}`,
+                        `GET:${getApiUrl('freight-announcements?openIceCreamLoading=1')}`,
                         `GET:${getApiUrl('vehicles')}`,
                         `GET:${getApiUrl('drivers')}`,
                         `GET:${getApiUrl('personal-drivers?page=1&limit=500')}`,
@@ -171,8 +174,9 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
                     forceRefresh ? fetchJson(url) : cachedFetch(url, { headers }, ttl);
 
                 // مرحله ۱: داده‌های اصلی (اعلام بار + راننده + خودرو) — بدون انتظار برای personal
-                const [faRes, vRes, dRes] = await Promise.all([
+                const [faRes, openLoadRes, vRes, dRes] = await Promise.all([
                     loadData(getApiUrl('freight-announcements'), 30 * 1000),
+                    loadData(getApiUrl('freight-announcements?openIceCreamLoading=1'), 30 * 1000).catch(() => []),
                     loadData(getApiUrl('vehicles'), 10 * 60 * 1000),
                     loadData(getApiUrl('drivers'), 10 * 60 * 1000),
                 ]);
@@ -400,6 +404,10 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
                     );
                     return dedupeAnnouncementsById(next);
                 });
+                const openLoadingData: FreightAnnouncement[] = Array.isArray(openLoadRes)
+                    ? openLoadRes.map(normalize).filter((ann) => isIceCreamOpenLoadingRow(ann))
+                    : [];
+                setIceCreamOpenLoadingAnnouncements(dedupeAnnouncementsById(openLoadingData));
                 setVehicles(Array.isArray(vehiclesData) ? vehiclesData : []);
                 setDrivers(Array.isArray(driversData) ? driversData : []);
 
@@ -1030,6 +1038,7 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
             try {
                 const { apiCache } = await import('../utils/apiCache');
                 apiCache.invalidate(`GET:${getApiUrl('freight-announcements')}`);
+                apiCache.invalidate(`GET:${getApiUrl('freight-announcements?openIceCreamLoading=1')}`);
                 if (shouldIncludePersonal) {
                     apiCache.invalidate(`GET:${getApiUrl('personal-drivers?page=1&limit=500')}`);
                     apiCache.invalidate(`GET:${getApiUrl('personal-vehicles?page=1&limit=500')}`);
@@ -1067,6 +1076,7 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
                 const { apiCache } = await import('../utils/apiCache');
                 const transportLiveCacheKeys = [
                     `GET:${getApiUrl('freight-announcements')}`,
+                    `GET:${getApiUrl('freight-announcements?openIceCreamLoading=1')}`,
                     `GET:${getApiUrl('vehicles')}`,
                     `GET:${getApiUrl('drivers')}`,
                     `GET:${getApiUrl('personal-drivers?page=1&limit=500')}`,
@@ -1883,6 +1893,7 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
             try {
                 const { apiCache } = await import('../utils/apiCache');
                 apiCache.invalidate(`GET:${getApiUrl('freight-announcements')}`);
+                apiCache.invalidate(`GET:${getApiUrl('freight-announcements?openIceCreamLoading=1')}`);
             } catch {
                 /* ignore */
             }
@@ -2050,6 +2061,7 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
             )}
             <TransportLive
                 announcements={announcements}
+                iceCreamOpenLoadingAnnouncements={iceCreamOpenLoadingAnnouncements}
                 vehicles={vehicles}
                 drivers={drivers}
                 personalDrivers={personalDrivers}

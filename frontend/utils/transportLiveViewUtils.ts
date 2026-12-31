@@ -34,6 +34,39 @@ export function getAssignedVehicleCode(
     return code || '—';
 }
 
+function tehranDateKey(value: string | Date): string {
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Tehran',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).format(date);
+}
+
+/** بستنی نهایی‌شدهٔ امروز که بارگیری‌اش هنوز تمام نشده — وضعیت اعلام بار عوض نمی‌شود */
+export function isIceCreamOpenLoadingRow(ann: FreightAnnouncement, now: Date = new Date()): boolean {
+    const line = String(ann.lineType || '');
+    if (line !== FreightLineType.IceCream && line !== 'IceCream' && line !== 'بستنی' && line !== 'Basteni') {
+        return false;
+    }
+    const status = String(ann.status || '');
+    if (status !== FreightAnnouncementStatus.Finalized && status !== 'Finalized' && status !== 'نهایی شده') {
+        return false;
+    }
+    if (!ann.assignedDriverId || !ann.assignedVehicleId) return false;
+    if (!ann.assignmentFinalizedAt || tehranDateKey(ann.assignmentFinalizedAt) !== tehranDateKey(now)) {
+        return false;
+    }
+    const places = String(ann.originCity || '').split(/\s+و\s+/).filter(Boolean);
+    const double = ann.loadingType === 'double' || places.length >= 2;
+    if (double) {
+        return ann.loadingStatus !== 'completed' || ann.loadingStatus2 !== 'completed';
+    }
+    return ann.loadingStatus !== 'completed';
+}
+
 export function isCompanyAssignedAnn(ann: FreightAnnouncement): boolean {
     return (
         ann.assignmentType === 'company' ||

@@ -35,6 +35,7 @@ const {
 const {
   warehouseMatchesAnnouncement,
   isWarehouseKeeperRole,
+  isIceCreamOpenLoading,
 } = require('../utils/warehouseLoading');
 const {
   DAIRY_LINE_TYPES_SQL,
@@ -1595,6 +1596,22 @@ async function getFreightAnnouncements(req, res) {
     }
     whereClause += ")";
 
+    const openIceCreamLoading = ['1', 'true', 'yes'].includes(
+      String(req.query.openIceCreamLoading || '').toLowerCase()
+    );
+    if (openIceCreamLoading) {
+      const iceCreamLines = lineTypeSqlAliases('IceCream')
+        .map((line) => `'${String(line).replace(/'/g, "''")}'`)
+        .join(', ');
+      whereClause = `WHERE fa.line_type IN (${iceCreamLines})
+        AND fa.status IN ('Finalized', 'نهایی شده')
+        AND fa.assigned_driver_id IS NOT NULL
+        AND fa.assigned_vehicle_id IS NOT NULL
+        AND COALESCE(fa.assignment_finalized_at, da.assignment_finalized_at) IS NOT NULL
+        AND (COALESCE(fa.assignment_finalized_at, da.assignment_finalized_at) AT TIME ZONE 'Asia/Tehran')::date
+            = (NOW() AT TIME ZONE 'Asia/Tehran')::date`;
+    }
+
     let transportFinanceFilter = '';
     if (transportFinanceMode) {
       transportFinanceFilter = `
@@ -1991,7 +2008,10 @@ async function getFreightAnnouncements(req, res) {
       });
     }
     
-    res.json(rows);
+    const payload = openIceCreamLoading
+      ? rows.filter((row) => isIceCreamOpenLoading(row))
+      : rows;
+    res.json(payload);
   } catch (error) {
     console.error('Failed to get freight announcements:', error);
     res.status(500).json({ message: 'Internal server error while fetching freight announcements.' });
@@ -2396,8 +2416,9 @@ async function updateFreightAnnouncement(req, res) {
           });
         }
         if (
-          isAssignmentFinalizedRecord(oldRecord) ||
-          !isDairyLisOnlyWindowStatus(oldRecord.status)
+          !isIceCreamOpenLoading(oldRecord) &&
+          (isAssignmentFinalizedRecord(oldRecord) ||
+            !isDairyLisOnlyWindowStatus(oldRecord.status))
         ) {
           await client.query('ROLLBACK');
           return res.status(403).json({

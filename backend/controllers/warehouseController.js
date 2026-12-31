@@ -10,6 +10,8 @@ const {
   isWarehouseKeeperRole,
   linesMatch,
   isDoubleIceCreamLoading,
+  isIceCreamAnnouncement,
+  isIceCreamOpenLoading,
   keeperPlaceIndexes,
   parseOriginPlaces,
 } = require('../utils/warehouseLoading');
@@ -234,6 +236,14 @@ async function assertKeeperCanAccessAnnouncement(req, announcementId) {
   return { userId, announcement, warehouse, slot, placeLabel };
 }
 
+function denyIfIceCreamFinalizedLoadingClosed(announcement) {
+  const status = String((announcement && announcement.status) || '');
+  if (status !== 'Finalized' && status !== 'نهایی شده') return null;
+  if (!isIceCreamAnnouncement(announcement)) return null;
+  if (isIceCreamOpenLoading(announcement)) return null;
+  return { status: 400, message: 'بارگیری این اعلام بار دیگر در پیگیری امروز باز نیست' };
+}
+
 function slotCols(slot) {
   if (slot === 2) {
     return {
@@ -444,6 +454,8 @@ async function startLoading(req, res) {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const { announcement, userId, slot, placeLabel } = access;
+    const closedStart = denyIfIceCreamFinalizedLoadingClosed(announcement);
+    if (closedStart) return deny(res, closedStart.status, closedStart.message);
     if (!canStart(announcement, slot)) {
       return deny(res, 400, 'شروع بارگیری برای این اعلام بار مجاز نیست');
     }
@@ -482,6 +494,8 @@ async function endLoading(req, res) {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const { announcement, userId, slot, placeLabel } = access;
+    const closedEnd = denyIfIceCreamFinalizedLoadingClosed(announcement);
+    if (closedEnd) return deny(res, closedEnd.status, closedEnd.message);
     if (!canEnd(announcement, slot)) {
       return deny(res, 400, 'پایان بارگیری فقط در حالت در حال بارگیری مجاز است');
     }
@@ -524,6 +538,8 @@ async function cancelLoading(req, res) {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const { announcement, slot, placeLabel } = access;
+    const closedCancel = denyIfIceCreamFinalizedLoadingClosed(announcement);
+    if (closedCancel) return deny(res, closedCancel.status, closedCancel.message);
     if (!canCancelStart(announcement, slot)) {
       return deny(res, 400, 'لغو شروع فقط در حالت در حال بارگیری مجاز است');
     }
@@ -561,6 +577,8 @@ async function reopenLoading(req, res) {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const { announcement, slot, placeLabel } = access;
+    const closedReopen = denyIfIceCreamFinalizedLoadingClosed(announcement);
+    if (closedReopen) return deny(res, closedReopen.status, closedReopen.message);
     if (!canReopen(announcement, slot)) {
       return deny(res, 400, 'برگشت فقط بعد از اتمام بارگیری مجاز است');
     }
@@ -602,6 +620,8 @@ async function resetLoading(req, res) {
     const access = await assertKeeperCanAccessAnnouncement(req, req.params.id);
     if (access.error) return deny(res, access.error.status, access.error.message);
     const { announcement, slot, placeLabel } = access;
+    const closedReset = denyIfIceCreamFinalizedLoadingClosed(announcement);
+    if (closedReset) return deny(res, closedReset.status, closedReset.message);
     if (!canReset(announcement, slot)) {
       return deny(res, 400, 'ریست بارگیری برای این وضعیت مجاز نیست');
     }
