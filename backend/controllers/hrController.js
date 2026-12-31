@@ -5,6 +5,7 @@ const path = require('path');
 const pool = require('../db');
 const {
   parseHrWorkbookFile,
+  recoveredLeftDate,
   HR_UPLOAD_DIR,
   HR_CURRENT_FILENAME,
 } = require('../services/hr/hrExcelImport');
@@ -134,14 +135,19 @@ async function fetchAllEmployees() {
       employee_code, employee_id, first_name, last_name, full_name,
       department_title, post_title, education_degree, is_active, is_married_title,
       birth_date_shamsi, hire_date::text AS hire_date, left_date::text AS left_date,
-      personnel_kind, driver_fleet
+      personnel_kind, driver_fleet, raw_row
     FROM hr_employees
   `);
-  return rows.map((r) => ({
-    ...r,
-    hire_date: r.hire_date ? r.hire_date.slice(0, 10) : null,
-    left_date: r.left_date ? r.left_date.slice(0, 10) : null,
-  }));
+  return rows.map((r) => {
+    const hireDate = r.hire_date ? r.hire_date.slice(0, 10) : null;
+    const storedLeft = r.left_date ? r.left_date.slice(0, 10) : null;
+    return {
+      ...r,
+      hire_date: hireDate,
+      left_date: recoveredLeftDate(storedLeft, r.is_active, r.raw_row),
+      raw_row: undefined,
+    };
+  });
 }
 
 async function getMeta(req, res) {

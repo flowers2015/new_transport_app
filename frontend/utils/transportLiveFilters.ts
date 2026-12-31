@@ -228,8 +228,8 @@ export function applyTransportLiveFilters(
                 ann.billOfLadingNumber,
                 ann.assignedDriverName,
                 ann.assignedVehiclePlate,
-                ...(ann.products || []),
-                ...(ann.destinations || []).flatMap((d) => [
+                ...(Array.isArray(ann.products) ? ann.products : []),
+                ...(Array.isArray(ann.destinations) ? ann.destinations : []).flatMap((d) => [
                     d.city,
                     d.representativeName,
                     d.tonnage != null ? String(d.tonnage) : '',
@@ -294,10 +294,12 @@ function numericSortValue(header: string, ann: FreightAnnouncement): number | nu
             return reg - tar;
         }
         case 'کل تناژ (کیلوگرم)':
-            return ann.destinations?.reduce((sum, d) => {
-                const t = d.tonnage != null && d.tonnage !== '' ? Number(d.tonnage) : 0;
-                return sum + (Number.isFinite(t) ? t : 0);
-            }, 0) ?? null;
+            return Array.isArray(ann.destinations)
+                ? ann.destinations.reduce((sum, d) => {
+                    const t = d.tonnage != null && d.tonnage !== '' ? Number(d.tonnage) : 0;
+                    return sum + (Number.isFinite(t) ? t : 0);
+                }, 0)
+                : null;
         default:
             return null;
     }

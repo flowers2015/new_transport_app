@@ -1,5 +1,6 @@
 import { Destination, Driver, FreightAnnouncement, FreightAnnouncementStatus, FreightLineType, PersonalDriver, Vehicle } from '../types';
 import { formatPlateNumber, jalaliCalendarDayDiff, toTimestamp, coerceToDate, formatJalaliDateTime, formatBillOfLadingDateDisplay } from './jalali';
+import { isDoubleIceCreamLoading, parseOriginPlaces } from './warehouseLoadingPlaces';
 
 /** نوع نماینده — همیشه فارسی برای UI و اکسل */
 export function formatRepresentativeType(value?: string | null): string {
@@ -605,6 +606,49 @@ export function warehouseLoadingExcelValues(
         formatWarehouseLoadingDuration(ann?.loadingStartedAt, ann?.loadingEndedAt),
         dock,
         (ann?.remittanceReceiverName || '').trim(),
+    ];
+}
+
+function warehouseExcelClock(raw?: string | null): string {
+    const text = formatJalaliDateTime(raw);
+    return !text || text === '-' ? '' : text;
+}
+
+function labeledWarehouseSlot(place: string, value: string): string {
+    if (!value) return '';
+    return place ? `${place}: ${value}` : value;
+}
+
+/** اکسل بستنی: همان ۵ ستون انبار پاستوریزه؛ بارگیری دو مرحله زمان هر دو انبار را می‌نویسد */
+export function iceCreamWarehouseLoadingExcelValues(
+    ann: Pick<
+        FreightAnnouncement,
+        | 'lineType'
+        | 'originCity'
+        | 'loadingType'
+        | 'loadingStartedAt'
+        | 'loadingEndedAt'
+        | 'loadingStartedAt2'
+        | 'loadingEndedAt2'
+        | 'dockNumber'
+        | 'remittanceReceiverName'
+    > | null | undefined
+): [string, string, string, string, string] {
+    const base = warehouseLoadingExcelValues(ann);
+    if (!ann || !isDoubleIceCreamLoading(ann)) return base;
+    const places = parseOriginPlaces(ann.originCity, ann.loadingType);
+    const first = places[0] || '';
+    const second = places[1] || '';
+    const start2 = warehouseExcelClock(ann.loadingStartedAt2);
+    const end2 = warehouseExcelClock(ann.loadingEndedAt2);
+    const duration2 = formatWarehouseLoadingDuration(ann.loadingStartedAt2, ann.loadingEndedAt2);
+    const joinSlots = (a: string, b: string) => [a, b].filter(Boolean).join(' | ');
+    return [
+        joinSlots(labeledWarehouseSlot(first, base[0]), labeledWarehouseSlot(second, start2)),
+        joinSlots(labeledWarehouseSlot(first, base[1]), labeledWarehouseSlot(second, end2)),
+        joinSlots(labeledWarehouseSlot(first, base[2]), labeledWarehouseSlot(second, duration2)),
+        base[3],
+        base[4],
     ];
 }
 

@@ -269,7 +269,7 @@ const TransportLiveContainer: React.FC<{ currentUser: User }> = ({ currentUser }
                                   ? Number(a.displaySortOrder)
                                   : null,
                         priority: a.priority,
-                        products: a.products || [],
+                        products: Array.isArray(a.products) ? a.products : [],
                         loadingStatus: a.loading_status || a.loadingStatus || null,
                         loadingStartedAt: a.loading_started_at || a.loadingStartedAt || null,
                         loadingEndedAt: a.loading_ended_at || a.loadingEndedAt || null,

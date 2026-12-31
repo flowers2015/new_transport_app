@@ -32,6 +32,7 @@ import {
     appendWarehouseLoadingExcelHeaders,
     isWarehouseLoadingExcelHeader,
     warehouseLoadingExcelValues,
+    iceCreamWarehouseLoadingExcelValues,
     formatTonnageKgFromRaw,
     matchesFreightLine,
     isDairyOrAmbientLineType,
@@ -861,7 +862,8 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
         }
 
         const includeWarehouseLoadingExcel =
-            (mode === 'compact' || mode === 'full') && activeLine === FreightLineType.Dairy;
+            (mode === 'compact' || mode === 'full') &&
+            (activeLine === FreightLineType.Dairy || activeLine === FreightLineType.IceCream);
         if (includeWarehouseLoadingExcel) {
             appendWarehouseLoadingExcelHeaders(headers);
         }
@@ -1041,7 +1043,11 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
             }
 
             if (includeWarehouseLoadingExcel) {
-                row.push(...warehouseLoadingExcelValues(ann));
+                row.push(
+                    ...(activeLine === FreightLineType.IceCream
+                        ? iceCreamWarehouseLoadingExcelValues(ann)
+                        : warehouseLoadingExcelValues(ann))
+                );
             }
             
             wsData.push(row);
@@ -1148,7 +1154,8 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
                 }
 
                 const includeWarehouseLoadingExcel =
-                    (mode === 'compact' || mode === 'full') && activeLine === FreightLineType.Dairy;
+                    (mode === 'compact' || mode === 'full') &&
+                    (activeLine === FreightLineType.Dairy || activeLine === FreightLineType.IceCream);
                 if (includeWarehouseLoadingExcel) {
                     appendWarehouseLoadingExcelHeaders(headers);
                 }
@@ -1295,7 +1302,11 @@ const FreightHistory: React.FC<FreightHistoryProps> = (props) => {
                     }
 
                     if (includeWarehouseLoadingExcel) {
-                        rowData.push(...warehouseLoadingExcelValues(ann));
+                        rowData.push(
+                            ...(activeLine === FreightLineType.IceCream
+                                ? iceCreamWarehouseLoadingExcelValues(ann)
+                                : warehouseLoadingExcelValues(ann))
+                        );
                     }
                     
                     const row = worksheet.addRow(rowData);

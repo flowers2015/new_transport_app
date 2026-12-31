@@ -1,7 +1,7 @@
 'use strict';
 
 const { parseJalaliDateString, gregorianToJalali, formatJalali } = require('../../utils/jalali');
-const { jalaliYmFromIsoDate } = require('./hrExcelImport');
+const { jalaliYmFromIsoDate, leftDateRecordedBeforeHire } = require('./hrExcelImport');
 
 function percentile(sortedNums, p) {
   if (!sortedNums.length) return null;
@@ -297,7 +297,9 @@ function employeeEventRow(r, kind) {
     postTitle: r.post_title,
     birthYearShamsi: birthYearShamsi(r.birth_date_shamsi),
     hireDateJalali: isoToJalaliLabel(r.hire_date),
-    leftDateJalali: isoToJalaliLabel(r.left_date),
+    leftDateJalali: leftDateRecordedBeforeHire(r.hire_date, r.left_date)
+      ? 'تاریخ خروج اشتباه ثبت شده'
+      : isoToJalaliLabel(r.left_date),
     yearsWorked: years,
     isActive: r.is_active,
   };

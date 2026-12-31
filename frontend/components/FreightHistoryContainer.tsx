@@ -45,14 +45,13 @@ export const normalizeHistoryAnnouncement = (a: any): FreightAnnouncement => {
             : typeof a.products === 'string'
               ? (() => {
                     try {
-                        return JSON.parse(a.products);
+                        const parsed = JSON.parse(a.products);
+                        return Array.isArray(parsed) ? parsed : [];
                     } catch {
                         return [];
                     }
                 })()
-              : a.products && typeof a.products === 'object'
-                ? a.products
-                : [],
+              : [],
         platformArrivalTime: a.platform_arrival_time || a.platformArrivalTime,
         announcementWeekDay: a.announcement_week_day || a.announcementWeekDay || undefined,
         destinations: Array.isArray(a.destinations)
@@ -100,6 +99,8 @@ export const normalizeHistoryAnnouncement = (a: any): FreightAnnouncement => {
         loadingStatus: a.loading_status || a.loadingStatus || null,
         loadingStartedAt: a.loading_started_at || a.loadingStartedAt || null,
         loadingEndedAt: a.loading_ended_at || a.loadingEndedAt || null,
+        loadingStartedAt2: a.loading_started_at_2 || a.loadingStartedAt2 || null,
+        loadingEndedAt2: a.loading_ended_at_2 || a.loadingEndedAt2 || null,
         dockNumber:
             a.dock_number != null
                 ? Number(a.dock_number)

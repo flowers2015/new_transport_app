@@ -92,9 +92,33 @@ function parseGregorianDate(raw) {
 
 function normalizeLeftDate(hireDate, leftDate, isActive) {
   if (!leftDate) return null;
-  if (hireDate && leftDate < hireDate) return null;
   if (isActive && leftDate) return null;
   return leftDate;
+}
+
+function rawRowObject(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return typeof raw === 'object' ? raw : null;
+}
+
+/** ردیف‌هایی که قبلاً به‌خاطر تاریخ ترک کارِ قبل از استخدام دور ریخته شده‌اند */
+function recoveredLeftDate(storedLeftDate, isActive, rawRow) {
+  if (storedLeftDate) return storedLeftDate;
+  if (isActive) return null;
+  const row = rawRowObject(rawRow);
+  if (!row) return null;
+  return normalizeLeftDate(null, parseGregorianDate(row[COL.leftDate]), false);
+}
+
+function leftDateRecordedBeforeHire(hireDate, leftDate) {
+  return Boolean(hireDate && leftDate && leftDate < hireDate);
 }
 
 function parseActive(raw, title) {
@@ -210,6 +234,8 @@ module.exports = {
   DEPT_DRIVER_LIGHT,
   parseHrWorkbookFile,
   rowToEmployee,
+  recoveredLeftDate,
+  leftDateRecordedBeforeHire,
   jalaliYmFromIsoDate,
   HR_UPLOAD_DIR: path.join(__dirname, '..', '..', 'uploads', 'hr-import'),
   HR_CURRENT_FILENAME: 'hr-current.xlsx',

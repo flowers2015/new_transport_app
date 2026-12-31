@@ -57,6 +57,7 @@ import {
     appendWarehouseLoadingExcelHeaders,
     isWarehouseLoadingExcelHeader,
     warehouseLoadingExcelValues,
+    iceCreamWarehouseLoadingExcelValues,
     formatAssignmentDestinationFreightCaption,
     formatDestinationRepCompactSegment,
     resolveDestinationRepTypeLabel,
@@ -2247,7 +2248,8 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
         const includeWarehouseLoadingExcel =
             (isDairyCompactExcel || (mode === 'full' && activeLine === FreightLineType.Dairy && !isPendingBillOfLadingTab(activeLine))) ||
             (mode === 'full' && isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.Dairy) ||
-            (activeLine === FreightLineType.IceCream && !isPendingBillOfLadingTab(activeLine));
+            (activeLine === FreightLineType.IceCream && !isPendingBillOfLadingTab(activeLine)) ||
+            (isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.IceCream);
         if (includeWarehouseLoadingExcel) {
             appendWarehouseLoadingExcelHeaders(headers);
         }
@@ -2413,7 +2415,12 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
             }
 
             if (includeWarehouseLoadingExcel) {
-                row.push(...warehouseLoadingExcelValues(ann));
+                row.push(
+                    ...(activeLine === FreightLineType.IceCream ||
+                    (isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.IceCream)
+                        ? iceCreamWarehouseLoadingExcelValues(ann)
+                        : warehouseLoadingExcelValues(ann))
+                );
             }
             
             wsData.push(row);
@@ -2601,7 +2608,8 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                 (mode === 'full' &&
                     ((activeLine === FreightLineType.Dairy && !isPendingBillOfLadingTab(activeLine)) ||
                         (isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.Dairy))) ||
-                (activeLine === FreightLineType.IceCream && !isPendingBillOfLadingTab(activeLine));
+                (activeLine === FreightLineType.IceCream && !isPendingBillOfLadingTab(activeLine)) ||
+            (isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.IceCream);
             if (includeWarehouseLoadingExcelDownload) {
                 appendWarehouseLoadingExcelHeaders(headers);
             }
@@ -2783,7 +2791,12 @@ const TransportLive: React.FC<TransportLiveProps> = (props) => {
                 }
 
                 if (includeWarehouseLoadingExcelDownload) {
-                    rowData.push(...warehouseLoadingExcelValues(ann));
+                    rowData.push(
+                        ...(activeLine === FreightLineType.IceCream ||
+                        (isPendingBillOfLadingTab(activeLine) && pendingSubLine === FreightLineType.IceCream)
+                            ? iceCreamWarehouseLoadingExcelValues(ann)
+                            : warehouseLoadingExcelValues(ann))
+                    );
                 }
                 
                 const row = worksheet.addRow(rowData);
